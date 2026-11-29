@@ -431,7 +431,7 @@ Guardian covers the OWASP Top 10 basics, prompt injection defense, secret manage
 
 **Can I fork this for my own company or brand?**
 
-Yes - it is MIT licensed. When forking:
+Yes - it is licensed under Apache 2.0. When forking:
 1. Update `package.json` with your info
 2. Replace `onthelevelconcepts.com` in `CLAUDE.md` and `STANDARDS.md`
 3. Keep the security modules intact - they are the foundation

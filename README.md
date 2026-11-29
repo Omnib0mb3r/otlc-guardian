@@ -2,9 +2,9 @@
 
 **Makes your AI coding agent build like a senior developer. Protects your running app from AI security attacks.**
 
-Free and open source · MIT License · Built by [onthelevelconcepts.com](https://onthelevelconcepts.com)
+Free and open source · Apache License 2.0 · Built by [onthelevelconcepts.com](https://onthelevelconcepts.com)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Node: 22+](https://img.shields.io/badge/Node-22%2B-green.svg)](https://nodejs.org)
 [![Version: 1.5.0](https://img.shields.io/badge/version-1.5.0-blue.svg)](package.json)
 
@@ -502,7 +502,7 @@ start a [discussion](https://github.com/Omnib0mb3r/otlc-guardian/discussions).
 
 ## Forking
 
-MIT licensed. Fork it, brand it, make it yours.
+Apache 2.0 licensed. Fork it, brand it, make it yours.
 
 ```bash
 # Keep your fork in sync with upstream

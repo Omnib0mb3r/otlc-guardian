@@ -155,4 +155,4 @@ Open a [discussion](https://github.com/Omnib0mb3r/otlc-guardian/discussions) or 
 
 ---
 
-*OTLC Guardian · [onthelevelconcepts.com](https://onthelevelconcepts.com) · MIT License*
+*OTLC Guardian · [onthelevelconcepts.com](https://onthelevelconcepts.com) · Apache License 2.0*

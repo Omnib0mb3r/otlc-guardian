@@ -29,6 +29,7 @@
     "CHANGELOG.md",
     "README.md",
     "LICENSE",
+    "NOTICE",
     ".env.example",
     ".gitleaks.toml",
     ".claude/",
@@ -75,7 +76,7 @@
     "otlc"
   ],
   "author": "onthelevelconcepts.com",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/Omnib0mb3r/otlc-guardian#readme",
   "repository": {
     "type": "git",
