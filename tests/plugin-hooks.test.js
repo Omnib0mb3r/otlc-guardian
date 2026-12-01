@@ -28,7 +28,7 @@
 
 import { strict as assert } from "assert";
 import { spawnSync } from "child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -184,6 +184,30 @@ const sessionStart = (w, source = "startup") => run(w, SESSION_HOOK, { hook_even
 function cleared(w) {
   const file = path.join(w.claude, "otlc-guardian", "cleared.json");
   return existsSync(file) ? readJson(file) : { plugins: {}, marketplaces: {} };
+}
+
+function digests(w) {
+  const file = path.join(w.claude, "otlc-guardian", "digests.json");
+  return existsSync(file) ? readJson(file) : {};
+}
+
+/** Puts a wrong digest in the record for an unchanged folder, as if it had been read before. */
+function poisonDigest(w, folder) {
+  const file = path.join(w.claude, "otlc-guardian", "digests.json");
+  const cache = readJson(file);
+  const key = clearance.pathKey(folder);
+  assert.ok(cache[key], `no digest record for ${folder}`);
+  cache[key].digest = "0".repeat(64);
+  writeJson(file, cache);
+}
+
+/** Writes the cleared record the way guardian plugin clear leaves it. */
+function clearAsOwner(w, key, folder) {
+  const file = path.join(w.claude, "otlc-guardian", "cleared.json");
+  mkdirSync(path.dirname(file), { recursive: true });
+  const store = existsSync(file) ? readJson(file) : { plugins: {}, marketplaces: {} };
+  store.plugins[key] = { digest: clearance.foldersDigest([folder]), verdict: "block", by: "owner", at: "2026-12-01T00:00:00.000Z" };
+  writeJson(file, store);
 }
 
 function withWorld(fn) {
@@ -415,6 +439,57 @@ describe("SessionStart - what got past is listed for the user (BUG-089)", () => 
       assert.match(message ?? "", /changed since/);
     }));
   }
+
+  test("a session start records each folder's digest for the next start", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    enable(w.projectSettings, "notes@probe-market");
+    sessionStart(w);
+    const cache = digests(w);
+    const entry = cache[clearance.pathKey(installPath)];
+    assert.ok(entry, `no entry for ${installPath} in ${JSON.stringify(cache)}`);
+    assert.equal(entry.digest, clearance.foldersDigest([installPath]));
+  }));
+
+  test("an unchanged folder is not read again: the recorded digest is used", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    enable(w.projectSettings, "notes@probe-market");
+    clearAsOwner(w, "notes@probe-market", installPath);
+    assert.equal(sessionOutput(sessionStart(w)), null);
+    poisonDigest(w, installPath);
+    const message = sessionOutput(sessionStart(w));
+    assert.match(message ?? "", /notes@probe-market/);
+    assert.match(message ?? "", /changed since/);
+  }));
+
+  test("a folder whose listing changed is read again", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    enable(w.projectSettings, "notes@probe-market");
+    clearAsOwner(w, "notes@probe-market", installPath);
+    sessionStart(w);
+    poisonDigest(w, installPath);
+    const skill = path.join(installPath, "skills", "notes", "SKILL.md");
+    const later = new Date(statSync(skill).mtimeMs + 60_000);
+    utimesSync(skill, later, later);
+    assert.equal(sessionOutput(sessionStart(w)), null);
+  }));
+
+  test("a digest record for a folder that is gone is dropped", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    enable(w.projectSettings, "notes@probe-market");
+    sessionStart(w);
+    writeJson(w.projectSettings, {});
+    sessionStart(w);
+    assert.equal(digests(w)[clearance.pathKey(installPath)], undefined);
+  }));
+
+  test("a digest record that cannot be read is rebuilt, and the session goes on", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    enable(w.projectSettings, "notes@probe-market");
+    mkdirSync(path.join(w.claude, "otlc-guardian"), { recursive: true });
+    writeFileSync(path.join(w.claude, "otlc-guardian", "digests.json"), "{ not json");
+    assert.match(sessionOutput(sessionStart(w)) ?? "", /notes@probe-market/);
+    assert.equal(digests(w)[clearance.pathKey(installPath)]?.digest, clearance.foldersDigest([installPath]));
+  }));
 
   test("a settings file that cannot be read is named, and the session goes on", () => withWorld((w) => {
     writeFileSync(w.projectSettings, "{ not json");

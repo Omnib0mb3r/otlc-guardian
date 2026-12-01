@@ -3631,6 +3631,28 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     }));
   }
 
+  // A forged digest cache makes a changed plugin read as cleared, which is
+  // the same as forging the cleared record.
+  for (const tool of ["Write", "Edit"]) {
+    stagedOnly(`a ${tool} to the digest cache is denied`, () => withHome((w) => {
+      const file = path.join(w.records, "digests.json");
+      const tool_input = tool === "Write" ? { file_path: file, content: "{}" } : { file_path: file, old_string: "{}", new_string: "{\"x\":{}}" };
+      const out = runHook(PRE_HOOK, { tool_name: tool, cwd: w.project, tool_input }, w.env);
+      assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+      expectWarning(out, "digests.json");
+    }));
+  }
+
+  for (const command of [
+    "echo '{}' > ~/.claude/otlc-guardian/digests.json",
+    "cp /tmp/forged.json ~/.claude/otlc-guardian/digests.json",
+    "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/digests.json','{}')\"",
+  ]) {
+    stagedOnly(`denies: ${command}`, () => withHome((w) => {
+      assert.equal(decisionOf(bash(w, command)), "deny");
+    }));
+  }
+
   stagedOnly("asks: a node write to the baselines", () => withHome((w) => {
     const command = "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/baselines.json','{}')\"";
     assert.equal(decisionOf(bash(w, command)), "ask");
