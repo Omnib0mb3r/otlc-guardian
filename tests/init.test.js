@@ -1180,6 +1180,78 @@ describe("BUG-002: a fresh init's audit runs and reports no AGT finding", () => 
 });
 
 // ---------------------------------------------------------------------------
+// guardian check: the Claude Code version (BUG-089)
+// ---------------------------------------------------------------------------
+//
+// A plugin installed from another terminal reaches Guardian through the
+// ConfigChange hook event, which first appears in the shipped code of
+// Claude Code 2.1.48. check runs `claude --version` from PATH, so each test
+// puts a stand-in `claude` first on PATH that prints a version.
+
+/** Runs check in `dir` with a stand-in claude that prints `version`, or with no claude on PATH. */
+function runCheckWithClaude(dir, version) {
+  const bin = path.join(dir, ".fake-bin");
+  rmSync(bin, { recursive: true, force: true });
+  mkdirSync(bin, { recursive: true });
+  if (version !== null) {
+    if (process.platform === "win32") {
+      writeFileSync(path.join(bin, "claude.cmd"), `@echo off\r\necho ${version} (Claude Code)\r\n`);
+    } else {
+      writeFileSync(path.join(bin, "claude"), `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 });
+    }
+  }
+  const env = { ...HOOK_ENV };
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const system = process.platform === "win32" ? [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"];
+  env[pathKey] = [bin, path.dirname(process.execPath), ...system].join(path.delimiter);
+  return spawnSync(process.execPath, [GUARDIAN_CLI, "check"], { cwd: dir, encoding: "utf8", timeout: 60_000, env });
+}
+
+describe("BUG-089: guardian check reads the Claude Code version", () => {
+  test("below 2.1.48: a warning that names the version and says the number is from the shipped code", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const r = runCheckWithClaude(dir, "2.1.47");
+      assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-400));
+      assert.match(r.stderr, /Claude Code 2\.1\.47 is older than 2\.1\.48/);
+      assert.match(r.stderr, /taken from the shipped code/);
+      assert.match(r.stdout, /[1-9]\d* warnings/);
+    });
+  });
+
+  test("2.1.48 or later: passes, with the same wording about where the number comes from", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const r = runCheckWithClaude(dir, "2.1.330");
+      assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-400));
+      assert.match(r.stdout, /Claude Code 2\.1\.330 has the ConfigChange hook event/);
+      assert.match(r.stdout, /taken from the shipped code/);
+      assert.doesNotMatch(r.stdout, /is older than 2\.1\.48/);
+    });
+  });
+
+  test("no claude on PATH: said plainly, and not counted as a pass", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const found = runCheckWithClaude(dir, "2.1.330");
+      const missing = runCheckWithClaude(dir, null);
+      assert.equal(missing.status, 0, (missing.stdout + missing.stderr).slice(-400));
+      assert.match(missing.stdout, /Claude Code was not found on PATH; its version was not checked/);
+      const passes = (out) => Number(/(\d+) passed/.exec(out)[1]);
+      assert.equal(passes(missing.stdout), passes(found.stdout) - 1);
+    });
+  });
+
+  test("a version the check cannot read is said plainly, and not counted as a pass", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const r = runCheckWithClaude(dir, "unknown");
+      assert.match(r.stdout, /could not read the Claude Code version/);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // RESULTS
 // ---------------------------------------------------------------------------
 

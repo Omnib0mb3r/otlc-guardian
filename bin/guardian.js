@@ -880,6 +880,22 @@ function runCheck() {
       log(`     ${c.dim}Run ${c.reset}${c.cyan}guardian update${c.dim} to anchor them to the project root.${c.reset}`);
       warnings += relative.length;
     }
+
+    log(`\n${c.bold}Claude Code version${c.reset}`);
+    const version = claudeCodeVersion();
+    const source = "the number is taken from the shipped code";
+    if (version === null) {
+      log(`  ${c.dim}Claude Code was not found on PATH; its version was not checked.${c.reset}`);
+    } else if (version === undefined) {
+      log(`  ${c.dim}Guardian could not read the Claude Code version from "claude --version"; it was not checked.${c.reset}`);
+    } else if (compareVersions(version, CONFIG_CHANGE_FIRST_VERSION) < 0) {
+      warn(`Claude Code ${version} is older than ${CONFIG_CHANGE_FIRST_VERSION}, the first release with the ConfigChange hook event ` +
+        `(${source}). A plugin installed from another terminal is not checked on this version. Update Claude Code.`);
+      warnings++;
+    } else {
+      ok(`Claude Code ${version} has the ConfigChange hook event (${source})`);
+      passed++;
+    }
   }
 
   // ── Editor coverage - what this install means for each agent ───────
@@ -911,6 +927,36 @@ function runCheck() {
   } else {
     log(`\n  ${c.green}Guardian is correctly installed in this project.${c.reset}\n`);
   }
+}
+
+// The first Claude Code release whose published npm package has the
+// ConfigChange hook event (hook-event list, input schema, matcher on
+// `source`); 2.1.47 does not. Read from the shipped code, not from a run.
+const CONFIG_CHANGE_FIRST_VERSION = "2.1.48";
+
+/**
+ * The installed Claude Code version from `claude --version`: "x.y.z",
+ * null when no claude is on PATH, undefined when its answer has no version.
+ * On Windows the shell runs it, so an npm `claude.cmd` shim is found too;
+ * the command line is fixed text.
+ */
+function claudeCodeVersion() {
+  const run = spawnSync("claude", ["--version"], {
+    encoding: "utf8", timeout: 15_000, windowsHide: true, shell: process.platform === "win32",
+  });
+  if (run.error || run.status !== 0) {
+    if (run.error?.code === "ENOENT" || run.status === 1 || run.status === 9009 || run.status === 127) return null;
+    return undefined;
+  }
+  return /\b(\d+\.\d+\.\d+)\b/.exec(run.stdout ?? "")?.[1];
+}
+
+/** Compares "x.y.z" versions: negative, zero or positive. */
+function compareVersions(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
