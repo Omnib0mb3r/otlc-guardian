@@ -2485,9 +2485,20 @@ Probe, 2026-12-01, Claude Code 2.1.330 on Windows. An interactive session was dr
 
 The event input carries `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source`, `file_path` and, when the change follows a prompt, `prompt_id`. It holds no settings content, so a handler reads the file at `file_path`. A write from another process is already on disk when the hook runs; a block keeps it out of the running session only.
 
-So `ConfigChange` covers a plugin installed from another terminal and cannot see one typed as `/plugin` in the same session. `UserPromptSubmit` and `UserPromptExpansion` (input `expansion_type: "slash_command"`, `command_name`, `command_args`) are not yet probed against a typed `/plugin`. `claude plugin install` and `claude plugin marketplace add` run through the Bash tool reach PreToolUse but the hook has no reader for them, so they run silently.
+So `ConfigChange` covers a plugin installed from another terminal and cannot see one typed as `/plugin` in the same session. `claude plugin install` and `claude plugin marketplace add` run through the Bash tool reach PreToolUse but the hook has no reader for them, so they run silently.
 
-`ConfigChange` first appears in the published npm package at 2.1.48 (hook-event list, input schema, matcher on `source`); 2.1.47 does not have it. Seen in the shipped code, not yet run.
+Second probe, 2026-12-01, same setup, with `UserPromptSubmit`, `UserPromptExpansion` and `ConfigChange` all registered to one logging hook. Run once logging and once with the hook exiting 2.
+
+| Typed in the session | Events fired | With the hook exiting 2 |
+|---|---|---|
+| `/plugin marketplace add <dir>` | none | "Added marketplace", plugins reload |
+| `/plugin install <p>@<m>`, project scope | none, also after a 20 s wait | "Installed empty. Plugin is now active." |
+| `/caveman:caveman-help` (a plugin command, control) | `UserPromptSubmit`, then `UserPromptExpansion` | blocked: "UserPromptSubmit operation blocked by hook" |
+| a plain prompt (control) | `UserPromptSubmit` | blocked the same way |
+
+The controls show the hooks were loaded and that exit 2 stops a prompt in that session. `/plugin` skips every prompt hook, so no hook event can see or stop a typed install. `UserPromptExpansion` input carries `expansion_type`, `command_name`, `command_args`, `command_source` (`plugin` for the control) and `prompt`, beside the common fields and `prompt_id`.
+
+`ConfigChange` first appears in the published npm package at 2.1.48 (hook-event list, input schema, matcher on `source`); 2.1.47 does not have it. Taken from the shipped code; no fire-test on an old release.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
