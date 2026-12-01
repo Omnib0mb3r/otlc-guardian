@@ -1,0 +1,5 @@
+{
+  "name": "bughunter-market",
+  "owner": { "name": "Example Author", "url": "https://example.com" },
+  "plugins": [ { "name": "claude-bughunter", "source": "./", "version": "2.1.0", "category": "security" } ]
+}

@@ -16,7 +16,8 @@
 # shields flag.
 #
 # Input, all of it untrusted and none of it ever run:
-#   GUARDIAN_AMSI_FILE     path of the file on disk
+#   GUARDIAN_AMSI_FILE     path of the file on disk; for a folder, its files all
+#                          come as entries and the folder itself is not read
 #   GUARDIAN_AMSI_NAME     its name, given to the provider as the content name
 #   GUARDIAN_AMSI_CHUNK    bytes handed to one AmsiScanBuffer call
 #   GUARDIAN_AMSI_OVERLAP  bytes of the last chunk repeated at the start of the next
@@ -140,14 +141,18 @@ public static class GuardianAmsi {
         $out.session = [GuardianAmsi]::AmsiOpenSession($script:context, [ref]$script:session)
         if ($out.session -eq 0) {
           try {
-            # The file, read where it sits.
-            $file = [IO.File]::Open($env:GUARDIAN_AMSI_FILE, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-            try {
-              $answer = Scan-Stream $file $file.Length $env:GUARDIAN_AMSI_NAME
-              $out.result = $answer.result
-              $out.hr = $answer.hr
-              $out.chunks = $answer.chunks
-            } finally { $file.Dispose() }
+            # The file, read where it sits. A folder has no bytes of its own.
+            if (Test-Path -LiteralPath $env:GUARDIAN_AMSI_FILE -PathType Container) {
+              $out.result = 1
+            } else {
+              $file = [IO.File]::Open($env:GUARDIAN_AMSI_FILE, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+              try {
+                $answer = Scan-Stream $file $file.Length $env:GUARDIAN_AMSI_NAME
+                $out.result = $answer.result
+                $out.hr = $answer.hr
+                $out.chunks = $answer.chunks
+              } finally { $file.Dispose() }
+            }
 
             # The archive entries, each under its inner path.
             $stdin = [Console]::OpenStandardInput()

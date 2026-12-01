@@ -8,13 +8,23 @@
 <div class="tbl dense"><table>
 <thead><tr><th>Item</th><th>Value</th></tr></thead>
 <tbody>
-<tr><td>Command</td><td><code>node bin/guardian.js inbound-check &lt;file&gt; [--meta &lt;json-file&gt;] [--json]</code> (<code>runInboundCheck()</code> in <code>bin/guardian.js</code>)</td></tr>
+<tr><td>Command</td><td><code>node bin/guardian.js inbound-check &lt;file|folder&gt; [--meta &lt;json-file&gt;] [--json]</code> (<code>runInboundCheck()</code> in <code>bin/guardian.js</code>)</td></tr>
 <tr><td><code>--json</code></td><td>stdout holds the verdict object on one line and nothing else. Without it a short report is printed: file, type, size, sha256, verdict, each reason, the state of each check, the entry count.</td></tr>
 <tr><td><code>--meta</code></td><td>A JSON file with what the mail said about the file. Known fields: <code>source</code>, <code>from</code>, <code>to</code>, <code>subject</code>, <code>message_id</code>, <code>received_at</code>, <code>original_name</code>, <code>content_type</code>. Only string values are kept; every one is untrusted text, judged and never run. <code>source: "mail-body"</code> marks a message body.</td></tr>
 <tr><td>Exit code</td><td>0 clean, 10 hold, 20 block, 2 usage or internal error (<code>EXIT_CODES</code>). The exit code repeats the verdict.</td></tr>
-<tr><td>Exit 2</td><td>No file argument, an unknown argument, a meta file that is not readable JSON or not a JSON object, a path that is not a file, a file that cannot be opened (locked, no permission, or refused by the machine's real-time protection), and any failure to load or run the check. It is no verdict; the daemon holds on it.</td></tr>
-<tr><td>Import</td><td><code>checkInbound(filePath, meta, options)</code> from <code>security/inbound/index.js</code>. For Guardian's tests only: <code>options</code> swaps the limits, the clock, the platform and the antivirus runner. The daemon calls the CLI as a child process.</td></tr>
+<tr><td>Exit 2</td><td>No file argument, an unknown argument, a meta file that is not readable JSON or not a JSON object, a path that is neither a file nor a folder, a file that cannot be opened (locked, no permission, or refused by the machine's real-time protection), and any failure to load or run the check. It is no verdict; the daemon holds on it.</td></tr>
+<tr><td>Import</td><td><code>checkInbound(filePath, meta, options)</code> and <code>checkInboundTree(dirPath, meta, options)</code> from <code>security/inbound/index.js</code>, and <code>treeDigest(dirPath)</code>. For Guardian's tests only: <code>options</code> swaps the limits, the clock, the platform and the antivirus runner. The daemon calls the CLI as a child process.</td></tr>
 </tbody></table></div>
+
+<h3 id="ib-folder">A folder</h3>
+<p>Given a folder, the CLI calls <code>checkInboundTree()</code>. It is how a plugin or marketplace in Claude Code's plugin cache is judged (<a href="#ch-hooks">chapter 04</a>). The folder is read as an archive is: every regular file under it, sorted by its path in the folder, is walked through the same seven steps as an archive entry, under one budget, and its path (<code>skills/notes/SKILL.md</code>, always with <code>/</code>) is the reason's <code>path</code> and its <code>file.inner</code> entry. The antivirus then scans the folder once and is handed every file read; the AMSI engine scans the files as entries and does not try to read the folder itself.</p>
+<ul>
+<li>A link (a junction included) or a special file is not followed and holds as <code>tree-link</code>. A file that cannot be opened holds as <code>tree-unreadable</code>.</li>
+<li>More files than the entry limit, or files that add up to more than the input limit, stop the walk and hold as <code>limit-entries</code> or <code>limit-input</code>, saying how many files were not read. A file left unread is never passed: the folder is clean only when every file in it was read and passed.</li>
+<li>An empty folder is not clean: no check ran.</li>
+<li><code>file.detected_type</code> is <code>directory</code>, <code>file.size</code> the bytes read, and <code>file.sha256</code> the folder digest from <code>treeDigest()</code>: a sha256 over each file's path and the sha256 of its bytes, and each link's path. The same files with the same bytes under the same names give the same digest; a change to any byte or name gives another.</li>
+</ul>
+<p>Run on the plugin fixtures in <code>tests/fixtures/plugins/</code> with this machine's antivirus: <code>clean/</code> is clean, and <code>bundle/</code> (shaped like the Claude-BugHunter bundle, its <code>install.sh</code> copied with only its dashes changed) blocks on <code>scripts/install.sh</code> and <code>mcp/hackerone/server.py</code>, both scripts.</p>
 
 <h3 id="ib-flow">The walk</h3>
 <figure>
@@ -218,12 +228,12 @@
 <li><b>PDF text with no Unicode map.</b> Text in a composite font with no ToUnicode map is glyph numbers. It is counted and reported as <code>pdf-text-unmapped</code> (info), never guessed.</li>
 <li><b>A reworded instruction.</b> Detection is pattern-based, as in the runtime guard: an instruction that matches no rule passes. A weak rule alone does not hold.</li>
 <li><b>Archive formats with no reader</b> (7z, rar and the rest) hold; they are never opened.</li>
-<li><b>Off Windows</b> every file holds, because the antivirus check cannot run.</li>
+<li><b>Off Windows</b> every file and folder holds, because the antivirus check cannot run.</li>
 <li><b>What the file does when opened.</b> Nothing is run. A document with no macro, script, link or embedded object that still exploits its reader is caught only if the antivirus knows it.</li>
 </ul></div>
 
 <h3 id="ib-tests">What the tests verify</h3>
-<p><code>tests/inbound.test.js</code> (345 tests, the seventh suite of <code>npm test</code>; <code>npm run test:inbound</code> runs it alone). Every check has a pass case and a fail case. Files are written to an OS temp folder only.</p>
+<p><code>tests/inbound.test.js</code> (356 tests, the seventh suite of <code>npm test</code>; <code>npm run test:inbound</code> runs it alone). Every check has a pass case and a fail case. Files are written to an OS temp folder only.</p>
 <div class="tbl dense"><table>
 <thead><tr><th>Group</th><th>Covers</th></tr></thead>
 <tbody>
@@ -231,6 +241,7 @@
 <tr><td>Check 1 to 6</td><td>Type from the bytes, CAD structure, executables and <code>.scr</code>, archives (paths, links, bombs, nesting, damage), Office, PDF, encryption</td></tr>
 <tr><td>Check 7</td><td>Text and meta, the weak rules, CAD files, hidden Unicode, XML, HTML and SVG, Office, PDF, images and archives</td></tr>
 <tr><td>Check 8</td><td>Which engine scans, the MpCmdRun runner and the AMSI runner against injected <code>spawn</code> results, entries sent and counted</td></tr>
+<tr><td>Folders</td><td>A clean plugin, the bundle fixture blocking per script, injection text pathed to its file, the entry and byte limits holding, a junction not followed, an empty folder, one antivirus run handed every file, the digest, the CLI on a folder</td></tr>
 <tr><td>Fixtures from real writers; limits; the CLI</td><td>Nine committed files, input size, exit codes and <code>--json</code> through <code>bin/guardian.js</code></td></tr>
 </tbody></table></div>
 <p><b>Fixtures.</b> Most are built in memory, byte by byte, by <code>tests/inbound-fixtures.js</code>. Nine files in <code>tests/fixtures/inbound/</code> come from real writers, made by <code>make_fixtures.py</code>: <code>clean.xlsx</code> (openpyxl), <code>clean.png</code> and <code>clean.jpg</code> (Pillow), <code>clean.pdf</code> (PyMuPDF, with object streams), <code>clean.dxf</code> (ezdxf), and <code>clean.step</code>, <code>clean.igs</code>, <code>clean-ascii.stl</code>, <code>clean-binary.stl</code> (OpenCASCADE). The repo is public, so every committed fixture is Guardian-made and holds no person's, employer's or machine's name: the script sets every author field and fails if a file holds the login name, the machine name or a listed private word, and the suite makes the same check on the committed files. No customer or employer file is ever committed.</p>

@@ -1,0 +1,21 @@
+{
+  "name": "claude-bughunter",
+  "description": "Skill bundle with slash commands and a stdio MCP server.",
+  "version": "2.1.0",
+  "author": { "name": "Example Author", "url": "https://example.com" },
+  "license": "MIT",
+  "userConfig": {
+    "hackerone_api_username": { "type": "string", "title": "HackerOne API username (optional)", "required": false },
+    "hackerone_api_token": { "type": "string", "title": "HackerOne API token (optional)", "sensitive": true, "required": false }
+  },
+  "mcpServers": {
+    "hackerone": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/hackerone/server.py"],
+      "env": {
+        "HACKERONE_API_USERNAME": "${user_config.hackerone_api_username}",
+        "HACKERONE_API_TOKEN": "${user_config.hackerone_api_token}"
+      }
+    }
+  }
+}

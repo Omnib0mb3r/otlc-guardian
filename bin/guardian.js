@@ -145,17 +145,19 @@ ${c.bold}COMMANDS${c.reset}
     Verify Guardian is correctly installed in the current project.
     Checks for required files and common setup issues.
 
-  ${c.cyan}guardian inbound-check${c.reset} <file> [--meta <json-file>] [--json]
+  ${c.cyan}guardian inbound-check${c.reset} <file|folder> [--meta <json-file>] [--json]
     Judge one file that arrived from outside (a mail attachment or
     body) before anything uses it: real type, executables, Office
     macros, PDF actions, archives, encryption, prompt injection and
     a scan by this machine's antivirus. The file is only read; nothing
-    is extracted.
+    is extracted. A folder (a plugin, for example) is judged file by
+    file; a link in it is not followed, and a file left unread holds.
     Exit 0 clean, 10 hold, 20 block, 2 usage or internal error.
 
     Examples:
       guardian inbound-check invoice.pdf
       guardian inbound-check a01-plc.zip --meta a01-plc.zip.meta.json --json
+      guardian inbound-check ~/.claude/plugins/cache/some-market/some-plugin/1.0.0
 
   ${c.cyan}guardian init${c.reset}
     Copy Guardian files into the current project directory.
@@ -315,7 +317,7 @@ async function runScan() {
 // else; the exit code repeats the verdict. Any failure to judge exits 2,
 // which the daemon treats as hold.
 
-const INBOUND_USAGE = "Usage: guardian inbound-check <file> [--meta <json-file>] [--json]";
+const INBOUND_USAGE = "Usage: guardian inbound-check <file|folder> [--meta <json-file>] [--json]";
 
 async function runInboundCheck() {
   const rest = args.slice(1);
@@ -350,10 +352,16 @@ async function runInboundCheck() {
   const modulePath = path.join(ROOT, "security", "inbound", "index.js");
   let result;
   let EXIT_CODES;
+  let isFolder = false;
+  try {
+    isFolder = statSync(file).isDirectory();
+  } catch {
+    // A missing path is reported by checkInbound below, as a usage error.
+  }
   try {
     const inbound = await import(pathToFileURL(modulePath).href);
     EXIT_CODES = inbound.EXIT_CODES;
-    result = inbound.checkInbound(file, meta);
+    result = isFolder ? inbound.checkInboundTree(file, meta) : inbound.checkInbound(file, meta);
   } catch (e) {
     err(`inbound-check: ${e?.message ?? e}`);
     process.exit(2);
@@ -366,7 +374,7 @@ async function runInboundCheck() {
     const colour = { clean: c.green, hold: c.yellow, block: c.red }[result.verdict];
     log(`
 ${c.bold}[OTLC GUARDIAN] INBOUND CHECK${c.reset}`);
-    log(`  File    : ${file}`);
+    log(`  ${isFolder ? "Folder" : "File  "}  : ${file}`);
     log(`  Type    : ${result.file.detected_type}, ${result.file.size} bytes, sha256 ${result.file.sha256}`);
     log(`  Verdict : ${colour}${c.bold}${result.verdict.toUpperCase()}${c.reset}`);
     for (const r of result.reasons) {

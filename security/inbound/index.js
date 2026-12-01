@@ -22,7 +22,7 @@
 // cannot do its job never reads as clean.
 // ============================================================
 
-import { readFileSync, statSync, openSync, readSync, closeSync } from "fs";
+import { readFileSync, readdirSync, statSync, openSync, readSync, closeSync } from "fs";
 import { createHash } from "crypto";
 import path from "path";
 import { INJECTION_PATTERNS } from "../01-injection-guard.js";
@@ -309,6 +309,125 @@ export function checkInbound(filePath, meta = {}, options = {}) {
   }
 
   return ctx.result({ sha256: digest, size: stat.size, ext: extOf(root.name), detected_type: root.type });
+}
+
+// ---------------------------------------------------------------------------
+// FOLDERS
+// ---------------------------------------------------------------------------
+
+/**
+ * Every regular file under `dir` as { rel, abs }, sorted by its path in
+ * the folder ("/" separated), and the path of every link or special file.
+ * Links, junctions included, are not followed.
+ */
+function listTree(dir) {
+  const files = [];
+  const others = [];
+  const walk = (abs, rel) => {
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      const childAbs = path.join(abs, entry.name);
+      if (entry.isSymbolicLink()) others.push(childRel);
+      else if (entry.isDirectory()) walk(childAbs, childRel);
+      else if (entry.isFile()) files.push({ rel: childRel, abs: childAbs });
+      else others.push(childRel);
+    }
+  };
+  walk(dir, "");
+  const byPath = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  files.sort((a, b) => byPath(a.rel, b.rel));
+  others.sort(byPath);
+  return { files, others };
+}
+
+/**
+ * A sha256 over a folder's file paths and contents, and its links by
+ * path. Two folders get the same digest only when they hold the same
+ * files with the same bytes under the same names.
+ * @param {string} dirPath
+ * @returns {string}
+ */
+export function treeDigest(dirPath) {
+  const { files, others } = listTree(dirPath);
+  const hash = createHash("sha256");
+  for (const f of files) hash.update(`file\0${f.rel}\0${hashFile(f.abs)}\n`);
+  for (const rel of others) hash.update(`other\0${rel}\0\n`);
+  return hash.digest("hex");
+}
+
+/**
+ * Judges a folder: every file in it is read and walked as an archive
+ * entry is, under one budget, and the antivirus scans the folder once
+ * with every file handed to it. A link is not followed and holds. A
+ * file left unread by a limit holds, so a folder is clean only when
+ * every file in it was read and passed.
+ *
+ * @param {string} dirPath
+ * @param {object} [meta] as for checkInbound
+ * @param {object} [options] as for checkInbound
+ * @returns {object} the contract v1 verdict object; `file.detected_type`
+ *   is "directory" and `file.inner` lists every file read, by its path
+ * @throws {UsageError} when the path is not a readable folder
+ */
+export function checkInboundTree(dirPath, meta = {}, options = {}) {
+  if (typeof dirPath !== "string" || dirPath === "") throw new UsageError("a folder path is required");
+  let listing;
+  try {
+    if (!statSync(dirPath).isDirectory()) throw new UsageError(`${dirPath} is not a folder`);
+    listing = listTree(dirPath);
+  } catch (error) {
+    if (error instanceof UsageError) throw error;
+    throw new UsageError(`cannot read ${dirPath}: ${error.code ?? error.message}`);
+  }
+
+  const budget = new Budget(options.limits, options.now);
+  const ctx = new Inspection(normalizeMeta(meta), budget, options);
+  const root = { name: path.basename(path.resolve(dirPath)), depth: 0, top: true, type: "directory" };
+  for (const rel of listing.others) {
+    ctx.report("type", "hold", "tree-link", "a link or special file; it was not followed, so what it reaches was not read", { path: rel });
+  }
+
+  const total = listing.files.length;
+  let size = 0;
+  let read = 0;
+  const unread = () => `${total - read} of ${total} files were not read`;
+  try {
+    for (const file of listing.files) {
+      budget.tick();
+      if (read >= budget.limits.entries) {
+        throw new LimitError("limit-entries", `more than ${budget.limits.entries} files; ${unread()}`);
+      }
+      const bytes = statSync(file.abs).size;
+      if (size + bytes > budget.limits.inputBytes) {
+        throw new LimitError("limit-input", `the files add up to more than the ${budget.limits.inputBytes} byte limit; ${unread()}`);
+      }
+      let buf;
+      try {
+        buf = readFileSync(file.abs);
+      } catch (error) {
+        ctx.report("type", "hold", "tree-unreadable", `cannot read the file (${error.code ?? error.message}); it was not checked`, { path: file.rel });
+        read++;
+        continue;
+      }
+      size += buf.length;
+      read++;
+      const node = { name: path.posix.basename(file.rel), depth: 1, top: false, type: "unknown", path: file.rel };
+      ctx.addInner(node, buf);
+      ctx.inspect(buf, node);
+    }
+  } catch (error) {
+    if (!(error instanceof LimitError)) throw error;
+    if (!error.recorded) ctx.report("type", error.severity, error.code, error.message);
+    ctx.stopped = true;
+  }
+
+  if ((options.platform ?? process.platform) === "win32") {
+    ctx.run("antivirus", root, () => checkAntivirus(ctx, dirPath, root));
+  } else {
+    ctx.notRun("antivirus", "the antivirus check runs only on Windows (Windows Defender or an AMSI provider); the folder was not scanned for malware");
+  }
+
+  return ctx.result({ sha256: treeDigest(dirPath), size, ext: "", detected_type: "directory" });
 }
 
 /** Keeps the known meta fields that are strings. Everything in meta is untrusted text. */
