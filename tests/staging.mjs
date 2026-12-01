@@ -21,7 +21,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,8 +34,12 @@ const LAYOUT = [
   ["hooks/injection-guard-hook.mjs", ".claude/hooks/injection-guard-hook.mjs"],
   ["hooks/web-content-guard.mjs",    ".claude/hooks/web-content-guard.mjs"],
   ["security/01-injection-guard.js", "security/01-injection-guard.js"],
+  ["security/claude-settings.js",    "security/claude-settings.js"],
+  ["hooks/config-change-guard.mjs",  ".claude/hooks/config-change-guard.mjs"],
+  ["hooks/session-start-guard.mjs",  ".claude/hooks/session-start-guard.mjs"],
+  ["security/plugin-clearance.js",   "security/plugin-clearance.js"],
 ];
-const SUITES = ["tests/injection-guard.test.js", "tests/hook.test.js"];
+const SUITES = ["tests/injection-guard.test.js", "tests/hook.test.js", "tests/plugin-hooks.test.js"];
 
 const missing = LAYOUT.map(([from]) => from).filter((f) => !existsSync(path.join(STAGING, f)));
 if (missing.length > 0) {
@@ -53,10 +57,8 @@ try {
   // Not a protected file, so it is not staged: the live copy pins the
   // staged scanner to ES modules the way an install does (BUG-063).
   copyFileSync(path.join(ROOT, "security", "package.json"), path.join(install, "security", "package.json"));
-  // The settings reader the staged hook imports (BUG-073). It is live and
-  // read by guardian check and the audit too; the live hook does not
-  // guard it yet, so there is no staged copy.
-  copyFileSync(path.join(ROOT, "security", "claude-settings.js"), path.join(install, "security", "claude-settings.js"));
+  // Not protected either: the folder check the plugin hooks import.
+  cpSync(path.join(ROOT, "security", "inbound"), path.join(install, "security", "inbound"), { recursive: true });
 
   process.stdout.write(`[OTLC GUARDIAN] testing the STAGED enforcement files from ${STAGING} (not the live ones)\n`);
   for (const suite of SUITES) {

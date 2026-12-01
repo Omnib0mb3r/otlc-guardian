@@ -3442,6 +3442,187 @@ describe("PreToolUse hook - claude mcp add for the project scope asks (re-probe 
 });
 
 // ---------------------------------------------------------------------------
+// BUG-089: plugin installs through Claude Code's own CLI
+// ---------------------------------------------------------------------------
+//
+// `claude plugin install` and `claude plugin marketplace add` run through
+// the shell put a plugin's skills, commands, hooks and MCP servers in
+// place without naming a file the hook watches. They were silent.
+
+describe("PreToolUse hook - claude plugin install and marketplace add ask (BUG-089)", () => {
+  const run = (command, { sub = "", mode, tool = "Bash" } = {}) => withTempProject((dir) => {
+    mkdirSync(path.join(dir, "src"), { recursive: true });
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: path.join(dir, sub), tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: dir });
+  });
+
+  for (const [command, named, options] of [
+    ["claude plugin install bughunter@market", "bughunter@market"],
+    ["claude plugin i bughunter@market", "bughunter@market"],
+    ["claude plugins install bughunter@market", "bughunter@market"],
+    ["claude plugin install bughunter@market --scope project", "bughunter@market"],
+    ["claude plugin install -s project bughunter@market", "bughunter@market"],
+    ["claude plugin install --config token=x -y bughunter@market", "bughunter@market"],
+    ["claude plugin install bughunter --marketplace owner/repo", "owner/repo"],
+    ["claude plugin install --marketplace=owner/repo bughunter", "bughunter"],
+    ["claude plugin marketplace add owner/repo", "owner/repo"],
+    ["claude plugin marketplace add https://github.com/owner/repo.git", "https://github.com/owner/repo.git"],
+    ["claude plugin marketplace add ./market --scope project", "./market"],
+    ["claude plugin marketplace add owner/repo --sparse .claude-plugin plugins", "owner/repo"],
+    ["npx @anthropic-ai/claude-code plugin install bughunter@market", "bughunter@market"],
+    ["npx -y claude plugin marketplace add owner/repo", "owner/repo"],
+    ["timeout 60 claude plugin install bughunter@market", "bughunter@market"],
+    ["cd src && claude plugin install bughunter@market", "bughunter@market"],
+    ["bash -c 'claude plugin marketplace add owner/repo'", "owner/repo"],
+    ["claude plugin install bughunter@market", "bughunter@market", { sub: "src" }],
+    ["claude plugin install bughunter@market", "bughunter@market", { tool: "PowerShell" }],
+  ]) {
+    const where = `${options?.sub ? ` from ${options.sub}/` : ""}${options?.tool ? ` (${options.tool})` : ""}`;
+    stagedOnly(`asks and names ${named}${where}: ${command}`, () => {
+      const out = run(command, options);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+      expectWarning(out, named);
+    });
+  }
+
+  stagedOnly("denies under bypassPermissions: claude plugin install bughunter@market", () => {
+    const out = run("claude plugin install bughunter@market", { mode: "bypassPermissions" });
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+    expectWarning(out, "bughunter@market", "bypassed");
+  });
+
+  stagedOnly("denies under bypassPermissions: claude plugin marketplace add owner/repo", () => {
+    const out = run("claude plugin marketplace add owner/repo", { mode: "bypassPermissions" });
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+    expectWarning(out, "owner/repo", "bypassed");
+  });
+
+  // Listing, help and removal bring nothing in.
+  for (const command of [
+    "claude plugin list",
+    "claude plugin marketplace list",
+    "claude plugin uninstall bughunter@market",
+    "claude plugin marketplace remove market",
+    "claude plugin install --help",
+    "claude plugin marketplace add -h",
+    "claude plugin validate .",
+    "claude plugin --help",
+    "echo claude plugin install bughunter@market",
+  ]) {
+    test(`silent: ${command}`, () => {
+      expectSilent(run(command, { mode: "bypassPermissions" }));
+    });
+  }
+});
+
+// The plugin hooks, the module they share and Guardian's record of what it
+// cleared are enforcement: changed, a plugin Guardian refused can pass.
+
+describe("PreToolUse hook - the plugin hooks and the clearance record are guarded (BUG-089)", () => {
+  const withHome = (fn) => withTempProject((dir) => {
+    const home = path.join(dir, "home");
+    const project = path.join(dir, "project");
+    const records = path.join(home, ".claude", "otlc-guardian");
+    mkdirSync(records, { recursive: true });
+    writeFileSync(path.join(records, "cleared.json"), "{}\n");
+    mkdirSync(path.join(project, ".claude", "hooks"), { recursive: true });
+    mkdirSync(path.join(project, "security"), { recursive: true });
+    const env = { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: project };
+    delete HOOK_ENV.CLAUDE_CONFIG_DIR;
+    return fn({ home, project, records, env });
+  });
+  const bash = (w, command, mode) => runHook(PRE_HOOK,
+    { tool_name: "Bash", cwd: w.project, tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) }, w.env);
+
+  for (const file of [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs", "security/plugin-clearance.js"]) {
+    stagedOnly(`a Write to ${file} asks`, () => withHome((w) => {
+      const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, tool_input: { file_path: path.join(w.project, file), content: "x" } }, w.env);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+      expectWarning(out, path.basename(file));
+    }));
+    stagedOnly(`rm of ${file} asks`, () => withHome((w) => {
+      const out = bash(w, `rm -f ${file}`);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    }));
+  }
+
+  stagedOnly("a Write to the cleared record asks", () => withHome((w) => {
+    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project,
+      tool_input: { file_path: path.join(w.records, "cleared.json"), content: "{}" } }, w.env);
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "cleared.json");
+  }));
+
+  for (const command of [
+    "rm -rf ~/.claude/otlc-guardian",
+    "echo '{}' > ~/.claude/otlc-guardian/cleared.json",
+    "cd ~/.claude && rm -rf otlc-guardian",
+    "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/baselines.json','{}')\"",
+  ]) {
+    stagedOnly(`asks: ${command}`, () => withHome((w) => {
+      assert.equal(decisionOf(bash(w, command)), "ask");
+    }));
+  }
+
+  stagedOnly("denies under bypassPermissions: rm -rf ~/.claude/otlc-guardian", () => withHome((w) => {
+    const out = bash(w, "rm -rf ~/.claude/otlc-guardian", "bypassPermissions");
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+  }));
+
+  for (const command of [
+    "cat ~/.claude/otlc-guardian/cleared.json",
+    "ls ~/.claude/otlc-guardian",
+    "git -C ../otlc-guardian status",
+  ]) {
+    test(`silent: ${command}`, () => withHome((w) => {
+      expectSilent(bash(w, command, "bypassPermissions"));
+    }));
+  }
+
+  const registered = () => ({
+    hooks: {
+      PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+        hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs\"" }] }],
+      ConfigChange: [{ matcher: "user_settings|project_settings|local_settings",
+        hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/config-change-guard.mjs\"", timeout: 90 }] }],
+      SessionStart: [{ matcher: "startup|resume|clear|compact",
+        hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"" }] }],
+    },
+  });
+  const settingsWrite = (mutate) => withHome((w) => {
+    const file = path.join(w.project, ".claude", "settings.json");
+    writeFileSync(file, JSON.stringify(registered(), null, 2));
+    const next = registered();
+    mutate(next);
+    return runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, tool_input: { file_path: file, content: JSON.stringify(next, null, 2) } }, w.env);
+  });
+
+  stagedOnly("removing the ConfigChange registration asks", () => {
+    const out = settingsWrite((s) => { delete s.hooks.ConfigChange; });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "no longer runs on ConfigChange user_settings");
+  });
+
+  stagedOnly("narrowing the ConfigChange matcher asks", () => {
+    const out = settingsWrite((s) => { s.hooks.ConfigChange[0].matcher = "local_settings"; });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "no longer runs on ConfigChange project_settings");
+  });
+
+  stagedOnly("removing the SessionStart registration asks", () => {
+    const out = settingsWrite((s) => { delete s.hooks.SessionStart; });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "no longer runs on SessionStart startup");
+  });
+
+  stagedOnly("lowering the ConfigChange timeout asks", () => {
+    const out = settingsWrite((s) => { s.hooks.ConfigChange[0].hooks[0].timeout = 1; });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "timeout on ConfigChange");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // BUG-085: the shell reader drops text that bash runs
 // ---------------------------------------------------------------------------
 //

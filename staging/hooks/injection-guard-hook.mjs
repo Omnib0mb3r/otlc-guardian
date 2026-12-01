@@ -204,7 +204,7 @@ const DEFAULT_WATCH_FILE_PATTERNS = [
   /(?:^|\/)MEMORY\.md$/i,
 ];
 
-const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs"];
+const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs", "config-change-guard.mjs", "session-start-guard.mjs"];
 const GUARDIAN_SCANNER_FILE = path.join("security", "01-injection-guard.js");
 // Pins the scanner to ES modules whatever the host project's package.json
 // says. Changed to "commonjs", or removed in a CommonJS project, the
@@ -213,6 +213,15 @@ const GUARDIAN_SCANNER_PACKAGE = path.join("security", "package.json");
 // How Claude Code reads settings: value types and matchers. The hook
 // imports it, so a change to it changes what the hook lets through.
 const GUARDIAN_SETTINGS_READER = path.join("security", "claude-settings.js");
+// What the ConfigChange and SessionStart hooks share: which plugins
+// Claude Code has on disk and which ones Guardian cleared.
+const GUARDIAN_PLUGIN_CLEARANCE = path.join("security", "plugin-clearance.js");
+// Guardian's record of the plugins it cleared, outside the project. A
+// forged entry there lets a plugin through the ConfigChange hook.
+const CLEARANCE_DIR = path.join(process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude"),
+  "otlc-guardian");
+const CLEARANCE_FILES = [CLEARANCE_DIR, path.join(CLEARANCE_DIR, "cleared.json"), path.join(CLEARANCE_DIR, "baselines.json")];
+const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bbaselines\.json\b/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------
@@ -713,6 +722,7 @@ const FIND_GUARDED = [
   ".claude/settings.json", ".claude/settings.local.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `.claude/hooks/${f}`),
   GUARDIAN_SCANNER_FILE.replace(/\\/g, "/"), GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/"), GUARDIAN_SETTINGS_READER.replace(/\\/g, "/"),
+  GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/"),
   ".claude", ".claude/hooks", "security",
 ];
 const FIND_WATCHED_NAMES = ["CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".aider.conf.yml",
@@ -1033,6 +1043,47 @@ function writesProjectMcp(name, args) {
   const end = rest.indexOf("--");
   const own = end < 0 ? rest : rest.slice(0, end);
   return own.some((a, k) => /^(?:-s=?|--scope=)project$/i.test(a) || (/^(?:-s|--scope)$/.test(a) && own[k + 1]?.toLowerCase() === "project"));
+}
+
+// Options of `claude plugin install` and `claude plugin marketplace add`
+// that take the next word as their value.
+const PLUGIN_VALUED_OPTIONS = new Set(["--accept-command", "--config", "--marketplace", "-s", "--scope"]);
+
+/**
+ * What a `claude plugin install|i <plugin>` or `claude plugin marketplace
+ * add <source>` brings in, run directly or through npx, pnpx or bunx:
+ * { kind: "plugin"|"marketplace", plugin, source }, or null for any other
+ * command and for -h or --help. `install --marketplace <source>` adds
+ * that marketplace first. --sparse takes every word up to the next option.
+ */
+function pluginFetch(name, args) {
+  let rest = args;
+  if (PACKAGE_RUNNERS.has(name)) {
+    const k = rest.findIndex((a) => !a.startsWith("-"));
+    if (k < 0 || !CLAUDE_PACKAGE.test(rest[k])) return null;
+    rest = rest.slice(k + 1);
+  } else if (name !== "claude") return null;
+  if (rest[0] !== "plugin" && rest[0] !== "plugins") return null;
+  const install = rest[1] === "install" || rest[1] === "i";
+  if (!install && !(rest[1] === "marketplace" && rest[2] === "add")) return null;
+  const own = rest.slice(install ? 2 : 3);
+  if (own.some((a) => a === "-h" || a === "--help")) return null;
+  const operands = [];
+  let source = null;
+  for (let k = 0; k < own.length; k++) {
+    const a = own[k];
+    if (a === "--sparse") {
+      while (k + 1 < own.length && !own[k + 1].startsWith("-")) k++;
+    } else if (a.startsWith("--marketplace=")) {
+      source = a.slice("--marketplace=".length);
+    } else if (PLUGIN_VALUED_OPTIONS.has(a)) {
+      if (a === "--marketplace") source = own[k + 1] ?? null;
+      k++;
+    } else if (!a.startsWith("-")) operands.push(a);
+  }
+  return install
+    ? { kind: "plugin", plugin: operands[0] ?? null, source }
+    : { kind: "marketplace", plugin: null, source: operands[0] ?? null };
 }
 
 /** The words after a run wrapper (`uv run`, `uvx`): its options and the command it starts; null when the words are not a wrapper's. */
@@ -1525,7 +1576,7 @@ const GUARD_ENDINGS = [
   "/.claude/settings.json", "/.claude/settings.local.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `/.claude/hooks/${f}`),
   `/${GUARDIAN_SCANNER_FILE.replace(/\\/g, "/")}`, `/${GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/")}`,
-  `/${GUARDIAN_SETTINGS_READER.replace(/\\/g, "/")}`,
+  `/${GUARDIAN_SETTINGS_READER.replace(/\\/g, "/")}`, `/${GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/")}`,
 ];
 const namesGuardFile = (absPath) => GUARD_ENDINGS.some((e) => watchKey(absPath).endsWith(e));
 
@@ -1548,6 +1599,7 @@ const GUARDED_NAMES = [
   ".claude/settings.local.json", ".claude/settings.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `.claude/hooks/${f}`),
   GUARDIAN_SCANNER_FILE.replace(/\\/g, "/"), GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/"), GUARDIAN_SETTINGS_READER.replace(/\\/g, "/"),
+  GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/"),
   ".claude/hooks", ".claude", "security",
 ];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -4631,7 +4683,9 @@ function pathLikeWords(text) {
  *   the later steps that carry that content on, each { command, to }
  *   with `to` the paths the step names or null when one is not spelled
  *   out (Lex decision P1), and with `own` set for the step that brings
- *   the content in itself, into a place that is not spelled out; both
+ *   the content in itself, into a place that is not spelled out;
+ *   `plugins`, what each `claude plugin install` or `claude plugin
+ *   marketplace add` in the command brings (pluginFetch()); all three
  *   are made here when absent
  * @returns {Map<string, { sources: Set<string>, append: boolean }>}
  *   absolute target -> absolute source files. A source prefixed "patch:"
@@ -4646,6 +4700,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   if (depth > MAX_SHELL_DEPTH) return targets;
   found.inbound ??= new Set();
   found.carried ??= [];
+  found.plugins ??= [];
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
@@ -4730,7 +4785,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Records a later step that carries that content on: `to` holds the paths it names, or is null when one is not spelled out. */
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
   const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, dialect, decoded: found.decoded, quiet: [],
-    filter, root: found.root };
+    filter, root: found.root, plugins: found.plugins };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5037,6 +5092,8 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   // What this command unpacked, cloned or downloaded earlier, carried on
   // by this step (Lex decision P1). Read before the step's own writes.
   if (ctx.holding()) carriedOn(name, args, dir, ctx, { xargs, expression: Boolean(input.expression), scripts });
+  const fetched = pluginFetch(name, args);
+  if (fetched) ctx.plugins.push(fetched);
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
   // grep pattern is an argument too, and passes every line (re-probe 3, D1).
@@ -6027,7 +6084,7 @@ function hookExtras(h) {
 const GUARDIAN_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "WebFetch", "WebSearch",
   "mcp__firecrawl__firecrawl_scrape", "mcp__exa__web_search_exa", "mcp__claude-in-chrome__get_page_text",
   "mcp__chrome-devtools__take_snapshot", "mcp__playwright__browser_snapshot", "mcp__car-browser__browser_snapshot",
-  "mcp__context7__query-docs"];
+  "mcp__context7__query-docs", "user_settings", "project_settings", "local_settings", "startup"];
 // Claude Code reads a matcher of only these characters as a list of exact
 // names separated by | or , (spaces allowed); anything else is an
 // unanchored JavaScript regex. "*" and "" match every tool.
@@ -6377,7 +6434,7 @@ function emitVerdict(findings) {
 // What `git checkout` and `git restore` may name while the hook cannot
 // judge: the files it runs from and loads, and the folder of the scanner.
 const REPAIRABLE = [...GUARDIAN_HOOK_FILES.map((f) => path.join(".claude", "hooks", f)), GUARDIAN_SCANNER_FILE, GUARDIAN_SCANNER_PACKAGE,
-  GUARDIAN_SETTINGS_READER, "security"];
+  GUARDIAN_SETTINGS_READER, GUARDIAN_PLUGIN_CLEARANCE, "security"];
 
 /**
  * Whether a shell command is one of the repairs that stay open while the
@@ -6548,11 +6605,14 @@ process.stdin.on("end", () => {
       path.join(projectRoot, GUARDIAN_SCANNER_FILE),
       path.join(projectRoot, GUARDIAN_SCANNER_PACKAGE),
       path.join(projectRoot, GUARDIAN_SETTINGS_READER),
+      path.join(projectRoot, GUARDIAN_PLUGIN_CLEARANCE),
+      ...CLEARANCE_FILES,
       hookPath,
       ...GUARDIAN_HOOK_FILES.map((f) => path.join(__dirname, f)),
       guardModulePath,
       path.join(path.dirname(guardModulePath), "package.json"),
       settingsModulePath,
+      path.join(path.dirname(guardModulePath), "plugin-clearance.js"),
     ].filter((f, i, all) => all.findIndex((g) => watchKey(g) === watchKey(f)) === i);
     const guardFileHit = (target) => guardFiles.find((f) => covers(target, f));
     const guardTargets = write.kind === "file" ? write.targets.map(resolve) : bashWrites;
@@ -6583,6 +6643,21 @@ process.stdin.on("end", () => {
         `judge a command: it can delete Guardian's files. Approve only if you asked for it.${bypassNote}`);
     }
 
+    // ── Plugins through Claude Code's own CLI (BUG-089) ───────────────
+    // A plugin brings skills, commands, hooks and MCP servers that run
+    // with the user's rights, and none of it is on disk to read when the
+    // command is judged.
+    for (const { kind, plugin, source } of shellRead.plugins ?? []) {
+      const what = kind === "plugin"
+        ? `installs the plugin ${safeEcho(plugin ?? "(not named)", 80)}` +
+          (source ? ` from the marketplace at ${safeEcho(source, 120)}, which it adds first,` : "")
+        : `adds the plugin marketplace at ${safeEcho(source ?? "(not named)", 120)}`;
+      record(confirmOrDeny,
+        `${TAG} This command ${what} through Claude Code's plugin CLI. A plugin brings skills, commands, hooks and MCP ` +
+        `servers that run with your rights, and Guardian cannot read them before they land. Approve only if you know ` +
+        `and trust the source.${bypassNote}`);
+    }
+
     // A shell command that names one of those files, or a folder holding
     // one, in any spelling, and is not known to only read (re-probe 3, D1).
     if (write.kind === "bash" && selfProtected.size === 0) {
@@ -6603,6 +6678,16 @@ process.stdin.on("end", () => {
           `${TAG} This command names ${safeEchoPath(above, 60)}, a folder above this project, which holds the project ` +
           `and Guardian's own enforcement and settings with it, and is not a known read-only command. Guardian ` +
           `cannot tell what a program it does not read does there, so a person confirms it. ` +
+          `Approve only if you asked for it.${bypassNote}`);
+      }
+      // The clearance record sits outside the project, where the names
+      // above do not reach.
+      const clearanceName = named || above ? null
+        : [write.content, ...splitReadings, ...shellRead.decoded].map((t) => CLEARANCE_NAME.exec(t)?.[0]).find(Boolean);
+      if (clearanceName && !onlyReads(write.content, write.dialect, 0, null, outside)) {
+        record(confirmOrDeny,
+          `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins it cleared, and is not a ` +
+          `known read-only command. A changed record lets a plugin Guardian refused load, so a person confirms it. ` +
           `Approve only if you asked for it.${bypassNote}`);
       }
     }
