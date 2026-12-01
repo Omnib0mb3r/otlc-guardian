@@ -898,7 +898,7 @@ function checkBase44AgentWrites(content) {
 // project's. Every .claude folder among the scanned files is judged on
 // its own, as Claude Code started in that folder would load it.
 const CLAUDE_SETTINGS_NAMES = ["settings.json", "settings.local.json"];
-const CLAUDE_DIR_FILE = /^(.*[\\/]\.claude)[\\/](?:settings(?:\.local)?\.json|hooks[\\/](?:injection-guard-hook|web-content-guard)\.mjs)$/i;
+const CLAUDE_DIR_FILE = /^(.*[\\/]\.claude)[\\/](?:settings(?:\.local)?\.json|hooks[\\/](?:injection-guard-hook|web-content-guard|config-change-guard|session-start-guard)\.mjs)$/i;
 
 /** The line a settings problem points at: the line of the first key it quotes, else 1. */
 function settingsLine(text, problem) {

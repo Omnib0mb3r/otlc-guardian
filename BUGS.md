@@ -2500,6 +2500,22 @@ The controls show the hooks were loaded and that exit 2 stops a prompt in that s
 
 `ConfigChange` first appears in the published npm package at 2.1.48 (hook-event list, input schema, matcher on `source`); 2.1.47 does not have it. Taken from the shipped code; no fire-test on an old release.
 
+Third probe, 2026-12-01, same setup: what is on disk when `ConfigChange` fires for a change made from another process.
+
+- `claude plugin marketplace add <dir>` fires with `source: user_settings` and `file_path` the user's `~/.claude/settings.json`. It writes `extraKnownMarketplaces.<name>.source` (`{"source":"directory","path":...}`). `~/.claude/plugins/known_marketplaces.json` already holds `installLocation`; for a directory source that is the source folder itself.
+- `claude plugin install <p>@<m> --scope project` fires with `source: project_settings` and `file_path` the project's `.claude/settings.json`. It writes `enabledPlugins["<p>@<m>"]: true`. `~/.claude/plugins/installed_plugins.json` already lists the plugin with `scope`, `installPath` (`~/.claude/plugins/cache/<m>/<p>/<version>`), `version` and `projectPath`, and the cache folder holds the files.
+
+So a hook can judge the plugin's files at the event. Cleanup after the probe: the user settings file compared identical to its backup; the marketplace, plugin, cache folder and probe folder removed.
+
+Built so far, all staged except the registration (Lex's plan, parts 1 to 4 and the owner clear):
+
+- `02c0d2d`: `guardian inbound-check` judges a folder. `0d71318`: `guardian check` warns below Claude Code 2.1.48.
+- `4d1e402`, staged: the PreToolUse hook reads `claude plugin install|i` and `claude plugin marketplace add`, directly or through npx, pnpx and bunx (`pluginFetch()`), and asks, deny in bypass mode. `staging/hooks/config-change-guard.mjs` (ConfigChange) judges each plugin or marketplace added since the settings file's baseline with the folder check; only clean passes and is recorded, everything else exits 2. `staging/hooks/session-start-guard.mjs` (SessionStart) writes the baselines and lists every enabled plugin and known marketplace not cleared at its current digest (`systemMessage` and `additionalContext`). `staging/security/plugin-clearance.js` holds the reading, `cleared.json` and `baselines.json` under `<config>/otlc-guardian/`. The new files and that folder join the protected set.
+- `83e3999`: `guardian plugin clear <plugin@marketplace | marketplace>`. The owner sees the full report and, on a terminal only, types the name to record it as cleared by the owner at the checked digest. An antivirus detection is never clearable; files that change before the confirmation, an unreadable folder and nothing on disk are refused. The staged hook denies an agent running the command and any write to `cleared.json`; writes to `baselines.json` ask. The refusals name the command.
+- Registration commit: `bin/guardian.js` registers both hooks when the package ships their files (ConfigChange with a 90 s timeout, raised on an existing shorter entry), `guardian check` and AGT-003 ask only for the registrations of installed hook files and require `security/plugin-clearance.js` with them. Tests: `tests/plugin-hooks.test.js` (staged; skipped against the live files), the `stagedOnly()` reader and self-protection tests in `tests/hook.test.js`, and `tests/init.test.js`.
+
+Still open on this bug: the typed `/plugin` route, which no hook sees (the answer, a managed marketplace policy or a machine-wide plugin source allowlist, waits on the owner); the apply and its re-probe; the real-session smoke tests (a plugin installed from another terminal, a session started after a typed install, `guardian plugin clear` typed by a person). The manual's known limit is reworded to this boundary, not removed.
+
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
 **Status:** OPEN · **Found:** 2026-12-01

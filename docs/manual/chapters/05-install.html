@@ -123,7 +123,7 @@
 <tr><td>3</td><td><code>.gitignore</code></td><td>Guardian's file copied whole</td><td>Entries you lack appended in a <code># OTLC-GUARDIAN-START</code> block</td><td><code>mergeGitignore()</code></td></tr>
 <tr><td>4</td><td><code>.env.example</code></td><td>Guardian's file copied whole</td><td>Keys you lack appended in a <code># OTLC-GUARDIAN-START</code> block</td><td><code>mergeEnvExample()</code></td></tr>
 <tr><td>5</td><td><code>security/</code></td><td>Each file copied</td><td>Each existing file skipped</td><td><code>copyDirSafe()</code></td></tr>
-<tr><td>6</td><td><code>.claude/settings.json</code></td><td>Written from <code>GUARDIAN_HOOKS</code> (<code>newClaudeSettings()</code>): both hooks and an empty <code>otlcGuardian</code> block. Guardian's own repo settings are not copied.</td><td>Hooks merged into your JSON</td><td><code>mergeClaudeSettings()</code></td></tr>
+<tr><td>6</td><td><code>.claude/settings.json</code></td><td>Written from <code>GUARDIAN_HOOKS</code> (<code>newClaudeSettings()</code>): every hook the package ships and an empty <code>otlcGuardian</code> block. Guardian's own repo settings are not copied.</td><td>Hooks merged into your JSON</td><td><code>mergeClaudeSettings()</code></td></tr>
 <tr><td>7</td><td><code>.claude/hooks/</code></td><td>Each file copied</td><td>Each existing file skipped</td><td><code>copyDirSafe()</code></td></tr>
 <tr><td>8</td><td><code>.github/</code></td><td>Each file copied</td><td>Each existing file skipped</td><td><code>copyDirSafe()</code></td></tr>
 </tbody>
@@ -155,7 +155,7 @@
 
 <h3 id="in-settings">The settings merge</h3>
 
-<p><code>mergeClaudeSettings()</code> registers two hooks:</p>
+<p><code>mergeClaudeSettings()</code> registers each hook in <code>GUARDIAN_HOOKS</code> whose file the Guardian package ships in <code>.claude/hooks/</code>. Today that is these two; the staged plugin hooks join them once applied (<a href="#hk-plugins">chapter 04</a>): ConfigChange on <code>user_settings|project_settings|local_settings</code> with <code>"timeout": 90</code>, and SessionStart on <code>startup|resume|clear|compact</code>.</p>
 
 <div class="tbl dense"><table>
 <thead><tr><th>Event</th><th>Matcher</th><th>Command</th></tr></thead>
@@ -173,6 +173,7 @@
 <li><b>Migrates.</b> It takes Guardian's command out of every other block in the same event. Your hooks in those blocks stay; a block is removed only if Guardian's entry was its last. This is the 1.5.0 migration that moves an old <code>Write|Edit</code> registration under the matcher that includes Bash and PowerShell.</li>
 <li><b>Finds or creates</b> the block for the current matcher. Matchers are compared as sorted token sets (<code>canonicalMatcher()</code>, <code>findMatcherBlock()</code>), so <code>Edit|Write</code> and <code>Write|Edit</code> are one block, but a block with more or fewer tools is a different one.</li>
 <li><b>Adds or anchors.</b> Guardian's entry is recognized in any spelling that only runs <code>node</code> on its hook file (<code>guardianHookCommand()</code>: relative, <code>./</code>, <code>$CLAUDE_PROJECT_DIR</code> or <code>${CLAUDE_PROJECT_DIR}</code>, quoted or not). If the block holds none, the anchored command is added. If it holds one, its command is rewritten to the anchored form in place, keeping any other field on it (a <code>timeout</code>, say), and extra copies are dropped. A command that adds arguments or chains another (<code>|| true</code>) is the user's own and is left alone (BUG-028).</li>
+<li><b>Raises a short timeout.</b> For a hook with a <code>timeout</code> in <code>GUARDIAN_HOOKS</code> (the ConfigChange hook's 90 s), Guardian's entry with no timeout or a shorter one gets it, so Claude Code does not stop the hook mid-check; a longer timeout you set is kept.</li>
 </ol>
 
 <p>The file is written back only if a hook was added, moved or anchored, as 2-space JSON. If it does not parse, the function prints the parse error and the path of Guardian's reference copy, and throws. It never overwrites a file it cannot parse. It never adds the <code>otlcGuardian</code> block to an existing file; only a fresh copy carries one. A wider matcher you chose is kept (BUG-037).</p>

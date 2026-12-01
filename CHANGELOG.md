@@ -271,6 +271,55 @@ project (each project picks it up when `guardian update` is run there).
   only half of the pair (CFG-002, INJ-002, TS-001, SEC-010, SEC-001b,
   SEC-012, SEC-013, SEC-014); each now has both. The new samples found
   BUG-082 and BUG-083.
+- **`guardian inbound-check <folder>`.** A folder is walked file by file
+  under one budget, as archive entries are, and every file goes to one
+  antivirus run. A link is not followed and holds; a file a limit left
+  unread holds, so a folder is clean only when every file was read and
+  passed. `treeDigest()` hashes the folder's paths and bytes. Folder
+  output carries `detected_type: "directory"` and the reason codes
+  `tree-link` and `tree-unreadable`; file output is unchanged. Fixtures
+  in `tests/fixtures/plugins`: a clean plugin, and one shaped like the
+  Claude-BugHunter bundle, which blocks on its scripts.
+- **`guardian check` reports the Claude Code version.** It runs
+  `claude --version` from PATH (through the shell on Windows, so an npm
+  `claude.cmd` is found) and warns below 2.1.48, the first published
+  release with the ConfigChange hook event. No `claude` on PATH, or no
+  version in its answer, is reported as information and not counted.
+- **Plugin hooks, staged (BUG-089, in progress).** Two new hooks in
+  `staging/hooks/`, with `staging/security/plugin-clearance.js`, wait for
+  the apply:
+  - `config-change-guard.mjs` (ConfigChange, on the user, project and
+    local settings sources) judges a plugin enabled or a marketplace
+    added since the file was last judged, with the folder check on what
+    Claude Code put on disk for it. Only a clean verdict, or the owner's
+    clearance at the same digest, lets the change into the running
+    session; anything else exits 2, naming the plugin and why.
+  - `session-start-guard.mjs` (SessionStart) lists every enabled plugin
+    and known marketplace not cleared at its current files, for the user
+    and the model. It cannot unload one.
+  - The staged PreToolUse hook asks on `claude plugin install` and
+    `claude plugin marketplace add` (deny in bypass mode), denies an agent
+    running `guardian plugin clear` and denies writes to Guardian's
+    `cleared.json`.
+  - A `/plugin install` or `/plugin marketplace add` typed in a session
+    still reaches no hook; the SessionStart hook lists what it added at
+    the next start.
+- **`guardian plugin clear <plugin@marketplace | marketplace>`.** The
+  owner checks a plugin or marketplace refused by the plugin hooks, reads
+  the full report and, by typing its name at a terminal, records it as
+  cleared at the digest that was checked. A later change to its files
+  makes it uncleared again. An antivirus detection is never clearable;
+  without a terminal nothing is recorded. It needs
+  `security/plugin-clearance.js`, so until the apply it exits 2 and names
+  `guardian update`.
+- **`guardian init` registers the plugin hooks when the package ships
+  them.** ConfigChange on `user_settings|project_settings|local_settings`
+  with a 90 s timeout (an existing entry with no timeout or a shorter one
+  is raised to 90; a longer one is kept), and SessionStart on
+  `startup|resume|clear|compact`. `guardian check` and the audit's
+  AGT-003 ask only for the registrations of hook files that are
+  installed, list both hook files, and require
+  `security/plugin-clearance.js` when either is present.
 
 ### Fixed
 

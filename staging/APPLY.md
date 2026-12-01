@@ -27,6 +27,11 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
+**Pending: the plugin hooks (BUG-089), staged in `4d1e402`, `83e3999`
+and the registration commit after `600c462`.** Not re-probed yet. The
+steps are in "Pending apply: the plugin hooks" below; the older steps
+further down are the record of the 1.5.0 apply.
+
 What that means for the control: in Guardian's own repo the "a person
 confirms" step on its enforcement files is replaced by two things, an
 independent re-probe that must be clean and this runbook's checks with a
@@ -660,6 +665,81 @@ Behavior a user will notice after the apply:
 - The web content guard fires on the playwright, claude-in-chrome,
   chrome-devtools, car-browser, context7, firecrawl and exa tools
   (BUG-036).
+
+## Pending apply: the plugin hooks (BUG-089)
+
+| Staged file | Live file | Change |
+|---|---|---|
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install` and `claude plugin marketplace add` (ask; deny in bypass mode); denies `guardian plugin clear` and writes to `cleared.json`; guards the two new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder |
+| `staging/security/claude-settings.js` | `security/claude-settings.js` | `REQUIRED_HOOK_REGISTRATIONS` gains ConfigChange (`user_settings`, `project_settings`, `local_settings`) and SessionStart (`startup`) |
+| `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` | new |
+| `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` | new |
+| `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` | new |
+| (edit) | `.claude/settings.json` (this repo only) | registers the two new hooks |
+
+| Bug | Commit | File | Change |
+|---|---|---|---|
+| BUG-089 | 4d1e402 | hook, new hooks, settings reader, clearance | the Bash reader for `claude plugin`, the ConfigChange and SessionStart hooks, the clearance store and baselines |
+| BUG-089 | 83e3999 | hook, new hooks, clearance | `guardian plugin clear` (owner only, never an antivirus detection); the hook denies an agent running it and writes to `cleared.json`; the refusals name the command |
+| BUG-089 | (registration commit) | not protected | `bin/guardian.js` registers, checks and lists the plugin hooks when they are installed; AGT-003 reads them |
+
+Order: the three `security/` files first, then the hooks, so no hook
+loads a module that is not there yet:
+
+```bash
+cp staging/security/claude-settings.js security/claude-settings.js
+cp staging/security/plugin-clearance.js security/plugin-clearance.js
+cp staging/hooks/config-change-guard.mjs .claude/hooks/config-change-guard.mjs
+cp staging/hooks/session-start-guard.mjs .claude/hooks/session-start-guard.mjs
+cp staging/hooks/injection-guard-hook.mjs .claude/hooks/injection-guard-hook.mjs
+```
+
+Then add to the `hooks` object of this repo's `.claude/settings.json`,
+leaving the PreToolUse and PostToolUse entries as they are. This is what
+`guardian init` writes once the hook files are present:
+
+```json
+"ConfigChange": [
+  {
+    "matcher": "user_settings|project_settings|local_settings",
+    "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/config-change-guard.mjs\"", "timeout": 90 }
+    ]
+  }
+],
+"SessionStart": [
+  {
+    "matcher": "startup|resume|clear|compact",
+    "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"" }
+    ]
+  }
+]
+```
+
+Checks: the eight suites of `npm test` one at a time
+(`tests/plugin-hooks.test.js`, skipped live until now, runs once the
+files are in place), `npm run test:staging` with
+`GUARDIAN_TEST_HOOK_TIMEOUT_MS=90000`, `node security/03-audit.js .
+--fail-on-error` and `node bin/guardian.js check` (the hook registration
+line reads "Every installed Guardian hook is registered"). The rollback
+adds the new files to the `git checkout` line below and deletes them:
+`rm .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs security/plugin-clearance.js`.
+
+What a user notices after the apply, in this repo and in each project
+after `guardian update`:
+
+- A session start lists every enabled plugin and known marketplace
+  Guardian has not cleared at its current files, the default
+  `claude-plugins-official` included, until the owner clears each one
+  with `guardian plugin clear`.
+- A plugin or marketplace added from another terminal while a session is
+  open is kept out of that session unless its folder check is clean or
+  the owner cleared it. The folder check blocks any script file, so most
+  real plugins need the owner's clearance. Off Windows there is no
+  antivirus engine, so every folder holds there.
+- A `/plugin install` typed in a session is not stopped; the next session
+  start lists it.
 
 ## Before
 

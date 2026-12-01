@@ -633,7 +633,8 @@ function hookRegistrationProblems(root) {
   if (layers.some((s) => s.disableAllHooks === true)) {
     problems.push("disableAllHooks is true, so no Guardian hook runs");
   }
-  problems.push(...missingRegistrations(layers, REQUIRED_HOOK_REGISTRATIONS));
+  const installed = REQUIRED_HOOK_REGISTRATIONS.filter((req) => existsSync(path.join(root, ".claude", "hooks", req.file)));
+  problems.push(...missingRegistrations(layers, installed));
   return problems;
 }
 
@@ -708,10 +709,13 @@ function editorCoverage(root) {
 
   // Claude Code row
   if (claudeFull) {
+    const events = ["PreToolUse", "PostToolUse"];
+    if (existsSync(path.join(root, ".claude", "hooks", "config-change-guard.mjs"))) events.push("ConfigChange");
+    if (existsSync(path.join(root, ".claude", "hooks", "session-start-guard.mjs"))) events.push("SessionStart");
     rows.push({
       editor: "Claude Code",
       status: "FULL",
-      detail: "CLAUDE.md + PreToolUse/PostToolUse hooks + smoke test",
+      detail: `CLAUDE.md + ${events.join("/")} hooks + smoke test`,
     });
   } else if (hasClaudeMd) {
     rows.push({
@@ -876,6 +880,20 @@ function runCheck() {
       required: false,
     },
     {
+      label: ".claude/hooks/config-change-guard.mjs",
+      path: path.join(CWD, ".claude", "hooks", "config-change-guard.mjs"),
+      required: false,
+    },
+    {
+      label: ".claude/hooks/session-start-guard.mjs",
+      path: path.join(CWD, ".claude", "hooks", "session-start-guard.mjs"),
+      required: false,
+    },
+    // Both plugin hooks load it; without it they fail on every event.
+    ...(PLUGIN_HOOK_FILES.some((f) => existsSync(path.join(CWD, ".claude", "hooks", f)))
+      ? [{ label: "security/plugin-clearance.js", path: path.join(CWD, "security", "plugin-clearance.js"), required: true }]
+      : []),
+    {
       label: ".env.example",
       path: path.join(CWD, ".env.example"),
       required: false,
@@ -957,7 +975,7 @@ function runCheck() {
     log(`\n${c.bold}Hook registration${c.reset}`);
     const problems = hookRegistrationProblems(CWD);
     if (problems.length === 0) {
-      ok("Both Guardian hooks are registered in .claude/settings*.json");
+      ok("Every installed Guardian hook is registered in .claude/settings*.json");
       passed++;
     } else {
       for (const p of problems) err(`Hook registration: ${p}`);
@@ -1173,16 +1191,27 @@ const PRE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerS
 // `tools`: what a matcher must cover to host the hook (BUG-037); a web
 // server is stood for by its bare prefix, which only a matcher covering
 // all of that server's tools matches.
+// The ConfigChange hook runs the inbound checks over a plugin folder, which
+// can take most of a minute on a large one, so it gets a 90 s `timeout`.
+// A hook is registered only when this package ships its file.
+const SETTINGS_SOURCES = ["user_settings", "project_settings", "local_settings"];
+const SESSION_STARTS = ["startup", "resume", "clear", "compact"];
+const PLUGIN_HOOK_FILES = ["config-change-guard.mjs", "session-start-guard.mjs"];
 const GUARDIAN_HOOKS = [
   { event: "PreToolUse",  matcher: PRE_TOOLS.join("|"), tools: PRE_TOOLS, file: "injection-guard-hook.mjs" },
   { event: "PostToolUse", matcher: WEB_GUARD_MATCHER,
     tools: ["WebFetch", "WebSearch", ...WEB_SERVERS.map((s) => `mcp__${s}__`)], file: "web-content-guard.mjs" },
-].map((h) => ({ ...h, command: `node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${h.file}"` }));
+  { event: "ConfigChange", matcher: SETTINGS_SOURCES.join("|"), tools: SETTINGS_SOURCES,
+    file: "config-change-guard.mjs", timeout: 90 },
+  { event: "SessionStart", matcher: SESSION_STARTS.join("|"), tools: SESSION_STARTS,
+    file: "session-start-guard.mjs" },
+].filter((h) => existsSync(path.join(ROOT, ".claude", "hooks", h.file)))
+  .map((h) => ({ ...h, command: `node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${h.file}"` }));
 
 // `node` on one of Guardian's hook files and nothing else, relative or
 // anchored, quoted or not. A command that adds arguments or chains another
 // command (`|| true`) is the user's own and is left alone.
-const GUARDIAN_HOOK_COMMAND = /^node\s+"?((?:\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR)"?[\\/])?(?:\.[\\/])?\.claude[\\/]hooks[\\/](injection-guard-hook\.mjs|web-content-guard\.mjs)"?$/;
+const GUARDIAN_HOOK_COMMAND = /^node\s+"?((?:\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR)"?[\\/])?(?:\.[\\/])?\.claude[\\/]hooks[\\/](injection-guard-hook\.mjs|web-content-guard\.mjs|config-change-guard\.mjs|session-start-guard\.mjs)"?$/;
 
 /**
  * Reads a hook command as one of Guardian's registrations.
@@ -1193,11 +1222,13 @@ function guardianHookCommand(command) {
   return m ? { file: m[2], anchored: Boolean(m[1]) } : null;
 }
 
+const hookEntry = (h) => ({ type: "command", command: h.command, ...(h.timeout ? { timeout: h.timeout } : {}) });
+
 /** The .claude/settings.json init writes when a project has none. */
 function newClaudeSettings() {
   const hooks = {};
   for (const h of GUARDIAN_HOOKS) {
-    (hooks[h.event] ??= []).push({ matcher: h.matcher, hooks: [{ type: "command", command: h.command }] });
+    (hooks[h.event] ??= []).push({ matcher: h.matcher, hooks: [hookEntry(h)] });
   }
   return { hooks, otlcGuardian: { extendDefaults: true, watchPaths: [], ignorePaths: [] } };
 }
@@ -1260,6 +1291,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
   let already = 0;
   let moved = 0;
   let anchored = 0;
+  let timed = 0;
 
   for (const hook of GUARDIAN_HOOKS) {
     existing.hooks[hook.event] = existing.hooks[hook.event] ?? [];
@@ -1303,9 +1335,15 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     // any other fields the user set on it (BUG-028, BUG-037).
     const [mine, ...duplicates] = block.hooks.filter(isGuardians);
     if (!mine) {
-      block.hooks.push({ type: "command", command: hook.command });
+      block.hooks.push(hookEntry(hook));
       added++;
       continue;
+    }
+    // A timeout shorter than Guardian's would cut its hook off mid-check;
+    // a longer one the user chose is kept.
+    if (hook.timeout && !(mine.timeout >= hook.timeout)) {
+      mine.timeout = hook.timeout;
+      timed++;
     }
     if (mine.command === hook.command && duplicates.length === 0) {
       already++;
@@ -1316,7 +1354,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     anchored++;
   }
 
-  if (added === 0 && moved === 0 && anchored === 0) {
+  if (added === 0 && moved === 0 && anchored === 0 && timed === 0) {
     ok(`.claude/settings.json - all ${already} Guardian hook(s) already registered`);
     return;
   }
@@ -1325,6 +1363,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
   const notes = [
     moved > 0 ? `${moved} taken off a narrower or duplicate matcher block` : "",
     anchored > 0 ? `${anchored} command(s) anchored to the project root` : "",
+    timed > 0 ? `${timed} timeout(s) raised so the hook can finish its check` : "",
   ].filter(Boolean);
   ok(`.claude/settings.json - merged ${added} Guardian hook(s) into existing config` +
      (notes.length > 0 ? ` (${notes.join(", ")})` : ""));
