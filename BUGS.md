@@ -100,7 +100,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-086 | SMOKE-TESTING | Nothing checks a file that arrives in Lex's mailbox before DevNeural ingests it: `guardian inbound-check` (contract v1, eight checks) does not exist yet |
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
-| BUG-089 | OPEN | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
+| BUG-089 | IN-PROGRESS | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | OPEN | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
@@ -2465,7 +2465,7 @@ The guesses written before the causes were proven, kept for the record:
 
 ### BUG-089: Plugin installs never reach the PreToolUse hook
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 `/plugin marketplace add <repo>` and `/plugin install <name>` are slash commands typed by the user, not tool calls, so the PreToolUse hook never sees them. Whatever the plugin carries lands with no Guardian check.
 

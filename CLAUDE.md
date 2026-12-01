@@ -28,6 +28,20 @@ it right the first time - because someone is counting on this code in production
 
 ---
 
+## PUBLIC REPO
+
+This repository is public. Everything added or changed (code, comments, README,
+guides, BUGS.md, the manual) must be clean and read well to a stranger:
+
+- No private names, local paths, accounts or references to internal tooling.
+- Comments only where the code needs them.
+- Every claim in the docs and README is true and backed by a rule or test that
+  exists. Do not write that Guardian catches something until a fixture proves it.
+- The manual moves with each fix, in the same commit: edit the chapter, rebuild
+  it, and remove a known limit only when the test that closes it passes.
+
+---
+
 ## CORE PRINCIPLES
 
 ### 1. NEVER TAKE THE EASY PATH
