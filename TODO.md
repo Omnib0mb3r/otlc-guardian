@@ -87,3 +87,7 @@ DevNeural runs the weekly cycle as a scheduled job and files results; this repo 
 - **Decided (Michael, 2026-11-08 02:58Z): Guardian runs on every change in every project**, not only backend code ("Guardians should run every time we're doing something to make sure we're not doing stupid shit"). Today it does not: the global rule invokes it only for backend and full-stack code before a commit, and only 3 project CLAUDE.md files name it. Make it enforced, not remembered: a commit hook every project gets (the dev-template for new projects, an installer for the existing ones), so it runs whether or not a session thinks to call it. A HIGH finding blocks the commit; lower ones are reported. Michael's global CLAUDE.md line on Guardian changes to match (his file: proposed wording goes to him).
 - Related open bugs here: BUG-002 (no rules for what AI agents can write to) is the first gap the AI/agent source list should close.
 - Guardian has no manual yet; this work should start one.
+
+## Chatbot build section for the OTLC-Design skill
+
+After Michael's Chatbot Security Stack Spec review: send Design System's brainstorm a short chatbot build section for the OTLC-Design skill (architecture pattern, refusal and confirm UX) that links to Guardian's spec (https://claude.ai/artifact/AeuM8oXCjiZb1Kae1cs6Dw) rather than copying it. Blocked on that review.
