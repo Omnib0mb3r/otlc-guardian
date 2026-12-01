@@ -100,6 +100,10 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-086 | SMOKE-TESTING | Nothing checks a file that arrives in Lex's mailbox before DevNeural ingests it: `guardian inbound-check` (contract v1, eight checks) does not exist yet |
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
+| BUG-089 | OPEN | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
+| BUG-090 | OPEN | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
+| BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
+| BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 
 <!-- INDEX END -->
 
@@ -2458,5 +2462,53 @@ The guesses written before the causes were proven, kept for the record:
 
 - The two `~` tests. The test project is made under the OS temp folder. On Windows that folder is inside the user profile, so `~` is a folder above the project and the folder-above rule asks. On the Linux runner the temp folder is `/tmp` and `HOME` is elsewhere, so `~` is not above the project and silence is the right answer. If so the tests assume where the temp folder is, and the hook is right: give those two tests a `HOME` that is a folder above the test project on every platform, so they test the rule and not the machine, with no platform skip.
 - The mklink test. Its neighbour `cmd /c mklink /D .claude\agents\n notes` passes on Linux; this one names its target as `..\..\notes`, relative to the link's folder, with backslashes. The deny needs the hook to read the files under that target. Check whether the hook resolves a backslash path relative to the link's folder with code that splits on `/` only off Windows. If so it is a hook gap in the cmd reader on a non-Windows host: fix it in the live hook (`.claude/hooks/injection-guard-hook.mjs`, which is the source now; the hook will refuse the worker's edit, so say so and stop), or, if cmd's path rules cannot be honoured off Windows by design, guard that one test by platform with the reason.
+
+### BUG-089: Plugin installs never reach the PreToolUse hook
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+`/plugin marketplace add <repo>` and `/plugin install <name>` are slash commands typed by the user, not tool calls, so the PreToolUse hook never sees them. Whatever the plugin carries lands with no Guardian check.
+
+Found while reading the Claude-BugHunter bundle (github.com/elementalsouls/Claude-BugHunter, commit `04abf74`) for the gap map in `docs/BUGHUNTER-GAP-MAP.md`. Its `.claude-plugin/plugin.json` installs 85 skills, 16 commands and a `hackerone` stdio MCP server run as `python3 ${CLAUDE_PLUGIN_ROOT}/mcp/hackerone/server.py`, with a `userConfig` HackerOne username and API token passed in as env. One `/plugin install` puts all of that in the session.
+
+Not started. The fix needs a route Guardian controls on the plugin path (BUG-090 is the settings side, BUG-092 the fetch side); the hook alone cannot see the command.
+
+### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+A committed `.claude/settings.json` or `settings.local.json` can turn on a plugin (`enabledPlugins`) or point Claude Code at a new marketplace (`extraKnownMarketplaces`), and Guardian says nothing:
+
+- The hook's settings rules never read either key: a grep of `.claude/hooks/injection-guard-hook.mjs` finds no match.
+- AGT-003 in `security/03-audit.js` checks `disableAllHooks`, unloadable settings files and a missing Guardian registration, but not these keys.
+- `security/claude-settings.js:93` lists both only as known object keys, so the parser accepts them and nothing judges the value.
+- Manual chapter 04 (`docs/manual/chapters/04-hooks.html:311`) already names "a plugin enabled through `enabledPlugins`" as a known limit.
+
+A cloned repo that ships these keys enables a third-party plugin, its skills, commands and MCP servers included, once the user trusts the folder.
+
+Not started.
+
+### BUG-091: A download-then-run installer is silent in bypass mode
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+`curl -sL https://example.test/install.sh -o install.sh && chmod +x install.sh && bash install.sh` is on the hook's bypass-mode silent list (`tests/hook.test.js:7538`), and the hook never reads the script it is about to run. Any install script reached this way does what it likes.
+
+What the Claude-BugHunter installers (commit `04abf74`) would have done unchecked:
+
+- `scripts/install.sh` and `scripts/install.ps1` write `~/.claude/skills` and `~/.claude/commands`.
+- They append a `source` line to `~/.bashrc` or `~/.zshrc` (`install.sh:248-250`), or a dot-source line to the PowerShell `$PROFILE` (`install.ps1:318-330`), so their code runs in every new shell.
+- They run `scripts/setup_harness_mcp.py` (`install.sh:361`, `install.ps1:442`) for every other agent harness they detect. That script copies the Burp MCP server entry, env and secrets included, out of `~/.claude.json`, plus the HackerOne token from the environment, in plain text into `~/.codex/config.toml`, `~/.config/opencode/opencode.json` and `~/.gemini/config/mcp_config.json`. `~/.hermes/config.yaml` gets the same block when it has no `mcp_servers` key; otherwise the block, secrets included, is printed to the console.
+- A separate script, `scripts/install-community-skills.sh` (lines 30 and 56), clones `github.com/shuvonsec/claude-bug-bounty` at HEAD (unpinned) and runs that repo's `install.sh`.
+
+Not started. The silent-list test encodes today's behaviour, so the fix changes that test too.
+
+### BUG-092: No plugin or marketplace fetch goes through inbound-check
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+`guardian inbound-check` already blocks this kind of bundle: run by hand on the Claude-BugHunter tarball (commit `04abf74`) it returns `block`, for shebang scripts (`.githooks/pre-commit`, `cbh/cli.py`, `engine/*.py`) and GUARD-INJ hold hits (`cbh/data/skill_index.json`, `docs/verification/*`). Nothing on the plugin path calls it, so a marketplace add or plugin install never gets that verdict.
+
+Not started. Pairs with BUG-089: once Guardian has a hook point on the plugin path, this is the check it runs.
 
 <!-- DETAILS END -->
