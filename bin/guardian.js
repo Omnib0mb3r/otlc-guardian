@@ -199,7 +199,7 @@ ${c.bold}QUICK START${c.reset}
   3. In any project: guardian init
   4. guardian audit
 
-${c.dim}Version 1.5.0 · MIT License${c.reset}
+${c.dim}Version 1.5.0 · Apache License 2.0${c.reset}
 `);
 }
 

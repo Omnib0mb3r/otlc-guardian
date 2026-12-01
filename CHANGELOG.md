@@ -285,7 +285,7 @@ project (each project picks it up when `guardian update` is run there).
   `claude.cmd` is found) and warns below 2.1.48, the first published
   release with the ConfigChange hook event. No `claude` on PATH, or no
   version in its answer, is reported as information and not counted.
-- **Plugin hooks, staged (BUG-089, in progress).** Two new hooks in
+- **Plugin hooks, staged (BUG-089, in progress).** Three new hooks in
   `staging/hooks/`, with `staging/security/plugin-clearance.js`, wait for
   the apply:
   - `config-change-guard.mjs` (ConfigChange, on the user, project and
@@ -293,14 +293,25 @@ project (each project picks it up when `guardian update` is run there).
     added since the file was last judged, with the folder check on what
     Claude Code put on disk for it. Only a clean verdict, or the owner's
     clearance at the same digest, lets the change into the running
-    session; anything else exits 2, naming the plugin and why.
+    session; anything else exits 2, naming the plugin and why. Claude
+    Code shows nothing of a blocked change, so each refusal is also left
+    as a notice for the session, one file per refusal under
+    `<config>/otlc-guardian/notices/<session_id>/`.
+  - `prompt-notice.mjs` (UserPromptSubmit) shows those notices at the
+    session's next prompt, with the `guardian plugin clear` command for
+    each item, then removes them. With no notice it costs Node's start
+    and nothing more. It never blocks a prompt.
   - `session-start-guard.mjs` (SessionStart) lists every enabled plugin
     and known marketplace not cleared at its current files, for the user
-    and the model. It cannot unload one.
+    and the model. It cannot unload one. It reads a plugin folder again
+    only when its listing (file names, sizes, mtimes and ctimes, from the
+    new `treeListing()` in `security/inbound`) changed since the last
+    start, keeping the digests in `digests.json`.
   - The staged PreToolUse hook asks on `claude plugin install` and
     `claude plugin marketplace add` (deny in bypass mode), denies an agent
     running `guardian plugin clear` and denies writes to Guardian's
-    `cleared.json`.
+    `cleared.json` and `digests.json`; a write or delete under
+    `notices/` asks (deny in bypass mode).
   - A `/plugin install` or `/plugin marketplace add` typed in a session
     still reaches no hook; the SessionStart hook lists what it added at
     the next start.
@@ -315,14 +326,17 @@ project (each project picks it up when `guardian update` is run there).
 - **`guardian init` registers the plugin hooks when the package ships
   them.** ConfigChange on `user_settings|project_settings|local_settings`
   with a 90 s timeout (an existing entry with no timeout or a shorter one
-  is raised to 90; a longer one is kept), and SessionStart on
-  `startup|resume|clear|compact`. `guardian check` and the audit's
-  AGT-003 ask only for the registrations of hook files that are
-  installed, list both hook files, and require
-  `security/plugin-clearance.js` when either is present.
+  is raised to 90; a longer one is kept), SessionStart on
+  `startup|resume|clear|compact`, and UserPromptSubmit with no matcher.
+  `guardian check` and the audit's AGT-003 ask only for the
+  registrations of hook files that are installed, list the hook files,
+  and require `security/plugin-clearance.js` when the ConfigChange or
+  SessionStart hook is present.
 
 ### Fixed
 
+- **`guardian help` names the right licence.** Its footer said MIT; the
+  project is under the Apache License 2.0, as `LICENSE` says.
 - **Audit rules SEC-005 and SEC-006 see a quoted key (BUG-076).** A
   committed `config.json` holding `"password": "hunter2hunter2"` or
   `"api_key": "..."`, or a Python dict with the same keys, passed the

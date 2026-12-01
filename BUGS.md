@@ -2535,7 +2535,24 @@ Found by the run:
 
 Not covered: the next-session listing after a typed `/plugin install` (the install here ran from the CLI with no session open, which leaves the same files). Cleanup: plugins and marketplaces removed through the CLI, caches and `<config>/otlc-guardian/` deleted, `known_marketplaces.json` and `installed_plugins.json` identical to their backups; the user settings file differs only in its `model` value, which the smoke did not touch.
 
-Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the refusal not shown in the session; the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
+Notice probe, 2026-12-01, Claude Code 2.1.330 on Windows, same scratch setup with a probe hook registered on `ConfigChange` and `UserPromptSubmit`: can a ConfigChange refusal be shown in the open session?
+
+| Probe hook output | Shown in the session |
+|---|---|
+| ConfigChange, exit 0 with JSON `decision: "block"`, `reason` and `systemMessage` | nothing; the debug log says "ConfigChange hook blocked change to ...settings.json" |
+| ConfigChange, exit 2 with `systemMessage` on stdout and the reason on stderr | nothing; same debug log line |
+| ConfigChange, exit 0 allowing the change, with `systemMessage` | nothing |
+| UserPromptSubmit, exit 0 with `systemMessage` | shown on screen at the next prompt; the hook took 622 ms |
+
+Claude Code's hooks reference (code.claude.com/docs/en/hooks) says the same: a blocked change "surfaces no message to you or to Claude, whether you block with `reason` or with stderr on exit 2. Claude Code only writes a line to the debug log", and ConfigChange "discards `systemMessage` and `continue`". So the refusal can reach the user only through another event: the fix keeps the exit 2, records the refusal for the session, and shows it from a UserPromptSubmit hook at the next prompt.
+
+Fixes for the two smoke findings, staged:
+
+- `fe0a4f6`, the slow session start: `treeListing()` in `security/inbound` (each file's path, size, mtime and ctime, no file read); the staged SessionStart hook keeps each folder's digest with its listing in `<config>/otlc-guardian/digests.json` and reads a folder again only when the listing changed. ConfigChange and `guardian plugin clear` always read the files. The staged PreToolUse hook denies writes to `digests.json`. Limit, stated in chapter 04: an edit that keeps a file's size and puts back both its mtime and ctime is missed until something else in the folder changes.
+- `cdbdd74`, the refusal not shown: the staged ConfigChange hook leaves one notice file per refusal in `<config>/otlc-guardian/notices/<session_id>/` (temporary name, then renamed; other sessions' folders untouched for 7 days dropped on each write), and the new staged `prompt-notice.mjs` on UserPromptSubmit shows them at the session's next prompt with the `guardian plugin clear` command for each item, then removes the notices it read. With no notice it exits after one folder check, loading only Node's built-ins: median 163 ms with no notice, 145 ms with one, against 190 ms for an empty `node -e` (20 runs each, Windows). A shared `notices.json` was dropped in review: two ConfigChange runs refusing at once (two sessions open on one project) would lose a notice to a read-modify-write race.
+- Tests (staged): plugin-hooks 76/0, among them two refusals at once in one session and two sessions refusing one change at once, all shown, and a notice still in its temporary file left for the next prompt; hook 3344/0. Works in code; the real-session timing of both is the next smoke.
+
+Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the real-session smoke of `fe0a4f6` and `cdbdd74` (SessionStart under 2 s with six plugins, the refusal shown at the next prompt); the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 

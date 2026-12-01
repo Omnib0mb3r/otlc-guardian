@@ -1275,6 +1275,17 @@ describe("BUG-089: guardian plugin clear without the clearance module", () => {
   });
 });
 
+describe("guardian help names the licence the repo is under", () => {
+  test("the help footer names Apache License 2.0, as LICENSE does", () => {
+    const licence = readFileSync(path.join(path.dirname(GUARDIAN_CLI), "..", "LICENSE"), "utf8");
+    assert.match(licence, /Apache License\s+Version 2\.0/);
+    const r = spawnSync("node", [GUARDIAN_CLI, "help"], { encoding: "utf8", timeout: 60_000, env: { ...HOOK_ENV, NO_COLOR: "1" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Apache License 2\.0/);
+    assert.doesNotMatch(r.stdout, /MIT License/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // RESULTS
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ The files here are the next versions of the files the live PreToolUse hook prote
 | `staging/security/claude-settings.js` | `security/claude-settings.js` |
 | `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` (new) |
 | `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` (new) |
+| `staging/hooks/prompt-notice.mjs` | `.claude/hooks/prompt-notice.mjs` (new) |
 | `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` (new) |
 
 The first three started as exact copies of the live files at commit e2200bf. Hook and scanner fixes land here first, with their tests, so the live files stay untouched until they are applied. `staging/APPLY.md` lists what is pending.

@@ -27,8 +27,8 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
-**Pending: the plugin hooks (BUG-089), staged in `4d1e402`, `83e3999`
-and `8aa8ef6`.** Not re-probed yet. The
+**Pending: the plugin hooks (BUG-089), staged in `4d1e402`, `83e3999`,
+`8aa8ef6`, `fe0a4f6` and `cdbdd74`.** Not re-probed yet. The
 steps are in "Pending apply: the plugin hooks" below; the older steps
 further down are the record of the 1.5.0 apply.
 
@@ -670,18 +670,21 @@ Behavior a user will notice after the apply:
 
 | Staged file | Live file | Change |
 |---|---|---|
-| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install` and `claude plugin marketplace add` (ask; deny in bypass mode); denies `guardian plugin clear` and writes to `cleared.json`; guards the two new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder |
-| `staging/security/claude-settings.js` | `security/claude-settings.js` | `REQUIRED_HOOK_REGISTRATIONS` gains ConfigChange (`user_settings`, `project_settings`, `local_settings`) and SessionStart (`startup`) |
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install` and `claude plugin marketplace add` (ask; deny in bypass mode); denies `guardian plugin clear` and writes to `cleared.json` and `digests.json`; asks on a write or delete under `notices/`; guards the three new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder; reads a UserPromptSubmit registration with any matcher as unchanged |
+| `staging/security/claude-settings.js` | `security/claude-settings.js` | `REQUIRED_HOOK_REGISTRATIONS` gains ConfigChange (`user_settings`, `project_settings`, `local_settings`), SessionStart (`startup`) and UserPromptSubmit (any matcher) |
 | `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` | new |
 | `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` | new |
+| `staging/hooks/prompt-notice.mjs` | `.claude/hooks/prompt-notice.mjs` | new |
 | `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` | new |
-| (edit) | `.claude/settings.json` (this repo only) | registers the two new hooks |
+| (edit) | `.claude/settings.json` (this repo only) | registers the three new hooks |
 
 | Bug | Commit | File | Change |
 |---|---|---|---|
 | BUG-089 | 4d1e402 | hook, new hooks, settings reader, clearance | the Bash reader for `claude plugin`, the ConfigChange and SessionStart hooks, the clearance store and baselines |
 | BUG-089 | 83e3999 | hook, new hooks, clearance | `guardian plugin clear` (owner only, never an antivirus detection); the hook denies an agent running it and writes to `cleared.json`; the refusals name the command |
 | BUG-089 | 8aa8ef6 | not protected | `bin/guardian.js` registers, checks and lists the plugin hooks when they are installed; AGT-003 reads them |
+| BUG-089 | fe0a4f6 | hook, SessionStart hook, clearance | SessionStart reuses a folder's recorded digest while its listing (`treeListing()`, not protected) is unchanged, in `digests.json`; the hook denies writes to `digests.json` |
+| BUG-089 | cdbdd74 | hook, ConfigChange hook, new prompt hook, settings reader | each ConfigChange refusal left as a notice under `notices/<session_id>/` and shown by `prompt-notice.mjs` at the session's next prompt; UserPromptSubmit registered with no matcher; writes and deletes under `notices/` ask |
 
 Order: the three `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:
@@ -691,6 +694,7 @@ cp staging/security/claude-settings.js security/claude-settings.js
 cp staging/security/plugin-clearance.js security/plugin-clearance.js
 cp staging/hooks/config-change-guard.mjs .claude/hooks/config-change-guard.mjs
 cp staging/hooks/session-start-guard.mjs .claude/hooks/session-start-guard.mjs
+cp staging/hooks/prompt-notice.mjs .claude/hooks/prompt-notice.mjs
 cp staging/hooks/injection-guard-hook.mjs .claude/hooks/injection-guard-hook.mjs
 ```
 
@@ -714,6 +718,13 @@ leaving the PreToolUse and PostToolUse entries as they are. This is what
       { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"" }
     ]
   }
+],
+"UserPromptSubmit": [
+  {
+    "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-notice.mjs\"" }
+    ]
+  }
 ]
 ```
 
@@ -724,7 +735,7 @@ files are in place), `npm run test:staging` with
 --fail-on-error` and `node bin/guardian.js check` (the hook registration
 line reads "Every installed Guardian hook is registered"). The rollback
 adds the new files to the `git checkout` line below and deletes them:
-`rm .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs security/plugin-clearance.js`.
+`rm .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs .claude/hooks/prompt-notice.mjs security/plugin-clearance.js`.
 
 What a user notices after the apply, in this repo and in each project
 after `guardian update`:
@@ -737,7 +748,9 @@ after `guardian update`:
   open is kept out of that session unless its folder check is clean or
   the owner cleared it. The folder check blocks any script file, so most
   real plugins need the owner's clearance. Off Windows there is no
-  antivirus engine, so every folder holds there.
+  antivirus engine, so every folder holds there. The open session shows
+  the refusal at its next prompt, with the `guardian plugin clear`
+  command for each item.
 - A `/plugin install` typed in a session is not stopped; the next session
   start lists it.
 
