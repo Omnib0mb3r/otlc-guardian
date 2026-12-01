@@ -28,7 +28,7 @@ and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
 **Pending: the plugin hooks (BUG-089), staged in `4d1e402`, `83e3999`
-and the registration commit after `600c462`.** Not re-probed yet. The
+and `8aa8ef6`.** Not re-probed yet. The
 steps are in "Pending apply: the plugin hooks" below; the older steps
 further down are the record of the 1.5.0 apply.
 
@@ -681,7 +681,7 @@ Behavior a user will notice after the apply:
 |---|---|---|---|
 | BUG-089 | 4d1e402 | hook, new hooks, settings reader, clearance | the Bash reader for `claude plugin`, the ConfigChange and SessionStart hooks, the clearance store and baselines |
 | BUG-089 | 83e3999 | hook, new hooks, clearance | `guardian plugin clear` (owner only, never an antivirus detection); the hook denies an agent running it and writes to `cleared.json`; the refusals name the command |
-| BUG-089 | (registration commit) | not protected | `bin/guardian.js` registers, checks and lists the plugin hooks when they are installed; AGT-003 reads them |
+| BUG-089 | 8aa8ef6 | not protected | `bin/guardian.js` registers, checks and lists the plugin hooks when they are installed; AGT-003 reads them |
 
 Order: the three `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:
