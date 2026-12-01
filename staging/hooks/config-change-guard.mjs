@@ -14,8 +14,9 @@
  * A plugin enabled (enabledPlugins) or a marketplace added
  * (extraKnownMarketplaces) since the file was last judged is checked
  * with Guardian's folder check (security/inbound) on what Claude Code
- * put on disk for it. Only a clean verdict lets the change through, and
- * it is recorded at the folder's digest. A block, a hold, a plugin that
+ * put on disk for it. Only a clean verdict, or its owner's clearance at
+ * the same digest (guardian plugin clear), lets the change through; a
+ * clean verdict is recorded at the folder's digest. A block, a hold, a plugin that
  * is not installed for this project and a marketplace that was not
  * fetched all exit 2, naming it and why. A settings file that cannot be
  * read exits 2. Managed policy settings and skill changes are not
@@ -79,13 +80,13 @@ function main(data) {
     const folder = marketplaceFolder(name);
     const result = judge("marketplace", name, folder ? [folder] : []);
     if (result.verdict === "clean") continue;
-    refused.push({ what: `the marketplace ${printable(name)}`, result });
+    refused.push({ what: `the marketplace ${printable(name)}`, key: name, result });
     kept.marketplaces = kept.marketplaces.filter((k) => k !== name);
   }
   for (const key of added(now.plugins, before?.plugins)) {
     const result = judge("plugin", key, pluginFolders(key, projectRoot));
     if (result.verdict === "clean") continue;
-    refused.push({ what: `the plugin ${printable(key)}`, result });
+    refused.push({ what: `the plugin ${printable(key)}`, key, result });
     kept.plugins = kept.plugins.filter((k) => k !== key);
   }
 
@@ -97,6 +98,7 @@ function main(data) {
     (result.reasons.length > 8 ? `\n    and ${result.reasons.length - 8} more` : ""));
   refuse(`${printable(path.basename(file), 40)} (${printable(file, 200)}) changed outside this session and enables what ` +
     `Guardian did not clear, so the change is kept out of this session:\n${lines.join("\n")}\n` +
-    `Only a clean check lets a plugin or marketplace in. Remove it, or run "guardian inbound-check <folder>" to see the ` +
-    `full report.`);
+    `Only a clean check, or its owner, lets a plugin or marketplace in. Remove it, or, if you trust it, clear it ` +
+    `yourself in your own terminal: ${refused.map(({ key }) => `"guardian plugin clear ${printable(key)}"`).join(", ")}. ` +
+    `The command shows the full report first and clears only the files it checked.`);
 }

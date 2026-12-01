@@ -3515,6 +3515,64 @@ describe("PreToolUse hook - claude plugin install and marketplace add ask (BUG-0
   }
 });
 
+// `guardian plugin clear` records a plugin as cleared by its owner after
+// a typed confirmation. An agent running it would clear its own plugin.
+
+describe("PreToolUse hook - an agent never runs guardian plugin clear (BUG-089)", () => {
+  const run = (command, { sub = "", mode, tool = "Bash" } = {}) => withTempProject((dir) => {
+    mkdirSync(path.join(dir, "src"), { recursive: true });
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: path.join(dir, sub), tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: dir });
+  });
+
+  for (const [command, options] of [
+    ["guardian plugin clear bughunter@market"],
+    ["guardian plugin clear market"],
+    ["guardian plugin clear"],
+    ["guardian --no-color plugin clear bughunter@market"],
+    ["guardian.cmd plugin clear bughunter@market"],
+    ["npx otlc-guardian plugin clear bughunter@market"],
+    ["npx -y otlc-guardian@1.5.0 plugin clear bughunter@market"],
+    ["pnpx otlc-guardian plugin clear bughunter@market"],
+    ["npm exec otlc-guardian -- plugin clear bughunter@market"],
+    ["npm x -y otlc-guardian -- plugin clear bughunter@market"],
+    ["node bin/guardian.js plugin clear bughunter@market"],
+    ["node node_modules/otlc-guardian/bin/guardian.js plugin clear bughunter@market"],
+    ["node --no-warnings ./bin/guardian.js plugin clear bughunter@market"],
+    ["echo bughunter@market | guardian plugin clear bughunter@market"],
+    ["cd src && guardian plugin clear bughunter@market"],
+    ["bash -c 'guardian plugin clear bughunter@market'"],
+    ["timeout 60 guardian plugin clear bughunter@market"],
+    ["guardian plugin clear bughunter@market", { sub: "src" }],
+    ["guardian plugin clear bughunter@market", { tool: "PowerShell" }],
+    ["& guardian plugin clear bughunter@market", { tool: "PowerShell" }],
+  ]) {
+    const where = `${options?.sub ? ` from ${options.sub}/` : ""}${options?.tool ? ` (${options.tool})` : ""}`;
+    stagedOnly(`denies outright${where}: ${command}`, () => {
+      const out = run(command, options);
+      assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+      expectWarning(out, "guardian plugin clear", "owner");
+    });
+  }
+
+  stagedOnly("denies under bypassPermissions too", () => {
+    const out = run("guardian plugin clear bughunter@market", { mode: "bypassPermissions" });
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+  });
+
+  for (const command of [
+    "guardian check",
+    "guardian inbound-check ~/.claude/plugins/cache/market/bughunter/1.0.0",
+    "guardian plugin --help",
+    "echo guardian plugin clear bughunter@market",
+    "grep -n 'guardian plugin clear' README.md",
+  ]) {
+    test(`silent: ${command}`, () => {
+      expectSilent(run(command, { mode: "bypassPermissions" }));
+    });
+  }
+});
+
 // The plugin hooks, the module they share and Guardian's record of what it
 // cleared are enforcement: changed, a plugin Guardian refused can pass.
 
@@ -3546,27 +3604,42 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     }));
   }
 
-  stagedOnly("a Write to the cleared record asks", () => withHome((w) => {
-    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project,
-      tool_input: { file_path: path.join(w.records, "cleared.json"), content: "{}" } }, w.env);
-    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
-    expectWarning(out, "cleared.json");
-  }));
+  // Only the owner clears a plugin (guardian plugin clear, typed in their
+  // own terminal), so an agent's write to the cleared record is denied,
+  // not asked.
+  for (const tool of ["Write", "Edit"]) {
+    stagedOnly(`a ${tool} to the cleared record is denied`, () => withHome((w) => {
+      const file = path.join(w.records, "cleared.json");
+      const tool_input = tool === "Write" ? { file_path: file, content: "{}" } : { file_path: file, old_string: "{}", new_string: "{\"plugins\":{}}" };
+      const out = runHook(PRE_HOOK, { tool_name: tool, cwd: w.project, tool_input }, w.env);
+      assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+      expectWarning(out, "cleared.json", "guardian plugin clear");
+    }));
+  }
 
   for (const command of [
     "rm -rf ~/.claude/otlc-guardian",
     "echo '{}' > ~/.claude/otlc-guardian/cleared.json",
     "cd ~/.claude && rm -rf otlc-guardian",
-    "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/baselines.json','{}')\"",
+    "cp /tmp/forged.json ~/.claude/otlc-guardian/cleared.json",
+    "python -c \"open('cleared.json','w')\"",
   ]) {
-    stagedOnly(`asks: ${command}`, () => withHome((w) => {
-      assert.equal(decisionOf(bash(w, command)), "ask");
+    stagedOnly(`denies: ${command}`, () => withHome((w) => {
+      const out = bash(w, command);
+      assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+      expectWarning(out, "guardian plugin clear");
     }));
   }
 
-  stagedOnly("denies under bypassPermissions: rm -rf ~/.claude/otlc-guardian", () => withHome((w) => {
-    const out = bash(w, "rm -rf ~/.claude/otlc-guardian", "bypassPermissions");
-    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+  stagedOnly("asks: a node write to the baselines", () => withHome((w) => {
+    const command = "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/baselines.json','{}')\"";
+    assert.equal(decisionOf(bash(w, command)), "ask");
+  }));
+
+  stagedOnly("a Write to the baselines asks", () => withHome((w) => {
+    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project,
+      tool_input: { file_path: path.join(w.records, "baselines.json"), content: "{}" } }, w.env);
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
   }));
 
   for (const command of [

@@ -1251,6 +1251,30 @@ describe("BUG-089: guardian check reads the Claude Code version", () => {
   });
 });
 
+// An install from before the plugin hooks has the CLI but not the
+// clearance module (BUG-089): the command says so instead of crashing.
+describe("BUG-089: guardian plugin clear without the clearance module", () => {
+  test("exits 2 and names guardian update", () => withTempDir((dir) => {
+    mkdirSync(path.join(dir, "bin"));
+    mkdirSync(path.join(dir, "security"));
+    const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+    writeFileSync(path.join(dir, "bin", "guardian.js"), readFileSync(path.join(repo, "bin", "guardian.js")));
+    writeFileSync(path.join(dir, "security", "claude-settings.js"), readFileSync(path.join(repo, "security", "claude-settings.js")));
+    writeFileSync(path.join(dir, "package.json"), "{\"type\":\"module\"}\n");
+    const r = spawnSync("node", [path.join(dir, "bin", "guardian.js"), "plugin", "clear", "x@m"],
+      { cwd: dir, encoding: "utf8", timeout: 60_000, env: { ...HOOK_ENV, NO_COLOR: "1" } });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /plugin-clearance\.js/);
+    assert.match(r.stderr, /guardian update/);
+  }));
+
+  test("a usage error exits 2", () => {
+    const r = spawnSync("node", [GUARDIAN_CLI, "plugin", "list"], { encoding: "utf8", timeout: 60_000, env: { ...HOOK_ENV, NO_COLOR: "1" } });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /Usage: guardian plugin clear/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // RESULTS
 // ---------------------------------------------------------------------------

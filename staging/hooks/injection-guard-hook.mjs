@@ -220,8 +220,15 @@ const GUARDIAN_PLUGIN_CLEARANCE = path.join("security", "plugin-clearance.js");
 // forged entry there lets a plugin through the ConfigChange hook.
 const CLEARANCE_DIR = path.join(process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude"),
   "otlc-guardian");
-const CLEARANCE_FILES = [CLEARANCE_DIR, path.join(CLEARANCE_DIR, "cleared.json"), path.join(CLEARANCE_DIR, "baselines.json")];
+const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
+const CLEARANCE_FILES = [CLEARANCE_DIR, CLEARED_RECORD, path.join(CLEARANCE_DIR, "baselines.json")];
+// Only the owner changes the cleared record, through guardian plugin
+// clear in their own terminal, so an agent's change to it is denied.
+const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin clear <name>" in their own terminal, ` +
+  `which shows the folder check first; an agent never does it, so this is denied.`;
 const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bbaselines\.json\b/i;
+// The cleared record by name, or the folder holding it named as a whole.
+const CLEARED_RECORD_NAME = /\bcleared\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+baselines\.json\b)/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------
@@ -1084,6 +1091,30 @@ function pluginFetch(name, args) {
   return install
     ? { kind: "plugin", plugin: operands[0] ?? null, source }
     : { kind: "marketplace", plugin: null, source: operands[0] ?? null };
+}
+
+const GUARDIAN_PACKAGE = /^otlc-guardian(?:@\S*)?$/i;
+
+/**
+ * Whether a command runs `guardian plugin clear`, which records a plugin
+ * as cleared by its owner: the guardian command, its CLI script through
+ * node or bun, or the package through npx, pnpx, bunx or npm exec.
+ */
+function runsOwnerClear(name, args) {
+  let rest = null;
+  if (/^guardian(?:\.(?:cmd|ps1|bat))?$/.test(name)) {
+    rest = args;
+  } else if (name === "node" || name === "bun") {
+    const k = args.findIndex((a) => !a.startsWith("-"));
+    if (k >= 0 && /^guardian(?:\.[cm]?js)?$/.test(commandName(args[k]))) rest = args.slice(k + 1);
+  } else if (PACKAGE_RUNNERS.has(name) || (name === "npm" && (args[0] === "exec" || args[0] === "x"))) {
+    const own = name === "npm" ? args.slice(1) : args;
+    const k = own.findIndex((a) => !a.startsWith("-"));
+    if (k >= 0 && GUARDIAN_PACKAGE.test(own[k])) rest = own.slice(k + 1);
+  }
+  if (!rest) return false;
+  const words = rest.filter((a) => a !== "--" && a !== "--no-color");
+  return words[0] === "plugin" && words[1] === "clear";
 }
 
 /** The words after a run wrapper (`uv run`, `uvx`): its options and the command it starts; null when the words are not a wrapper's. */
@@ -4685,8 +4716,9 @@ function pathLikeWords(text) {
  *   out (Lex decision P1), and with `own` set for the step that brings
  *   the content in itself, into a place that is not spelled out;
  *   `plugins`, what each `claude plugin install` or `claude plugin
- *   marketplace add` in the command brings (pluginFetch()); all three
- *   are made here when absent
+ *   marketplace add` in the command brings (pluginFetch()); `ownerClears`,
+ *   each `guardian plugin clear` it runs (runsOwnerClear()); all are made
+ *   here when absent
  * @returns {Map<string, { sources: Set<string>, append: boolean }>}
  *   absolute target -> absolute source files. A source prefixed "patch:"
  *   is a patch file, of which only the added lines land; "filter:N" is
@@ -4701,6 +4733,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.inbound ??= new Set();
   found.carried ??= [];
   found.plugins ??= [];
+  found.ownerClears ??= [];
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
@@ -4785,7 +4818,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Records a later step that carries that content on: `to` holds the paths it names, or is null when one is not spelled out. */
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
   const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, dialect, decoded: found.decoded, quiet: [],
-    filter, root: found.root, plugins: found.plugins };
+    filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5094,6 +5127,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   if (ctx.holding()) carriedOn(name, args, dir, ctx, { xargs, expression: Boolean(input.expression), scripts });
   const fetched = pluginFetch(name, args);
   if (fetched) ctx.plugins.push(fetched);
+  if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
   // grep pattern is an argument too, and passes every line (re-probe 3, D1).
@@ -6623,6 +6657,11 @@ process.stdin.on("end", () => {
       const how = write.kind === "file"
         ? `This ${toolName} changes ${safeEchoPath(target, 120)}`
         : `This command writes, moves or removes ${safeEchoPath(target, 120)}`;
+      if (covers(target, CLEARED_RECORD)) {
+        record("deny", `${TAG} ${how}, which holds Guardian's record of the plugins cleared to load (cleared.json). ` +
+          `A changed record lets a plugin Guardian refused load in every session. ${OWNER_ONLY}`);
+        continue;
+      }
       record(confirmOrDeny,
         `${TAG} ${how}, which holds ${safeEchoPath(path.basename(file), 60)}, part of Guardian's own enforcement. ` +
         `A change there can switch Guardian off, and Guardian cannot judge code, so a person confirms it. ` +
@@ -6657,6 +6696,11 @@ process.stdin.on("end", () => {
         `servers that run with your rights, and Guardian cannot read them before they land. Approve only if you know ` +
         `and trust the source.${bypassNote}`);
     }
+    if ((shellRead.ownerClears ?? []).length > 0) {
+      record("deny",
+        `${TAG} This command runs "guardian plugin clear", which records a plugin or marketplace as cleared by its owner ` +
+        `so that it loads in every session. ${OWNER_ONLY}`);
+    }
 
     // A shell command that names one of those files, or a folder holding
     // one, in any spelling, and is not known to only read (re-probe 3, D1).
@@ -6685,10 +6729,17 @@ process.stdin.on("end", () => {
       const clearanceName = named || above ? null
         : [write.content, ...splitReadings, ...shellRead.decoded].map((t) => CLEARANCE_NAME.exec(t)?.[0]).find(Boolean);
       if (clearanceName && !onlyReads(write.content, write.dialect, 0, null, outside)) {
-        record(confirmOrDeny,
-          `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins it cleared, and is not a ` +
-          `known read-only command. A changed record lets a plugin Guardian refused load, so a person confirms it. ` +
-          `Approve only if you asked for it.${bypassNote}`);
+        const texts = [write.content, ...splitReadings, ...shellRead.decoded];
+        if (!texts.some((t) => CLEARED_RECORD_NAME.test(t))) {
+          record(confirmOrDeny,
+            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, what Guardian's plugin hooks last judged in each ` +
+            `settings file, and is not a known read-only command. A changed baseline can keep a plugin from being judged, ` +
+            `so a person confirms it. Approve only if you asked for it.${bypassNote}`);
+        } else {
+          record("deny",
+            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins cleared to load, ` +
+            `and is not a known read-only command. A changed record lets a plugin Guardian refused load. ${OWNER_ONLY}`);
+        }
       }
     }
 

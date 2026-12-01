@@ -59,6 +59,9 @@ try {
   copyFileSync(path.join(ROOT, "security", "package.json"), path.join(install, "security", "package.json"));
   // Not protected either: the folder check the plugin hooks import.
   cpSync(path.join(ROOT, "security", "inbound"), path.join(install, "security", "inbound"), { recursive: true });
+  // And the CLI, so `guardian plugin clear` loads the staged clearance module.
+  mkdirSync(path.join(install, "bin"), { recursive: true });
+  copyFileSync(path.join(ROOT, "bin", "guardian.js"), path.join(install, "bin", "guardian.js"));
 
   process.stdout.write(`[OTLC GUARDIAN] testing the STAGED enforcement files from ${STAGING} (not the live ones)\n`);
   for (const suite of SUITES) {

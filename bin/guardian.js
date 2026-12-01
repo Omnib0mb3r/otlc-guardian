@@ -15,6 +15,7 @@
 //   guardian scan "text"     Scan a string for injection
 //   guardian check           Verify Guardian is set up correctly
 //   guardian inbound-check f Judge a file that arrived from outside
+//   guardian plugin clear p  The owner clears a refused plugin
 //   guardian init            Copy Guardian files into current project
 //   guardian help            Show this help
 //
@@ -26,6 +27,7 @@
 // ============================================================
 
 import { spawnSync } from "child_process";
+import { createInterface } from "readline/promises";
 import { existsSync, mkdirSync, copyFileSync, readdirSync, statSync,
          readFileSync, writeFileSync } from "fs";
 import path from "path";
@@ -158,6 +160,17 @@ ${c.bold}COMMANDS${c.reset}
       guardian inbound-check invoice.pdf
       guardian inbound-check a01-plc.zip --meta a01-plc.zip.meta.json --json
       guardian inbound-check ~/.claude/plugins/cache/some-market/some-plugin/1.0.0
+
+  ${c.cyan}guardian plugin clear${c.reset} <plugin@marketplace | marketplace>
+    Clear a plugin or marketplace Guardian's plugin hooks refused, as
+    its owner. Runs the folder check on what Claude Code installed for
+    the current project, prints the full report, and records that
+    exact version as cleared once you type its name. A later change to
+    its files makes it uncleared again. A malware detection cannot be
+    cleared.
+    Run it in your own terminal: it needs one to confirm, and Guardian
+    denies an agent running it.
+    Exit 0 cleared, 1 not cleared, 2 usage or internal error.
 
   ${c.cyan}guardian init${c.reset}
     Copy Guardian files into the current project directory.
@@ -385,6 +398,83 @@ ${c.bold}[OTLC GUARDIAN] INBOUND CHECK${c.reset}`);
     log("");
   }
   process.exitCode = EXIT_CODES[result.verdict];
+}
+
+// ---------------------------------------------------------------------------
+// PLUGIN CLEAR - the owner clears a plugin or marketplace Guardian refused
+// ---------------------------------------------------------------------------
+//
+// The confirmation is typed at a terminal. An agent's shell has none, and
+// the PreToolUse hook denies an agent running this command at all.
+
+const PLUGIN_CLEAR_USAGE = "Usage: guardian plugin clear <plugin@marketplace | marketplace>";
+
+async function runPluginCommand() {
+  const rest = args.slice(1);
+  if (rest[0] !== "clear" || rest.length !== 2 || rest[1].startsWith("-")) {
+    err(PLUGIN_CLEAR_USAGE);
+    process.exit(2);
+  }
+  const target = rest[1];
+
+  const modulePath = path.join(ROOT, "security", "plugin-clearance.js");
+  let clearance;
+  try {
+    clearance = await import(pathToFileURL(modulePath).href);
+  } catch (e) {
+    err(`plugin clear cannot load ${modulePath} (${e?.code ?? e?.message ?? e}). Run "guardian update" to install it.`);
+    process.exit(2);
+  }
+  const { ownerClear, printable } = clearance;
+
+  const show = (report) => {
+    const colour = { clean: c.green, hold: c.yellow, block: c.red }[report.verdict];
+    log(`\n${c.bold}[OTLC GUARDIAN] PLUGIN CLEAR${c.reset}`);
+    log(`  ${report.kind === "plugin" ? "Plugin     " : "Marketplace"} : ${printable(report.key)}`);
+    for (const folder of report.folders) log(`  Folder      : ${printable(folder, 300)}`);
+    log(`  Digest      : ${report.digest}`);
+    log(`  Verdict     : ${colour}${c.bold}${report.verdict.toUpperCase()}${c.reset}`);
+    for (const line of report.reasons) log(`    ${line}`);
+    log("");
+  };
+
+  let noTerminal = false;
+  const confirm = async (report) => {
+    if (!process.stdin.isTTY) {
+      noTerminal = true;
+      return false;
+    }
+    log(`Clearing lets this exact version load in every session, whatever the verdict above.`);
+    log(`Any later change to its files makes it uncleared again.`);
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question(`Type ${printable(report.key)} to clear it, anything else to stop: `);
+      return answer.trim().toLowerCase() === report.key.toLowerCase();
+    } finally {
+      rl.close();
+    }
+  };
+
+  let result;
+  try {
+    result = await ownerClear(target, CWD, { show, confirm });
+  } catch (e) {
+    err(`plugin clear: ${e?.message ?? e}`);
+    process.exit(2);
+  }
+  if (result.outcome === "cleared") {
+    ok(`${printable(target)} is cleared by you at digest ${result.report.digest}.`);
+    process.exitCode = 0;
+  } else if (noTerminal) {
+    err("plugin clear needs a terminal: the owner types the confirmation. Nothing was recorded.");
+    process.exitCode = 1;
+  } else if (result.outcome === "declined") {
+    warn("Not confirmed. Nothing was recorded.");
+    process.exitCode = 1;
+  } else {
+    err(`Not cleared: ${result.why}. Nothing was recorded.`);
+    process.exitCode = 1;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1845,6 +1935,10 @@ if (isMainModule) {
 
     case "inbound-check":
       runInboundCheck();
+      break;
+
+    case "plugin":
+      runPluginCommand();
       break;
 
     case "init":

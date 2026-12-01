@@ -22,9 +22,11 @@
  *   plugins/known_marketplaces.json: { "<m>": { source, installLocation } }
  *
  * Guardian's own, under <config>/otlc-guardian/:
- *   cleared.json: { plugins: { "<p>@<m>": { digest, verdict, at } },
- *   marketplaces: { "<m>": ... } }, the folder digest a clean verdict was
- *   given at
+ *   cleared.json: { plugins: { "<p>@<m>": { digest, verdict, by, at } },
+ *   marketplaces: { "<m>": ... } }, the folder digest a plugin or
+ *   marketplace was cleared at: by "guardian" on a clean verdict, or by
+ *   "owner" through `guardian plugin clear` (ownerClear()), which keeps
+ *   the verdict the owner overruled. An entry with no `by` is Guardian's.
  *   baselines.json: { "<settings file>": { plugins, marketplaces } }, what
  *   each settings file held when it was last judged
  * Both are written whole to a temporary file and renamed into place.
@@ -171,15 +173,15 @@ export function readCleared(env = process.env) {
   }
 }
 
-/** Whether a plugin or marketplace was cleared at this digest. */
+/** Whether a plugin or marketplace was cleared at this digest, by Guardian or by its owner. */
 export function isCleared(store, kind, key, digest) {
   const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
-  return isObject(entry) && entry.verdict === "clean" && entry.digest === digest;
+  return isObject(entry) && entry.digest === digest && (entry.verdict === "clean" || entry.by === "owner");
 }
 
-export function recordCleared(kind, key, digest, env = process.env, now = new Date()) {
+function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
   const store = readCleared(env);
-  store[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict: "clean", at: now.toISOString() };
+  store[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, at: now.toISOString() };
   writeJsonAtomic(clearedFile(env), store);
 }
 
@@ -218,11 +220,7 @@ export function writeBaseline(file, entries, env = process.env) {
  * @returns {{ verdict: "clean"|"hold"|"block"|"missing", digest: string|null, reasons: string[], cleared: boolean }}
  */
 export function judge(kind, key, folders, env = process.env, options = {}) {
-  if (folders.length === 0) {
-    return { verdict: "missing", digest: null, cleared: false,
-      reasons: [kind === "plugin" ? "not installed for this project, so there is nothing on disk to check"
-        : "not fetched, so there is nothing on disk to check"] };
-  }
+  if (folders.length === 0) return { verdict: "missing", digest: null, cleared: false, reasons: [missingReason(kind)] };
   let digest;
   try {
     digest = foldersDigest(folders);
@@ -231,7 +229,23 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
   }
   if (isCleared(readCleared(env), kind, key, digest)) return { verdict: "clean", digest, reasons: [], cleared: true };
 
-  let worst = "clean";
+  const { verdict, reasons } = checkFolders(folders, digest, options);
+  if (verdict === "clean") recordCleared(kind, key, digest, "clean", "guardian", env);
+  return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false };
+}
+
+function missingReason(kind) {
+  return kind === "plugin" ? "not installed for this project, so there is nothing on disk to check"
+    : "not fetched, so there is nothing on disk to check";
+}
+
+/**
+ * The folder check over every folder, the strictest verdict winning. A
+ * clean verdict on files that changed while they were checked holds.
+ * @returns {{ verdict: "clean"|"hold"|"block", reasons: { severity: string, code: string, path?: string, detail: string }[] }}
+ */
+function checkFolders(folders, digest, options) {
+  let verdict = "clean";
   const reasons = [];
   const rank = { clean: 0, hold: 1, block: 2 };
   for (const folder of folders) {
@@ -239,17 +253,87 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
     try {
       result = checkInboundTree(folder, {}, options);
     } catch (error) {
-      result = { verdict: "hold", reasons: [{ severity: "hold", code: "tree-unreadable", message: error.message }] };
+      result = { verdict: "hold", reasons: [{ severity: "hold", code: "tree-unreadable", detail: error.message }] };
     }
-    if (rank[result.verdict] > rank[worst]) worst = result.verdict;
-    for (const r of result.reasons) {
-      reasons.push(`${r.severity} ${printable(r.code, 30)}${r.path ? ` ${printable(r.path, 80)}` : ""}: ${printable(r.message, 160)}`);
-    }
+    if (rank[result.verdict] > rank[verdict]) verdict = result.verdict;
+    reasons.push(...result.reasons);
   }
-  if (worst === "clean" && foldersDigest(folders) !== digest) {
-    worst = "hold";
-    reasons.push("hold tree-changed: the files changed while they were checked");
+  if (verdict === "clean" && changedSince(folders, digest)) {
+    verdict = "hold";
+    reasons.push({ severity: "hold", code: "tree-changed", detail: "the files changed while they were checked" });
   }
-  if (worst === "clean") recordCleared(kind, key, digest, env);
-  return { verdict: worst, digest, reasons, cleared: false };
+  return { verdict, reasons };
+}
+
+function changedSince(folders, digest) {
+  try {
+    return foldersDigest(folders) !== digest;
+  } catch {
+    return true;
+  }
+}
+
+function reasonLine(r) {
+  return `${r.severity} ${printable(r.code, 30)}${r.path ? ` ${printable(r.path, 80)}` : ""}: ${printable(r.detail, 160)}`;
+}
+
+// A detection by the machine's antivirus (security/inbound/checks/antivirus.js).
+const MALWARE = "antivirus-threat";
+
+/**
+ * Checks a plugin ("<p>@<m>") or a marketplace (a name with no "@") for
+ * its owner, shows the report, and records it as cleared by the owner
+ * at the digest that was checked once `confirm` says yes. This is what
+ * `guardian plugin clear` runs; the command confirms only on a terminal.
+ *
+ * Refused, with nothing recorded: nothing on disk for this project, a
+ * folder that cannot be read, a malware detection, and files that
+ * change between the check and the confirmation.
+ *
+ * @param {string} target
+ * @param {string} projectRoot - the project whose plugin installs count
+ * @param {{ env?: object, options?: object, show?: (report: OwnerReport) => void,
+ *   confirm: (report: OwnerReport) => boolean|Promise<boolean> }} how
+ * @returns {Promise<{ outcome: "cleared"|"declined"|"refused", why?: string, report: OwnerReport|null }>}
+ *
+ * @typedef {object} OwnerReport
+ * @property {"plugin"|"marketplace"} kind
+ * @property {string} key
+ * @property {string[]} folders
+ * @property {string} digest
+ * @property {"clean"|"hold"|"block"} verdict
+ * @property {string[]} reasons - one line each, printable
+ */
+export async function ownerClear(target, projectRoot, { env = process.env, options = {}, show = () => {}, confirm }) {
+  const key = String(target);
+  const kind = key.includes("@") ? "plugin" : "marketplace";
+  const refused = (why, report = null) => ({ outcome: "refused", why, report });
+
+  const folders = kind === "plugin" ? pluginFolders(key, projectRoot, env) : [marketplaceFolder(key, env)].filter(Boolean);
+  if (folders.length === 0) return refused(`${kind} ${printable(key)} is ${missingReason(kind)}`);
+  let digest;
+  try {
+    digest = foldersDigest(folders);
+  } catch (error) {
+    return refused(`cannot read the folder of ${kind} ${printable(key)}: ${printable(error.code ?? error.message)}`);
+  }
+  const { verdict, reasons } = checkFolders(folders, digest, options);
+  const report = { kind, key, folders, digest, verdict, reasons: reasons.map(reasonLine) };
+  show(report);
+
+  const malware = reasons.filter((r) => r.code === MALWARE);
+  if (malware.length > 0) {
+    return refused(`the antivirus found malware in it (${malware.map((r) => printable(r.detail, 120)).join("; ")}). ` +
+      `A malware detection cannot be cleared by its owner: remove the ${kind}.`, report);
+  }
+  if (verdict === "hold" && reasons.some((r) => r.code === "tree-changed")) {
+    return refused("the files changed while they were checked; run the command again", report);
+  }
+  if (!(await confirm(report))) return { outcome: "declined", report };
+  if (changedSince(folders, digest)) {
+    return refused("the files changed after they were checked, so what was confirmed is not what is on disk; " +
+      "run the command again", report);
+  }
+  recordCleared(kind, key, digest, verdict, "owner", env);
+  return { outcome: "cleared", report };
 }
