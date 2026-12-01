@@ -105,6 +105,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
+| BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 
 <!-- INDEX END -->
 
@@ -2575,6 +2576,20 @@ What Guardian did, through the real tool path in a session with this repo's hook
 Not shown end to end: a child session doing something Guardian denies. The precedence above comes from Claude Code's documentation, and the runs used `--version`, so no child session started.
 
 The same family reaches the bundle reviewed in `docs/BUGHUNTER-GAP-MAP.md`: its `engine/agent.py` starts `claude -p` with `--permission-mode bypassPermissions`.
+
+Not started.
+
+### BUG-094: guardian check prints a Node deprecation warning on Windows
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+`node bin/guardian.js check` in this repo on Windows (Node 24.22.1, Claude Code 2.1.330) ends with:
+
+```
+(node:129232) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+```
+
+The source is `claudeCodeVersion()` in `bin/guardian.js`, which calls `spawnSync("claude", ["--version"], { shell: process.platform === "win32" })` so the npm `claude.cmd` shim is found. The argument is fixed text, so nothing is injected, but every Windows user of `guardian check` sees a security warning from Guardian's own code, and a later Node release may turn the deprecation into an error.
 
 Not started.
 
