@@ -14,7 +14,9 @@
  * (additionalContext). It cannot stop the session or unload a plugin.
  *
  * It also records what each settings file holds now, so the
- * ConfigChange hook judges only what is added after this point.
+ * ConfigChange hook judges only what is added after this point, and
+ * each folder's digest at its listing, so a folder whose files' names,
+ * sizes and times are unchanged is not read again at the next start.
  * ============================================================
  */
 
@@ -37,7 +39,7 @@ try {
   say(`${TAG} session-start-guard cannot load security/plugin-clearance.js (${String(error?.message ?? error).slice(0, 200)}), ` +
     `so the plugins in this session were not checked. Repair Guardian with "guardian update".`);
 }
-const { claudeConfigDir, foldersDigest, isCleared, knownMarketplaces, marketplaceFolder, pluginFolders, printable,
+const { claudeConfigDir, isCleared, knownMarketplaces, marketplaceFolder, openDigestCache, pluginFolders, printable,
   readCleared, settingsEntries, settingsFiles, writeBaseline } = clearance;
 
 let input = "";
@@ -61,6 +63,7 @@ process.stdin.on("end", () => {
 function main(data, notes) {
   const projectRoot = process.env.CLAUDE_PROJECT_DIR || (typeof data?.cwd === "string" && data.cwd) || process.cwd();
   const store = readCleared();
+  const digests = openDigestCache();
   const items = [];
   const enabledIn = new Map();
   const added = new Set();
@@ -83,7 +86,7 @@ function main(data, notes) {
     if (folders.length === 0) return kind === "plugin" ? "not installed for this project" : "not fetched";
     let digest;
     try {
-      digest = foldersDigest(folders);
+      digest = digests.foldersDigest(folders);
     } catch (error) {
       return `its folder cannot be read (${printable(error.code ?? error.message, 60)})`;
     }
@@ -101,6 +104,12 @@ function main(data, notes) {
     const folder = marketplaceFolder(name);
     const why = state("marketplace", name, folder ? [folder] : []);
     if (why) items.push(`marketplace ${printable(name)}: ${why}`);
+  }
+  try {
+    digests.save();
+  } catch (error) {
+    notes.push(`the record of plugin folder digests could not be written (${printable(error.code ?? error.message, 60)}), ` +
+      `so the next session start reads every plugin folder again`);
   }
 
   if (items.length === 0 && notes.length === 0) process.exit(0);

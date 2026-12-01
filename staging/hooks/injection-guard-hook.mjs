@@ -221,14 +221,18 @@ const GUARDIAN_PLUGIN_CLEARANCE = path.join("security", "plugin-clearance.js");
 const CLEARANCE_DIR = path.join(process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude"),
   "otlc-guardian");
 const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
-const CLEARANCE_FILES = [CLEARANCE_DIR, CLEARED_RECORD, path.join(CLEARANCE_DIR, "baselines.json")];
+// The digest the SessionStart hook compares with cleared.json while a
+// folder's listing is unchanged: a forged one is as good as a clearance.
+const DIGEST_CACHE = path.join(CLEARANCE_DIR, "digests.json");
+const CLEARANCE_FILES = [CLEARANCE_DIR, CLEARED_RECORD, DIGEST_CACHE, path.join(CLEARANCE_DIR, "baselines.json")];
 // Only the owner changes the cleared record, through guardian plugin
 // clear in their own terminal, so an agent's change to it is denied.
 const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin clear <name>" in their own terminal, ` +
   `which shows the folder check first; an agent never does it, so this is denied.`;
-const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bbaselines\.json\b/i;
-// The cleared record by name, or the folder holding it named as a whole.
-const CLEARED_RECORD_NAME = /\bcleared\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+baselines\.json\b)/i;
+const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
+// The cleared record or the digest cache by name, or the folder holding
+// them named as a whole.
+const CLEARED_RECORD_NAME = /\bcleared\.json\b|\bdigests\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+baselines\.json\b)/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------
@@ -6662,6 +6666,12 @@ process.stdin.on("end", () => {
           `A changed record lets a plugin Guardian refused load in every session. ${OWNER_ONLY}`);
         continue;
       }
+      if (covers(target, DIGEST_CACHE)) {
+        record("deny", `${TAG} ${how}, which holds the plugin folder digests Guardian compares with its record of the ` +
+          `plugins cleared to load (digests.json). A changed digest lets a plugin whose files changed pass as cleared. ` +
+          `${OWNER_ONLY}`);
+        continue;
+      }
       record(confirmOrDeny,
         `${TAG} ${how}, which holds ${safeEchoPath(path.basename(file), 60)}, part of Guardian's own enforcement. ` +
         `A change there can switch Guardian off, and Guardian cannot judge code, so a person confirms it. ` +
@@ -6737,8 +6747,9 @@ process.stdin.on("end", () => {
             `so a person confirms it. Approve only if you asked for it.${bypassNote}`);
         } else {
           record("deny",
-            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins cleared to load, ` +
-            `and is not a known read-only command. A changed record lets a plugin Guardian refused load. ${OWNER_ONLY}`);
+            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins cleared to load ` +
+            `or of the folder digests it checks them by, and is not a known read-only command. A changed record lets a ` +
+            `plugin Guardian refused load. ${OWNER_ONLY}`);
         }
       }
     }

@@ -29,7 +29,10 @@
  *   the verdict the owner overruled. An entry with no `by` is Guardian's.
  *   baselines.json: { "<settings file>": { plugins, marketplaces } }, what
  *   each settings file held when it was last judged
- * Both are written whole to a temporary file and renamed into place.
+ *   digests.json: { "<folder>": { listing, digest } }, the SessionStart
+ *   hook's record of each folder's digest at its listing (treeListing),
+ *   so an unchanged folder is not read again at the next start
+ * Each is written whole to a temporary file and renamed into place.
  * ============================================================
  */
 
@@ -38,7 +41,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 
-import { checkInboundTree, treeDigest } from "./inbound/index.js";
+import { checkInboundTree, treeDigest, treeListing } from "./inbound/index.js";
 
 const CASE_INSENSITIVE = process.platform === "win32" || process.platform === "darwin";
 
@@ -149,11 +152,59 @@ export function marketplaceFolder(name, env = process.env) {
   return isObject(entry) && typeof entry.installLocation === "string" ? path.resolve(entry.installLocation) : null;
 }
 
+function combine(digests) {
+  if (digests.length === 1) return digests[0];
+  return createHash("sha256").update([...digests].sort().join("\n")).digest("hex");
+}
+
 /** One digest over a plugin's folders. */
 export function foldersDigest(folders) {
-  const digests = folders.map((f) => treeDigest(f));
-  if (digests.length === 1) return digests[0];
-  return createHash("sha256").update(digests.sort().join("\n")).digest("hex");
+  return combine(folders.map((f) => treeDigest(f)));
+}
+
+function digestCacheFile(env) {
+  return path.join(clearanceDir(env), "digests.json");
+}
+
+/**
+ * foldersDigest for the SessionStart hook, which runs at every session
+ * start and must not read every plugin's files each time. A folder whose
+ * listing matches the one recorded at the last start keeps the digest
+ * recorded with it; any other folder is read in full. The listing is
+ * taken before the files are read, so a change made while they are read
+ * shows at the next start. A record that cannot be read counts as empty.
+ * `save()` keeps only the folders seen since the cache was opened, and
+ * writes only when that differs from the record. judge() and
+ * ownerClear() never use it: they always read the files.
+ */
+export function openDigestCache(env = process.env) {
+  const file = digestCacheFile(env);
+  let recorded = {};
+  try {
+    const parsed = readJson(file);
+    if (isObject(parsed)) recorded = parsed;
+  } catch {
+    recorded = {};
+  }
+  const seen = {};
+  const digestOf = (folder) => {
+    const key = pathKey(folder);
+    if (!seen[key]) {
+      const listing = treeListing(folder);
+      const old = recorded[key];
+      const reuse = isObject(old) && old.listing === listing && typeof old.digest === "string";
+      seen[key] = { listing, digest: reuse ? old.digest : treeDigest(folder) };
+    }
+    return seen[key].digest;
+  };
+  return {
+    foldersDigest: (folders) => combine(folders.map(digestOf)),
+    save() {
+      const same = Object.keys(seen).length === Object.keys(recorded).length &&
+        Object.entries(seen).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest);
+      if (!same) writeJsonAtomic(file, seen);
+    },
+  };
 }
 
 function clearedFile(env) {

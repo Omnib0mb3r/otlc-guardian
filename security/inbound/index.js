@@ -356,6 +356,26 @@ export function treeDigest(dirPath) {
 }
 
 /**
+ * A sha256 over a folder's file paths, sizes and times, and its links by
+ * path, without reading any file. It changes whenever a file is added,
+ * removed, renamed, resized or touched; an edit that keeps a file's size
+ * and restores both its mtime and ctime leaves it unchanged, so it marks
+ * a folder to read again and never stands in for treeDigest.
+ * @param {string} dirPath
+ * @returns {string}
+ */
+export function treeListing(dirPath) {
+  const { files, others } = listTree(dirPath);
+  const hash = createHash("sha256");
+  for (const f of files) {
+    const s = statSync(f.abs);
+    hash.update(`file\0${f.rel}\0${s.size}\0${s.mtimeMs}\0${s.ctimeMs}\n`);
+  }
+  for (const rel of others) hash.update(`other\0${rel}\0\n`);
+  return hash.digest("hex");
+}
+
+/**
  * Judges a folder: every file in it is read and walked as an archive
  * entry is, under one budget, and the antivirus scans the folder once
  * with every file handed to it. A link is not followed and holds. A

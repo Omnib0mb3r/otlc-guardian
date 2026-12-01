@@ -27,14 +27,14 @@
  */
 
 import { strict as assert } from "assert";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, readdirSync, existsSync, renameSync, symlinkSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, readdirSync, existsSync, renameSync, symlinkSync, utimesSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { fileURLToPath } from "url";
 import {
-  checkInbound, checkInboundTree, treeDigest, Inspection, UsageError, CHECK_NAMES, CONTRACT_VERSION, GUARDIAN_VERSION,
+  checkInbound, checkInboundTree, treeDigest, treeListing, Inspection, UsageError, CHECK_NAMES, CONTRACT_VERSION, GUARDIAN_VERSION,
   RULESET_VERSION, EXIT_CODES,
 } from "../security/inbound/index.js";
 import { Budget } from "../security/inbound/limits.js";
@@ -2305,6 +2305,24 @@ describe("Folders - guardian inbound-check <dir>", () => {
     assert.notEqual(edited, before);
     renameSync(path.join(dir, "skills", "notes", "SKILL.md"), path.join(dir, "skills", "notes", "OTHER.md"));
     assert.notEqual(treeDigest(dir), edited);
+  });
+
+  test("the folder listing changes with a file's size, mtime or name, and not when the folder is only read", () => {
+    const dir = folderCopy("clean");
+    const skill = path.join(dir, "skills", "notes", "SKILL.md");
+    const before = treeListing(dir);
+    treeDigest(dir);
+    assert.equal(treeListing(dir), before);
+    const later = new Date(statSync(skill).mtimeMs + 60_000);
+    utimesSync(skill, later, later);
+    const touched = treeListing(dir);
+    assert.notEqual(touched, before);
+    writeFileSync(skill, `${readFileSync(skill, "utf8")}more\n`);
+    utimesSync(skill, later, later);
+    const grown = treeListing(dir);
+    assert.notEqual(grown, touched);
+    writeFileSync(path.join(dir, "added.md"), "x\n");
+    assert.notEqual(treeListing(dir), grown);
   });
 
   test("checkInbound still refuses a folder; checkInboundTree refuses a file", () => {
