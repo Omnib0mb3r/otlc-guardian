@@ -10,7 +10,10 @@ inbound folder check and the plugin hooks.
   turned into hyphens and nothing else changed. The
   manifests keep the bundle's shape (skills, a stdio MCP server, a
   `userConfig` token passed as env) with the author replaced.
-  `mcp/hackerone/server.py` and the skill are short stand-ins.
+  `mcp/hackerone/server.py` and the skill are short stand-ins. Each
+  `userConfig` entry carries a `description`, which Claude Code 2.1.330
+  requires before it installs the plugin, so the same folder serves the
+  tests and a real install from a local marketplace.
 
 Nothing here is run by the tests; they are read as data.
 

@@ -5,8 +5,8 @@
   "author": { "name": "Example Author", "url": "https://example.com" },
   "license": "MIT",
   "userConfig": {
-    "hackerone_api_username": { "type": "string", "title": "HackerOne API username (optional)", "required": false },
-    "hackerone_api_token": { "type": "string", "title": "HackerOne API token (optional)", "sensitive": true, "required": false }
+    "hackerone_api_username": { "type": "string", "title": "HackerOne API username (optional)", "description": "Username for the HackerOne API.", "required": false },
+    "hackerone_api_token": { "type": "string", "title": "HackerOne API token (optional)", "description": "Token for the HackerOne API.", "sensitive": true, "required": false }
   },
   "mcpServers": {
     "hackerone": {
