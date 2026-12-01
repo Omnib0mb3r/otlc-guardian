@@ -612,6 +612,158 @@ await describe("guardian plugin clear - the command (BUG-089)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Registration: guardian init, guardian check and the audit (AGT-003)
+// ---------------------------------------------------------------------------
+
+const guardianCli = await import(pathToFileURL(CLI).href);
+const AUDIT = path.join(ENFORCEMENT_ROOT, "security", "03-audit.js");
+const CONFIG_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/config-change-guard.mjs\"";
+const SESSION_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"";
+
+/** A project with Guardian's hooks and security folder as init leaves them, and its settings merged. */
+function guardedProject(fn, { settings = {}, without = [] } = {}) {
+  const base = mkdtempSync(path.join(os.tmpdir(), "guardian-register-"));
+  try {
+    cpSync(path.join(ENFORCEMENT_ROOT, ".claude", "hooks"), path.join(base, ".claude", "hooks"), { recursive: true });
+    cpSync(path.join(ENFORCEMENT_ROOT, "security"), path.join(base, "security"), { recursive: true });
+    for (const rel of without) rmSync(path.join(base, rel), { force: true });
+    const file = path.join(base, ".claude", "settings.json");
+    writeJson(file, settings);
+    guardianCli.mergeClaudeSettings(file, file);
+    return fn(base, file);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+const check = (dir) => {
+  const r = spawnSync(process.execPath, [CLI, "check"], {
+    encoding: "utf8", cwd: dir, env: { ...process.env, NO_COLOR: "1" }, timeout: HOOK_TIMEOUT_MS });
+  if (r.status === null) throw new Error(`check did not finish: ${r.error?.message ?? r.signal}`);
+  return { status: r.status, out: r.stdout + r.stderr };
+};
+
+const agt003 = (dir) => {
+  const r = spawnSync(process.execPath, [AUDIT, dir, "--json"], { encoding: "utf8", timeout: HOOK_TIMEOUT_MS });
+  return JSON.parse(r.stdout).findings.filter((f) => f.rule?.id === "AGT-003").map((f) => JSON.stringify(f));
+};
+
+const blockOf = (settings, event, command) =>
+  (settings.hooks?.[event] ?? []).find((b) => (b.hooks ?? []).some((h) => h.command === command));
+
+await describe("guardian init registers the plugin hooks (BUG-089)", () => {
+  test("ConfigChange on the three settings sources with a 90 s timeout, SessionStart on every start", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    const config = blockOf(s, "ConfigChange", CONFIG_COMMAND);
+    assert.ok(config, JSON.stringify(s.hooks));
+    assert.equal(config.matcher, "user_settings|project_settings|local_settings");
+    assert.equal(config.hooks.find((h) => h.command === CONFIG_COMMAND).timeout, 90);
+    const session = blockOf(s, "SessionStart", SESSION_COMMAND);
+    assert.ok(session, JSON.stringify(s.hooks));
+    assert.equal(session.matcher, "startup|resume|clear|compact");
+  }));
+
+  test("a second merge changes nothing", () => guardedProject((dir, file) => {
+    const before = readFileSync(file, "utf8");
+    guardianCli.mergeClaudeSettings(file, file);
+    assert.equal(readFileSync(file, "utf8"), before);
+  }));
+
+  test("an entry with no timeout or a shorter one gets the 90 s timeout", () => {
+    for (const timeout of [undefined, 30]) {
+      const entry = { type: "command", command: CONFIG_COMMAND, ...(timeout ? { timeout } : {}) };
+      guardedProject((dir, file) => {
+        const config = blockOf(readJson(file), "ConfigChange", CONFIG_COMMAND);
+        assert.equal(config.hooks.filter((h) => h.command === CONFIG_COMMAND).length, 1);
+        assert.equal(config.hooks.find((h) => h.command === CONFIG_COMMAND).timeout, 90, `from ${timeout}`);
+      }, { settings: { hooks: { ConfigChange: [{ matcher: "user_settings|project_settings|local_settings", hooks: [entry] }] } } });
+    }
+  });
+
+  test("a longer timeout the user set is kept", () => guardedProject((dir, file) => {
+    assert.equal(blockOf(readJson(file), "ConfigChange", CONFIG_COMMAND).hooks[0].timeout, 300);
+  }, { settings: { hooks: { ConfigChange: [{ matcher: "user_settings|project_settings|local_settings",
+    hooks: [{ type: "command", command: CONFIG_COMMAND, timeout: 300 }] }] } } }));
+});
+
+await describe("guardian check reads the plugin hooks (BUG-089)", () => {
+  test("every installed hook registered passes, the plugin hook files listed", () => guardedProject((dir) => {
+    const { out } = check(dir);
+    assert.match(out, /Every installed Guardian hook is registered/);
+    assert.doesNotMatch(out, /Hook registration: /);
+    assert.match(out, /\[ok\]\s+\.claude\/hooks\/config-change-guard\.mjs/);
+    assert.match(out, /\[ok\]\s+\.claude\/hooks\/session-start-guard\.mjs/);
+    assert.match(out, /\[ok\]\s+security\/plugin-clearance\.js/);
+  }));
+
+  test("a missing ConfigChange registration fails check, naming each source", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    delete s.hooks.ConfigChange;
+    writeJson(file, s);
+    const { status, out } = check(dir);
+    assert.equal(status, 1, out);
+    for (const source of ["user_settings", "project_settings", "local_settings"]) {
+      assert.match(out, new RegExp(`config-change-guard\\.mjs is not registered under ConfigChange for ${source}`));
+    }
+  }));
+
+  test("a missing SessionStart registration fails check", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    delete s.hooks.SessionStart;
+    writeJson(file, s);
+    const { status, out } = check(dir);
+    assert.equal(status, 1, out);
+    assert.match(out, /session-start-guard\.mjs is not registered under SessionStart for startup/);
+  }));
+
+  test("an install without the plugin hooks is not asked for their registrations", () => guardedProject((dir) => {
+    const { out } = check(dir);
+    assert.doesNotMatch(out, /not registered under ConfigChange/);
+    assert.doesNotMatch(out, /not registered under SessionStart/);
+  }, { without: [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs"] }));
+
+  test("the plugin hooks without the clearance module fail check", () => guardedProject((dir) => {
+    const { status, out } = check(dir);
+    assert.equal(status, 1, out);
+    assert.match(out, /MISSING \(required\): security\/plugin-clearance\.js/);
+  }, { without: ["security/plugin-clearance.js"] }));
+
+  test("editor coverage names the plugin hooks", () => guardedProject((dir) => {
+    writeFileSync(path.join(dir, "CLAUDE.md"), "# rules\n");
+    const row = guardianCli.editorCoverage(dir).find((r) => r.editor === "Claude Code");
+    assert.equal(row.status, "FULL");
+    assert.match(row.detail, /ConfigChange/);
+    assert.match(row.detail, /SessionStart/);
+  }));
+});
+
+await describe("AGT-003 reads the plugin hooks (BUG-089)", () => {
+  test("committed settings missing the ConfigChange registration are reported", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    delete s.hooks.ConfigChange;
+    writeJson(file, s);
+    const hits = agt003(dir);
+    assert.ok(hits.some((h) => /config-change-guard\.mjs is not registered under ConfigChange/.test(h)), hits.join("\n"));
+  }));
+
+  test("a .claude folder holding only the plugin hooks is judged", () => {
+    const base = mkdtempSync(path.join(os.tmpdir(), "guardian-register-"));
+    try {
+      mkdirSync(path.join(base, ".claude", "hooks"), { recursive: true });
+      cpSync(CONFIG_HOOK, path.join(base, ".claude", "hooks", "config-change-guard.mjs"));
+      const hits = agt003(base);
+      assert.ok(hits.some((h) => /config-change-guard\.mjs is not registered/.test(h)), hits.join("\n"));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("all registered: nothing reported", () => guardedProject((dir) => {
+    assert.deepEqual(agt003(dir), []);
+  }));
+});
+
+// ---------------------------------------------------------------------------
 
 console.log(`\n${"─".repeat(60)}`);
 console.log("🔍 [OTLC GUARDIAN] plugin-hooks.test.js RESULTS");
