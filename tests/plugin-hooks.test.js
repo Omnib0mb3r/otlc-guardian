@@ -27,8 +27,10 @@
  */
 
 import { strict as assert } from "assert";
-import { spawnSync } from "child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "fs";
+import { spawn, spawnSync } from "child_process";
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
+} from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -38,6 +40,7 @@ const ROOT = path.resolve(__dirname, "..");
 const ENFORCEMENT_ROOT = process.env.GUARDIAN_ENFORCEMENT_ROOT ? path.resolve(process.env.GUARDIAN_ENFORCEMENT_ROOT) : ROOT;
 const CONFIG_HOOK = path.join(ENFORCEMENT_ROOT, ".claude", "hooks", "config-change-guard.mjs");
 const SESSION_HOOK = path.join(ENFORCEMENT_ROOT, ".claude", "hooks", "session-start-guard.mjs");
+const PROMPT_HOOK = path.join(ENFORCEMENT_ROOT, ".claude", "hooks", "prompt-notice.mjs");
 const CLEARANCE_MODULE = path.join(ENFORCEMENT_ROOT, "security", "plugin-clearance.js");
 const CLI = path.join(ENFORCEMENT_ROOT, "bin", "guardian.js");
 const FIXTURES = path.join(ROOT, "tests", "fixtures", "plugins");
@@ -84,7 +87,7 @@ function describe(group, fn) {
   return fn();
 }
 
-if (!existsSync(CONFIG_HOOK) || !existsSync(SESSION_HOOK) || !existsSync(CLEARANCE_MODULE)) {
+if ([CONFIG_HOOK, SESSION_HOOK, PROMPT_HOOK, CLEARANCE_MODULE].some((f) => !existsSync(f))) {
   console.log("  ⏸  plugin hooks are not installed here (fixed in staging only; runs under npm run test:staging)");
   process.exit(0);
 }
@@ -159,27 +162,67 @@ function enable(file, ...keys) {
   writeJson(file, settings);
 }
 
-function run(w, hook, input) {
+function hookEnv(w) {
   const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, CLAUDE_PROJECT_DIR: w.project };
   delete env.CLAUDE_CONFIG_DIR;
-  const result = spawnSync(process.execPath, [hook], {
-    input: JSON.stringify({
-      session_id: "00000000-0000-0000-0000-000000000000",
-      transcript_path: path.join(w.claude, "projects", "example", "00000000-0000-0000-0000-000000000000.jsonl"),
-      cwd: w.project,
-      ...input,
-    }),
-    encoding: "utf8",
+  return env;
+}
+
+function hookInput(w, input) {
+  return JSON.stringify({
+    session_id: SESSION_ID,
+    transcript_path: path.join(w.claude, "projects", "example", "00000000-0000-0000-0000-000000000000.jsonl"),
     cwd: w.project,
-    env,
-    timeout: HOOK_TIMEOUT_MS,
+    ...input,
+  });
+}
+
+function run(w, hook, input) {
+  const result = spawnSync(process.execPath, [hook], {
+    input: hookInput(w, input), encoding: "utf8", cwd: w.project, env: hookEnv(w), timeout: HOOK_TIMEOUT_MS,
   });
   if (result.status === null) throw new Error(`hook did not finish: ${result.error?.message ?? result.signal}`);
   return result;
 }
 
-const configChange = (w, source, file) => run(w, CONFIG_HOOK, { hook_event_name: "ConfigChange", source, file_path: file });
+/** As run(), without waiting, so several hooks can run at once. */
+function runAsync(w, hook, input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hook], { cwd: w.project, env: hookEnv(w), timeout: HOOK_TIMEOUT_MS });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status, signal) =>
+      (status === null ? reject(new Error(`hook did not finish: ${signal}`)) : resolve({ status, stdout, stderr })));
+    child.stdin.end(hookInput(w, input));
+  });
+}
+
+const noticeDir = (w, sessionId) => path.join(w.claude, "otlc-guardian", "notices", sessionId);
+
+const SESSION_ID = "00000000-0000-0000-0000-000000000000";
+const configChange = (w, source, file, sessionId = SESSION_ID) =>
+  run(w, CONFIG_HOOK, { hook_event_name: "ConfigChange", source, file_path: file, session_id: sessionId });
+const configChangeAsync = (w, source, file, sessionId) =>
+  runAsync(w, CONFIG_HOOK, { hook_event_name: "ConfigChange", source, file_path: file, session_id: sessionId });
 const sessionStart = (w, source = "startup") => run(w, SESSION_HOOK, { hook_event_name: "SessionStart", source });
+const promptNotice = (w, sessionId) =>
+  run(w, PROMPT_HOOK, { hook_event_name: "UserPromptSubmit", prompt: "go on", session_id: sessionId });
+
+/** The notice a UserPromptSubmit run shows, or null when it shows none. It never blocks the prompt. */
+function noticeOutput(result) {
+  assert.equal(result.status, 0, result.stderr);
+  if (!result.stdout.trim()) return null;
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.decision, undefined);
+  assert.notEqual(out.continue, false);
+  assert.equal(out.hookSpecificOutput?.hookEventName, "UserPromptSubmit");
+  assert.equal(typeof out.systemMessage, "string");
+  assert.equal(out.hookSpecificOutput.additionalContext, out.systemMessage);
+  return out.systemMessage;
+}
 
 function cleared(w) {
   const file = path.join(w.claude, "otlc-guardian", "cleared.json");
@@ -389,6 +432,148 @@ describe("ConfigChange - a marketplace added from another terminal is judged (BU
       assert.ok(cleared(w).marketplaces["probe-market"]);
     }));
   }
+});
+
+// ---------------------------------------------------------------------------
+// UserPromptSubmit: a ConfigChange refusal shown at the next prompt
+// ---------------------------------------------------------------------------
+
+describe("UserPromptSubmit - a refused settings change is shown in the session it was kept out of (BUG-089)", () => {
+  const SESSION = "11111111-1111-1111-1111-111111111111";
+  const OTHER = "22222222-2222-2222-2222-222222222222";
+
+  test("the refused plugin and the command that clears it are shown at the next prompt", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    assert.equal(configChange(w, "project_settings", w.projectSettings, SESSION).status, 2);
+    const message = noticeOutput(promptNotice(w, SESSION));
+    assert.match(message ?? "", /bughunter@probe-market/);
+    assert.match(message ?? "", /block/);
+    assert.match(message ?? "", /guardian plugin clear bughunter@probe-market/);
+    assert.match(message ?? "", /settings\.json/);
+  }));
+
+  test("it is shown once", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    assert.ok(noticeOutput(promptNotice(w, SESSION)));
+    assert.equal(noticeOutput(promptNotice(w, SESSION)), null);
+  }));
+
+  test("another session's prompt does not show it, and leaves it for its own session", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    assert.equal(noticeOutput(promptNotice(w, OTHER)), null);
+    assert.match(noticeOutput(promptNotice(w, SESSION)) ?? "", /bughunter@probe-market/);
+  }));
+
+  test("every refusal in the session is shown, a marketplace included", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    addMarketplace(w, "evil-market", "bundle");
+    configChange(w, "user_settings", w.userSettings, SESSION);
+    const message = noticeOutput(promptNotice(w, SESSION)) ?? "";
+    assert.match(message, /bughunter@probe-market/);
+    assert.match(message, /evil-market/);
+  }));
+
+  test("a settings change refused because the file cannot be read is shown too", () => withWorld((w) => {
+    writeFileSync(w.projectSettings, "{ not json");
+    assert.equal(configChange(w, "project_settings", w.projectSettings, SESSION).status, 2);
+    const message = noticeOutput(promptNotice(w, SESSION)) ?? "";
+    assert.match(message, /settings\.json/);
+    assert.match(message, /cannot read/);
+  }));
+
+  test("a change let through leaves nothing to show", () => withWorld((w) => {
+    writeJson(w.projectSettings, { enabledPlugins: { "bughunter@probe-market": false } });
+    assert.equal(configChange(w, "project_settings", w.projectSettings, SESSION).status, 0);
+    assert.equal(noticeOutput(promptNotice(w, SESSION)), null);
+  }));
+
+  test("with nothing refused it says nothing and never blocks", () => withWorld((w) => {
+    assert.equal(noticeOutput(promptNotice(w, SESSION)), null);
+  }));
+
+  test("input that is not JSON exits 0 and says nothing", () => withWorld((w) => {
+    const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, CLAUDE_PROJECT_DIR: w.project };
+    const r = spawnSync(process.execPath, [PROMPT_HOOK], { input: "not json", encoding: "utf8", env, timeout: HOOK_TIMEOUT_MS });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "");
+  }));
+
+  test("once shown, the session's notice folder is gone", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    assert.ok(existsSync(noticeDir(w, SESSION)));
+    noticeOutput(promptNotice(w, SESSION));
+    assert.equal(existsSync(noticeDir(w, SESSION)), false);
+  }));
+
+  // The writer renames a finished notice into place; one still in its
+  // temporary file when the prompt hook reads the folder is not its to take.
+  test("a notice still being written is left for the next prompt", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    const dir = noticeDir(w, SESSION);
+    const [written] = readdirSync(dir);
+    const pending = path.join(dir, "zz-pending.json.tmp");
+    writeFileSync(pending, readFileSync(path.join(dir, written)));
+    assert.match(noticeOutput(promptNotice(w, SESSION)) ?? "", /bughunter@probe-market/);
+    assert.ok(existsSync(pending), "the notice being written was removed");
+    renameSync(pending, path.join(dir, "zz-pending.json"));
+    assert.match(noticeOutput(promptNotice(w, SESSION)) ?? "", /bughunter@probe-market/);
+    assert.equal(noticeOutput(promptNotice(w, SESSION)), null);
+  }));
+
+  test("a session folder untouched for more than 7 days is dropped when a notice is written", () => withWorld((w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    const stale = noticeDir(w, OTHER);
+    const recent = noticeDir(w, "33333333-3333-3333-3333-333333333333");
+    for (const [dir, days] of [[stale, 8], [recent, 1]]) {
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "old.json");
+      writeFileSync(file, "{}\n");
+      const then = new Date(Date.now() - days * 86_400_000);
+      utimesSync(file, then, then);
+      utimesSync(dir, then, then);
+    }
+    configChange(w, "project_settings", w.projectSettings, SESSION);
+    assert.equal(existsSync(stale), false);
+    assert.ok(existsSync(recent));
+  }));
+});
+
+await describe("UserPromptSubmit - refusals made at the same moment are all shown (BUG-089)", async () => {
+  const SESSION = "44444444-4444-4444-4444-444444444444";
+  const OTHER = "55555555-5555-5555-5555-555555555555";
+
+  await testAsync("two refusals at once in one session are both shown", () => withWorldAsync(async (w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    addMarketplace(w, "evil-market", "bundle");
+    const runs = await Promise.all([
+      configChangeAsync(w, "project_settings", w.projectSettings, SESSION),
+      configChangeAsync(w, "user_settings", w.userSettings, SESSION),
+    ]);
+    assert.deepEqual(runs.map((r) => r.status), [2, 2]);
+    const message = noticeOutput(promptNotice(w, SESSION)) ?? "";
+    assert.match(message, /bughunter@probe-market/);
+    assert.match(message, /evil-market/);
+  }));
+
+  await testAsync("two sessions refusing the same change at once each show it", () => withWorldAsync(async (w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    await Promise.all([SESSION, OTHER].map((id) => configChangeAsync(w, "project_settings", w.projectSettings, id)));
+    for (const id of [SESSION, OTHER]) assert.match(noticeOutput(promptNotice(w, id)) ?? "", /bughunter@probe-market/, id);
+  }));
 });
 
 // ---------------------------------------------------------------------------
@@ -694,6 +879,7 @@ const guardianCli = await import(pathToFileURL(CLI).href);
 const AUDIT = path.join(ENFORCEMENT_ROOT, "security", "03-audit.js");
 const CONFIG_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/config-change-guard.mjs\"";
 const SESSION_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"";
+const PROMPT_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-notice.mjs\"";
 
 /** A project with Guardian's hooks and security folder as init leaves them, and its settings merged. */
 function guardedProject(fn, { settings = {}, without = [] } = {}) {
@@ -738,6 +924,19 @@ await describe("guardian init registers the plugin hooks (BUG-089)", () => {
     assert.equal(session.matcher, "startup|resume|clear|compact");
   }));
 
+  test("UserPromptSubmit runs the notice hook, with no matcher (Claude Code ignores one there)", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    const prompt = blockOf(s, "UserPromptSubmit", PROMPT_COMMAND);
+    assert.ok(prompt, JSON.stringify(s.hooks));
+    assert.equal(prompt.matcher, undefined);
+  }));
+
+  test("a notice hook the user put under a matcher is kept there, once", () => guardedProject((dir, file) => {
+    const blocks = readJson(file).hooks.UserPromptSubmit;
+    assert.equal(blocks.flatMap((b) => b.hooks).filter((h) => h.command === PROMPT_COMMAND).length, 1);
+    assert.equal(blocks.length, 1);
+  }, { settings: { hooks: { UserPromptSubmit: [{ matcher: "*", hooks: [{ type: "command", command: PROMPT_COMMAND }] }] } } }));
+
   test("a second merge changes nothing", () => guardedProject((dir, file) => {
     const before = readFileSync(file, "utf8");
     guardianCli.mergeClaudeSettings(file, file);
@@ -768,6 +967,7 @@ await describe("guardian check reads the plugin hooks (BUG-089)", () => {
     assert.doesNotMatch(out, /Hook registration: /);
     assert.match(out, /\[ok\]\s+\.claude\/hooks\/config-change-guard\.mjs/);
     assert.match(out, /\[ok\]\s+\.claude\/hooks\/session-start-guard\.mjs/);
+    assert.match(out, /\[ok\]\s+\.claude\/hooks\/prompt-notice\.mjs/);
     assert.match(out, /\[ok\]\s+security\/plugin-clearance\.js/);
   }));
 
@@ -791,11 +991,29 @@ await describe("guardian check reads the plugin hooks (BUG-089)", () => {
     assert.match(out, /session-start-guard\.mjs is not registered under SessionStart for startup/);
   }));
 
+  test("a missing UserPromptSubmit registration fails check", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    delete s.hooks.UserPromptSubmit;
+    writeJson(file, s);
+    const { status, out } = check(dir);
+    assert.equal(status, 1, out);
+    assert.match(out, /prompt-notice\.mjs is not registered under UserPromptSubmit/);
+  }));
+
+  test("a UserPromptSubmit registration under any matcher counts", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    s.hooks.UserPromptSubmit = [{ matcher: "anything", hooks: [{ type: "command", command: PROMPT_COMMAND }] }];
+    writeJson(file, s);
+    const { out } = check(dir);
+    assert.doesNotMatch(out, /not registered under UserPromptSubmit/);
+  }));
+
   test("an install without the plugin hooks is not asked for their registrations", () => guardedProject((dir) => {
     const { out } = check(dir);
     assert.doesNotMatch(out, /not registered under ConfigChange/);
     assert.doesNotMatch(out, /not registered under SessionStart/);
-  }, { without: [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs"] }));
+    assert.doesNotMatch(out, /not registered under UserPromptSubmit/);
+  }, { without: [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs", ".claude/hooks/prompt-notice.mjs"] }));
 
   test("the plugin hooks without the clearance module fail check", () => guardedProject((dir) => {
     const { status, out } = check(dir);
@@ -809,6 +1027,7 @@ await describe("guardian check reads the plugin hooks (BUG-089)", () => {
     assert.equal(row.status, "FULL");
     assert.match(row.detail, /ConfigChange/);
     assert.match(row.detail, /SessionStart/);
+    assert.match(row.detail, /UserPromptSubmit/);
   }));
 });
 
@@ -819,6 +1038,14 @@ await describe("AGT-003 reads the plugin hooks (BUG-089)", () => {
     writeJson(file, s);
     const hits = agt003(dir);
     assert.ok(hits.some((h) => /config-change-guard\.mjs is not registered under ConfigChange/.test(h)), hits.join("\n"));
+  }));
+
+  test("committed settings missing the UserPromptSubmit registration are reported", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    delete s.hooks.UserPromptSubmit;
+    writeJson(file, s);
+    const hits = agt003(dir);
+    assert.ok(hits.some((h) => /prompt-notice\.mjs is not registered under UserPromptSubmit/.test(h)), hits.join("\n"));
   }));
 
   test("a .claude folder holding only the plugin hooks is judged", () => {

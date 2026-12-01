@@ -712,6 +712,7 @@ function editorCoverage(root) {
     const events = ["PreToolUse", "PostToolUse"];
     if (existsSync(path.join(root, ".claude", "hooks", "config-change-guard.mjs"))) events.push("ConfigChange");
     if (existsSync(path.join(root, ".claude", "hooks", "session-start-guard.mjs"))) events.push("SessionStart");
+    if (existsSync(path.join(root, ".claude", "hooks", "prompt-notice.mjs"))) events.push("UserPromptSubmit");
     rows.push({
       editor: "Claude Code",
       status: "FULL",
@@ -887,6 +888,11 @@ function runCheck() {
     {
       label: ".claude/hooks/session-start-guard.mjs",
       path: path.join(CWD, ".claude", "hooks", "session-start-guard.mjs"),
+      required: false,
+    },
+    {
+      label: ".claude/hooks/prompt-notice.mjs",
+      path: path.join(CWD, ".claude", "hooks", "prompt-notice.mjs"),
       required: false,
     },
     // Both plugin hooks load it; without it they fail on every event.
@@ -1205,13 +1211,16 @@ const GUARDIAN_HOOKS = [
     file: "config-change-guard.mjs", timeout: 90 },
   { event: "SessionStart", matcher: SESSION_STARTS.join("|"), tools: SESSION_STARTS,
     file: "session-start-guard.mjs" },
+  // Claude Code ignores a matcher on UserPromptSubmit, so none is written
+  // and any block that already holds the hook is kept.
+  { event: "UserPromptSubmit", matcher: undefined, tools: [], file: "prompt-notice.mjs" },
 ].filter((h) => existsSync(path.join(ROOT, ".claude", "hooks", h.file)))
   .map((h) => ({ ...h, command: `node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${h.file}"` }));
 
 // `node` on one of Guardian's hook files and nothing else, relative or
 // anchored, quoted or not. A command that adds arguments or chains another
 // command (`|| true`) is the user's own and is left alone.
-const GUARDIAN_HOOK_COMMAND = /^node\s+"?((?:\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR)"?[\\/])?(?:\.[\\/])?\.claude[\\/]hooks[\\/](injection-guard-hook\.mjs|web-content-guard\.mjs|config-change-guard\.mjs|session-start-guard\.mjs)"?$/;
+const GUARDIAN_HOOK_COMMAND = /^node\s+"?((?:\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR)"?[\\/])?(?:\.[\\/])?\.claude[\\/]hooks[\\/](injection-guard-hook\.mjs|web-content-guard\.mjs|config-change-guard\.mjs|session-start-guard\.mjs|prompt-notice\.mjs)"?$/;
 
 /**
  * Reads a hook command as one of Guardian's registrations.
@@ -1223,12 +1232,13 @@ function guardianHookCommand(command) {
 }
 
 const hookEntry = (h) => ({ type: "command", command: h.command, ...(h.timeout ? { timeout: h.timeout } : {}) });
+const matcherField = (h) => (h.matcher === undefined ? {} : { matcher: h.matcher });
 
 /** The .claude/settings.json init writes when a project has none. */
 function newClaudeSettings() {
   const hooks = {};
   for (const h of GUARDIAN_HOOKS) {
-    (hooks[h.event] ??= []).push({ matcher: h.matcher, hooks: [hookEntry(h)] });
+    (hooks[h.event] ??= []).push({ ...matcherField(h), hooks: [hookEntry(h)] });
   }
   return { hooks, otlcGuardian: { extendDefaults: true, watchPaths: [], ignorePaths: [] } };
 }
@@ -1325,7 +1335,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     }
 
     if (!block) {
-      block = { matcher: hook.matcher, hooks: [] };
+      block = { ...matcherField(hook), hooks: [] };
       eventArr.push(block);
     }
     block.hooks = block.hooks ?? [];

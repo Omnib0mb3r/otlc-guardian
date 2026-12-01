@@ -37,6 +37,7 @@ const LAYOUT = [
   ["security/claude-settings.js",    "security/claude-settings.js"],
   ["hooks/config-change-guard.mjs",  ".claude/hooks/config-change-guard.mjs"],
   ["hooks/session-start-guard.mjs",  ".claude/hooks/session-start-guard.mjs"],
+  ["hooks/prompt-notice.mjs",        ".claude/hooks/prompt-notice.mjs"],
   ["security/plugin-clearance.js",   "security/plugin-clearance.js"],
 ];
 const SUITES = ["tests/injection-guard.test.js", "tests/hook.test.js", "tests/plugin-hooks.test.js"];

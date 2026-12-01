@@ -3592,7 +3592,8 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
   const bash = (w, command, mode) => runHook(PRE_HOOK,
     { tool_name: "Bash", cwd: w.project, tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) }, w.env);
 
-  for (const file of [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs", "security/plugin-clearance.js"]) {
+  for (const file of [".claude/hooks/config-change-guard.mjs", ".claude/hooks/session-start-guard.mjs", ".claude/hooks/prompt-notice.mjs",
+    "security/plugin-clearance.js"]) {
     stagedOnly(`a Write to ${file} asks`, () => withHome((w) => {
       const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, tool_input: { file_path: path.join(w.project, file), content: "x" } }, w.env);
       assert.equal(decisionOf(out), "ask", out.slice(0, 200));
@@ -3653,6 +3654,32 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     }));
   }
 
+  // A removed or forged notice hides a refusal from the session it was
+  // kept out of: a person confirms any change there.
+  const notice = (w) => path.join(w.records, "notices", "11111111-1111-1111-1111-111111111111", "1-a.json");
+  stagedOnly("a Write to a refusal notice asks", () => withHome((w) => {
+    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, tool_input: { file_path: notice(w), content: "{}" } }, w.env);
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+  }));
+
+  stagedOnly("a Write to a refusal notice is denied in bypass mode", () => withHome((w) => {
+    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, permission_mode: "bypassPermissions",
+      tool_input: { file_path: notice(w), content: "{}" } }, w.env);
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+  }));
+
+  for (const command of [
+    "rm -rf ~/.claude/otlc-guardian/notices",
+    "node -e \"require('fs').rmSync(require('os').homedir()+'/.claude/otlc-guardian/notices',{recursive:true})\"",
+  ]) {
+    stagedOnly(`asks: ${command}`, () => withHome((w) => {
+      assert.equal(decisionOf(bash(w, command)), "ask");
+    }));
+    stagedOnly(`denies in bypass mode: ${command}`, () => withHome((w) => {
+      assert.equal(decisionOf(bash(w, command, "bypassPermissions")), "deny");
+    }));
+  }
+
   stagedOnly("asks: a node write to the baselines", () => withHome((w) => {
     const command = "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/baselines.json','{}')\"";
     assert.equal(decisionOf(bash(w, command)), "ask");
@@ -3682,6 +3709,7 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
         hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/config-change-guard.mjs\"", timeout: 90 }] }],
       SessionStart: [{ matcher: "startup|resume|clear|compact",
         hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start-guard.mjs\"" }] }],
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-notice.mjs\"" }] }],
     },
   });
   const settingsWrite = (mutate) => withHome((w) => {
@@ -3708,6 +3736,19 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     const out = settingsWrite((s) => { delete s.hooks.SessionStart; });
     assert.equal(decisionOf(out), "ask", out.slice(0, 200));
     expectWarning(out, "no longer runs on SessionStart startup");
+  });
+
+  stagedOnly("removing the UserPromptSubmit registration asks", () => {
+    const out = settingsWrite((s) => { delete s.hooks.UserPromptSubmit; });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    expectWarning(out, "no longer runs on UserPromptSubmit");
+  });
+
+  // Claude Code ignores a matcher on UserPromptSubmit, so one added there
+  // changes nothing.
+  stagedOnly("a matcher put on the UserPromptSubmit registration is not read as removing it", () => {
+    const out = settingsWrite((s) => { s.hooks.UserPromptSubmit[0].matcher = "nothing-matches-this"; });
+    assert.doesNotMatch(out, /no longer runs on UserPromptSubmit/);
   });
 
   stagedOnly("lowering the ConfigChange timeout asks", () => {

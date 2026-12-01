@@ -27,6 +27,8 @@ export const REQUIRED_HOOK_REGISTRATIONS = [
   { event: "ConfigChange", tool: "project_settings", file: "config-change-guard.mjs" },
   { event: "ConfigChange", tool: "local_settings",   file: "config-change-guard.mjs" },
   { event: "SessionStart", tool: "startup",          file: "session-start-guard.mjs" },
+  // Claude Code ignores a matcher on UserPromptSubmit, so any registration counts.
+  { event: "UserPromptSubmit", tool: null,           file: "prompt-notice.mjs" },
 ];
 
 // Claude Code's hooks reference: "*" or an empty matcher matches every
@@ -61,11 +63,11 @@ export function missingRegistrations(layers, required = REQUIRED_HOOK_REGISTRATI
   for (const req of required) {
     const registered = layers.some((s) => {
       const blocks = Array.isArray(s?.hooks?.[req.event]) ? s.hooks[req.event] : [];
-      return blocks.some((b) => matcherCovers(b?.matcher, req.tool) &&
+      return blocks.some((b) => (req.tool === null || matcherCovers(b?.matcher, req.tool)) &&
         (Array.isArray(b?.hooks) ? b.hooks : []).some((h) =>
           (h?.type === undefined || h.type === "command") && typeof h?.command === "string" && h.command.includes(req.file)));
     });
-    if (!registered) problems.push(`${req.file} is not registered under ${req.event} for ${req.tool}`);
+    if (!registered) problems.push(`${req.file} is not registered under ${req.event}${req.tool === null ? "" : ` for ${req.tool}`}`);
   }
   return problems;
 }

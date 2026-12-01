@@ -22,53 +22,150 @@
  * read exits 2. Managed policy settings and skill changes are not
  * judged.
  *
+ * Claude Code shows nothing of a blocked change in the session, so each
+ * refusal is also written as a notice for the session's next prompt
+ * (prompt-notice.mjs): one file per refusal under
+ * <config>/otlc-guardian/notices/<session_id>/, written to a temporary
+ * name and renamed into place, so refusals made at the same moment never
+ * overwrite each other. Session folders untouched for 7 days are dropped
+ * when a notice is written.
+ *
  * Not seen: a `/plugin install` typed in the session fires no hook at
  * all. The SessionStart hook lists such a plugin at the next start.
  * ============================================================
  */
 
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const TAG = "[OTLC GUARDIAN]";
 const JUDGED_SOURCES = new Set(["user_settings", "project_settings", "local_settings"]);
+const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
+const NOTICE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
-function refuse(text) {
-  process.stderr.write(`${TAG} ${text}\n`);
+let sessionId = null;
+
+function noticesDir() {
+  const config = process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude");
+  return path.join(config, "otlc-guardian", "notices");
+}
+
+/**
+ * Leaves a notice of this refusal for the session's next prompt. A notice
+ * that cannot be written is said on stderr with the refusal; the change
+ * is kept out either way.
+ * @param {{ file: string|null, refused?: { kind: string, key: string, verdict: string }[], problem?: string }} notice
+ * @returns {string} what to add to the refusal when the notice failed, else ""
+ */
+function leaveNotice(notice) {
+  if (!sessionId) return " The event named no session, so the session will not be told of this refusal.";
+  const root = noticesDir();
+  try {
+    pruneNotices(root);
+    const dir = path.join(root, sessionId);
+    const name = `${Date.now()}-${randomUUID()}.json`;
+    const tmp = path.join(dir, `${name}.tmp`);
+    const text = `${JSON.stringify({ at: new Date().toISOString(), ...notice })}\n`;
+    // The prompt hook removes the session folder once it is empty, so it
+    // can vanish between the mkdir and the write: make it again.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(tmp, text, { flag: "wx" });
+        break;
+      } catch (error) {
+        if (error.code !== "ENOENT" || attempt === 3) throw error;
+      }
+    }
+    try {
+      renameSync(tmp, path.join(dir, name));
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+    return "";
+  } catch (error) {
+    return ` The notice for the session could not be written (${String(error?.code ?? error?.message ?? error).slice(0, 60)}), ` +
+      `so the session will not show this refusal.`;
+  }
+}
+
+function pruneNotices(root) {
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const cutoff = Date.now() - NOTICE_KEEP_MS;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === sessionId) continue;
+    const dir = path.join(root, entry.name);
+    try {
+      if (statSync(dir).mtimeMs < cutoff) rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      // Another hook pruned it, or its session's prompt emptied it, first.
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+}
+
+function refuse(text, notice) {
+  const failed = notice ? leaveNotice(notice) : "";
+  process.stderr.write(`${TAG} ${text}${failed}\n`);
   process.exit(2);
 }
-
-let clearance;
-try {
-  clearance = await import("../../security/plugin-clearance.js");
-} catch (error) {
-  refuse(`config-change-guard cannot load security/plugin-clearance.js (${error?.message ?? error}), so this settings ` +
-    `change cannot be checked for plugins and is kept out of the session. Repair Guardian with "guardian update".`);
-}
-const { judge, marketplaceFolder, pluginFolders, printable, readBaseline, settingsEntries, writeBaseline } = clearance;
 
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
+  let data;
   try {
-    main(JSON.parse(input));
+    data = JSON.parse(input);
   } catch (error) {
-    refuse(`config-change-guard could not judge this settings change (${printable(error?.message ?? error, 200)}), ` +
+    refuse(`config-change-guard could not read the settings change event (${String(error?.message ?? error).slice(0, 200)}), ` +
       `so it is kept out of the session.`);
+  }
+  if (typeof data?.session_id === "string" && SESSION_ID.test(data.session_id)) sessionId = data.session_id;
+  if (!JUDGED_SOURCES.has(data?.source)) process.exit(0);
+  const file = typeof data.file_path === "string" && data.file_path ? data.file_path : null;
+
+  let clearance;
+  try {
+    clearance = await import("../../security/plugin-clearance.js");
+  } catch (error) {
+    refuse(`config-change-guard cannot load security/plugin-clearance.js (${error?.message ?? error}), so this settings ` +
+      `change cannot be checked for plugins and is kept out of the session. Repair Guardian with "guardian update".`,
+    { file, problem: "Guardian could not load its plugin check, so the change was not checked. Repair Guardian with \"guardian update\"." });
+  }
+  try {
+    main(data, file, clearance);
+  } catch (error) {
+    const why = clearance.printable(error?.message ?? error, 200);
+    refuse(`config-change-guard could not judge this settings change (${why}), so it is kept out of the session.`,
+      { file, problem: `Guardian could not judge the change (${why}).` });
   }
 });
 
-function main(data) {
-  if (!JUDGED_SOURCES.has(data?.source)) process.exit(0);
-  const file = typeof data.file_path === "string" && data.file_path ? data.file_path : null;
-  if (!file) refuse(`a ${printable(data.source, 30)} change came with no file path, so it cannot be checked and is kept out of the session.`);
+function main(data, file, clearance) {
+  const { judge, marketplaceFolder, pluginFolders, printable, readBaseline, settingsEntries, writeBaseline } = clearance;
+  if (!file) {
+    const what = `a ${printable(data.source, 30)} change came with no file path`;
+    refuse(`${what}, so it cannot be checked and is kept out of the session.`, { file: null, problem: `${what}, so it could not be checked.` });
+  }
   const projectRoot = process.env.CLAUDE_PROJECT_DIR || (typeof data.cwd === "string" && data.cwd) || process.cwd();
 
   let now;
   try {
     now = settingsEntries(file);
   } catch (error) {
-    refuse(`${printable(error.message, 300)}. Guardian cannot see which plugins it enables, so the change is kept out of the session.`);
+    const why = printable(error.message, 300);
+    refuse(`${why}. Guardian cannot see which plugins it enables, so the change is kept out of the session.`,
+      { file, problem: `${why}; Guardian cannot see which plugins it enables.` });
   }
 
   const before = readBaseline(file);
@@ -80,25 +177,26 @@ function main(data) {
     const folder = marketplaceFolder(name);
     const result = judge("marketplace", name, folder ? [folder] : []);
     if (result.verdict === "clean") continue;
-    refused.push({ what: `the marketplace ${printable(name)}`, key: name, result });
+    refused.push({ kind: "marketplace", key: name, result });
     kept.marketplaces = kept.marketplaces.filter((k) => k !== name);
   }
   for (const key of added(now.plugins, before?.plugins)) {
     const result = judge("plugin", key, pluginFolders(key, projectRoot));
     if (result.verdict === "clean") continue;
-    refused.push({ what: `the plugin ${printable(key)}`, key, result });
+    refused.push({ kind: "plugin", key, result });
     kept.plugins = kept.plugins.filter((k) => k !== key);
   }
 
   writeBaseline(file, kept);
   if (refused.length === 0) process.exit(0);
 
-  const lines = refused.map(({ what, result }) =>
-    `  ${what}: ${result.verdict}${result.reasons.length ? `\n${result.reasons.slice(0, 8).map((r) => `    ${r}`).join("\n")}` : ""}` +
+  const lines = refused.map(({ kind, key, result }) =>
+    `  the ${kind} ${printable(key)}: ${result.verdict}${result.reasons.length ? `\n${result.reasons.slice(0, 8).map((r) => `    ${r}`).join("\n")}` : ""}` +
     (result.reasons.length > 8 ? `\n    and ${result.reasons.length - 8} more` : ""));
   refuse(`${printable(path.basename(file), 40)} (${printable(file, 200)}) changed outside this session and enables what ` +
     `Guardian did not clear, so the change is kept out of this session:\n${lines.join("\n")}\n` +
     `Only a clean check, or its owner, lets a plugin or marketplace in. Remove it, or, if you trust it, clear it ` +
     `yourself in your own terminal: ${refused.map(({ key }) => `"guardian plugin clear ${printable(key)}"`).join(", ")}. ` +
-    `The command shows the full report first and clears only the files it checked.`);
+    `The command shows the full report first and clears only the files it checked.`,
+  { file, refused: refused.map(({ kind, key, result }) => ({ kind, key, verdict: result.verdict })) });
 }

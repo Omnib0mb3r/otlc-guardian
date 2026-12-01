@@ -204,7 +204,8 @@ const DEFAULT_WATCH_FILE_PATTERNS = [
   /(?:^|\/)MEMORY\.md$/i,
 ];
 
-const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs", "config-change-guard.mjs", "session-start-guard.mjs"];
+const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs", "config-change-guard.mjs", "session-start-guard.mjs",
+  "prompt-notice.mjs"];
 const GUARDIAN_SCANNER_FILE = path.join("security", "01-injection-guard.js");
 // Pins the scanner to ES modules whatever the host project's package.json
 // says. Changed to "commonjs", or removed in a CommonJS project, the
@@ -225,6 +226,9 @@ const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
 // folder's listing is unchanged: a forged one is as good as a clearance.
 const DIGEST_CACHE = path.join(CLEARANCE_DIR, "digests.json");
 const CLEARANCE_FILES = [CLEARANCE_DIR, CLEARED_RECORD, DIGEST_CACHE, path.join(CLEARANCE_DIR, "baselines.json")];
+// The ConfigChange hook's refusals, waiting for the next prompt of the
+// session they were kept out of: removing one hides a refusal.
+const NOTICES_DIR = path.join(CLEARANCE_DIR, "notices");
 // Only the owner changes the cleared record, through guardian plugin
 // clear in their own terminal, so an agent's change to it is denied.
 const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin clear <name>" in their own terminal, ` +
@@ -232,7 +236,7 @@ const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin c
 const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
 // The cleared record or the digest cache by name, or the folder holding
 // them named as a whole.
-const CLEARED_RECORD_NAME = /\bcleared\.json\b|\bdigests\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+baselines\.json\b)/i;
+const CLEARED_RECORD_NAME = /\bcleared\.json\b|\bdigests\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+(?:baselines\.json\b|notices(?![\w.-])))/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------
@@ -6175,6 +6179,10 @@ function hookIdentity(command, root) {
  *   an identical command, and it may be either one, so the weakest
  *   registration is what counts (re-probe 3, D4).
  */
+// Claude Code ignores a matcher on these events: every registration runs.
+const MATCHERLESS_EVENTS = new Set(["UserPromptSubmit"]);
+const ANY_TOOL = "";
+
 function hookCoverage(settings, root, tools) {
   const coverage = new Map();
   const hooks = settings?.hooks && typeof settings.hooks === "object" ? settings.hooks : {};
@@ -6186,8 +6194,9 @@ function hookCoverage(settings, root, tools) {
         const timeout = typeof h.timeout === "number" ? h.timeout : DEFAULT_HOOK_TIMEOUT_S;
         const { id, anchored } = hookIdentity(h.command, root);
         const extras = hookExtras(h);
-        for (const tool of tools) {
-          if (!matcherCovers(block.matcher, tool)) continue;
+        const matchless = MATCHERLESS_EVENTS.has(event);
+        for (const tool of matchless ? [ANY_TOOL] : tools) {
+          if (!matchless && !matcherCovers(block.matcher, tool)) continue;
           const key = `${event}\u0000${tool}\u0000${id}`;
           const seen = coverage.get(key);
           coverage.set(key, {
@@ -6383,10 +6392,11 @@ function settingsWeakening(absPath, after) {
   if (now.env !== was.env) reasons.push("the env block changes, and every hook Claude Code runs gets those variables (NODE_OPTIONS can preload code into the hook)");
   for (const key of guarded) {
     const [event, tool] = key.split("\u0000");
+    const on = tool === ANY_TOOL ? event : `${event} ${tool}`;
     const need = was.coverage.get(key);
     const kept = now.coverage.get(key);
-    if (!kept) reasons.push(`Guardian hook no longer runs on ${event} ${tool} (removed, or its matcher or command changed)`);
-    else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${event} ${tool} lowered from ${need.timeout} s to ${kept.timeout} s`);
+    if (!kept) reasons.push(`Guardian hook no longer runs on ${on} (removed, or its matcher or command changed)`);
+    else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${on} lowered from ${need.timeout} s to ${kept.timeout} s`);
     else if (need.anchored && !kept.anchored) {
       reasons.push(`Guardian hook command on ${event} now depends on the session's directory (a relative path stops working after a cd)`);
     } else {
@@ -6652,7 +6662,7 @@ process.stdin.on("end", () => {
       settingsModulePath,
       path.join(path.dirname(guardModulePath), "plugin-clearance.js"),
     ].filter((f, i, all) => all.findIndex((g) => watchKey(g) === watchKey(f)) === i);
-    const guardFileHit = (target) => guardFiles.find((f) => covers(target, f));
+    const guardFileHit = (target) => guardFiles.find((f) => covers(target, f)) ?? (covers(NOTICES_DIR, target) ? NOTICES_DIR : null);
     const guardTargets = write.kind === "file" ? write.targets.map(resolve) : bashWrites;
     for (const target of guardTargets) {
       const file = guardFileHit(target);
@@ -6661,6 +6671,13 @@ process.stdin.on("end", () => {
       const how = write.kind === "file"
         ? `This ${toolName} changes ${safeEchoPath(target, 120)}`
         : `This command writes, moves or removes ${safeEchoPath(target, 120)}`;
+      if (file === NOTICES_DIR) {
+        record(confirmOrDeny,
+          `${TAG} ${how}, in Guardian's notices of plugin settings changes it kept out of a session, which the next ` +
+          `prompt of that session shows. A removed or changed notice hides a refusal from the user, so a person ` +
+          `confirms it. Approve only if you asked for it.${bypassNote}`);
+        continue;
+      }
       if (covers(target, CLEARED_RECORD)) {
         record("deny", `${TAG} ${how}, which holds Guardian's record of the plugins cleared to load (cleared.json). ` +
           `A changed record lets a plugin Guardian refused load in every session. ${OWNER_ONLY}`);
@@ -6742,9 +6759,10 @@ process.stdin.on("end", () => {
         const texts = [write.content, ...splitReadings, ...shellRead.decoded];
         if (!texts.some((t) => CLEARED_RECORD_NAME.test(t))) {
           record(confirmOrDeny,
-            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, what Guardian's plugin hooks last judged in each ` +
-            `settings file, and is not a known read-only command. A changed baseline can keep a plugin from being judged, ` +
-            `so a person confirms it. Approve only if you asked for it.${bypassNote}`);
+            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, where Guardian's plugin hooks keep what they last ` +
+            `judged in each settings file and the refusals waiting to be shown, and is not a known read-only command. A ` +
+            `changed baseline can keep a plugin from being judged, and a removed notice hides a refusal, so a person ` +
+            `confirms it. Approve only if you asked for it.${bypassNote}`);
         } else {
           record("deny",
             `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins cleared to load ` +
