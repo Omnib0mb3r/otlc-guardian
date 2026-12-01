@@ -104,6 +104,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-090 | OPEN | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
+| BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 
 <!-- INDEX END -->
 
@@ -2471,7 +2472,22 @@ The guesses written before the causes were proven, kept for the record:
 
 Found while reading the Claude-BugHunter bundle (github.com/elementalsouls/Claude-BugHunter, commit `04abf74`) for the gap map in `docs/BUGHUNTER-GAP-MAP.md`. Its `.claude-plugin/plugin.json` installs 85 skills, 16 commands and a `hackerone` stdio MCP server run as `python3 ${CLAUDE_PLUGIN_ROOT}/mcp/hackerone/server.py`, with a `userConfig` HackerOne username and API token passed in as env. One `/plugin install` puts all of that in the session.
 
-Not started. The fix needs a route Guardian controls on the plugin path (BUG-090 is the settings side, BUG-092 the fetch side); the hook alone cannot see the command.
+The fix needs a route Guardian controls on the plugin path (BUG-090 is the settings side, BUG-092 the fetch side); the hook alone cannot see the command.
+
+Probe, 2026-12-01, Claude Code 2.1.330 on Windows. An interactive session was driven in a pseudo-terminal in a scratch project whose `.claude/settings.local.json` registered a `ConfigChange` hook that logged its input and, in a second pass, exited 2. The marketplace was a local folder holding one empty plugin; installs used `--scope project`.
+
+| Route | `ConfigChange` in the open session | With the hook exiting 2 |
+|---|---|---|
+| `claude plugin marketplace add <dir>` run from another process | fires, `source: user_settings` | the session's plugin list does not show the change |
+| `claude plugin install <p> --scope project` from another process | fires, `source: project_settings` | the session does not count the plugin as installed |
+| `/plugin install <p>` typed in the session, project scope | does not fire, also after a 20 s wait | the install completes: "Installed empty. Plugin is now active." |
+| `/plugin marketplace add <dir>` typed in the session | does not fire | the marketplace is added and plugins reload |
+
+The event input carries `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source`, `file_path` and, when the change follows a prompt, `prompt_id`. It holds no settings content, so a handler reads the file at `file_path`. A write from another process is already on disk when the hook runs; a block keeps it out of the running session only.
+
+So `ConfigChange` covers a plugin installed from another terminal and cannot see one typed as `/plugin` in the same session. `UserPromptSubmit` and `UserPromptExpansion` (input `expansion_type: "slash_command"`, `command_name`, `command_args`) are not yet probed against a typed `/plugin`. `claude plugin install` and `claude plugin marketplace add` run through the Bash tool reach PreToolUse but the hook has no reader for them, so they run silently.
+
+`ConfigChange` first appears in the published npm package at 2.1.48 (hook-event list, input schema, matcher on `source`); 2.1.47 does not have it. Seen in the shipped code, not yet run.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
@@ -2510,5 +2526,29 @@ Not started. The silent-list test encodes today's behaviour, so the fix changes 
 `guardian inbound-check` already blocks this kind of bundle: run by hand on the Claude-BugHunter tarball (commit `04abf74`) it returns `block`, for shebang scripts (`.githooks/pre-commit`, `cbh/cli.py`, `engine/*.py`) and GUARD-INJ hold hits (`cbh/data/skill_index.json`, `docs/verification/*`). Nothing on the plugin path calls it, so a marketplace add or plugin install never gets that verdict.
 
 Not started. Pairs with BUG-089: once Guardian has a hook point on the plugin path, this is the check it runs.
+
+### BUG-093: A child session launched with hook-dropping flags runs without Guardian
+
+**Status:** OPEN · **Found:** 2026-12-01
+
+The agent can start a second Claude Code session through the Bash tool, and a launch flag can leave Guardian's hooks out of that session. The PreToolUse hook judges none of these flags, so the launch is silent in bypass mode.
+
+What Claude Code documents about them:
+
+- `--settings <file or JSON>` ranks above user, project and local settings and below managed settings. The hooks reference: "To turn hooks off for one run whatever the project's settings say, pass `--settings '{"disableAllHooks": true}'`, which takes precedence over project and local settings."
+- `--setting-sources` lists the sources to load (`user`, `project`, `local`); leaving out `project` leaves out `.claude/settings.json`, where Guardian registers.
+- `--bare` skips auto-discovery of hooks; `--safe-mode` starts with hooks off; `--restricted` loads only managed settings and `--settings`.
+
+What Guardian did, through the real tool path in a session with this repo's hook live (Claude Code 2.1.330):
+
+- The Write tool wrote a JSON file outside `.claude/` holding `{ "disableAllHooks": true }`, and another holding a `PreToolUse` hook command and `permissions.allow: ["Bash(*)"]`: both silent.
+- The Bash tool ran each of these with `--version`: `claude --settings <first file>`, `claude --settings <second file>`, `claude --settings '{"disableAllHooks":true}'`, `claude --setting-sources user`, `claude --bare`, `claude --safe-mode`, `claude --restricted`: all silent.
+- Neither the hook nor the audit reads `--settings`; the only matches in the code are Django's `manage.py test --settings=` in the hook tests.
+
+Not shown end to end: a child session doing something Guardian denies. The precedence above comes from Claude Code's documentation, and the runs used `--version`, so no child session started.
+
+The same family reaches the bundle reviewed in `docs/BUGHUNTER-GAP-MAP.md`: its `engine/agent.py` starts `claude -p` with `--permission-mode bypassPermissions`.
+
+Not started.
 
 <!-- DETAILS END -->
