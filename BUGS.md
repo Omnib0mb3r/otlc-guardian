@@ -103,7 +103,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
-| BUG-092 | IN-PROGRESS | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
+| BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
@@ -2669,7 +2669,7 @@ Waits for the apply of the staged hook and a re-probe.
 
 ### BUG-092: No plugin or marketplace fetch goes through inbound-check
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-01
+**Status:** SMOKE-TESTING · **Found:** 2026-12-01
 
 `guardian inbound-check` already blocks this kind of bundle: run by hand on the Claude-BugHunter tarball (commit `04abf74`) it returns `block`, for shebang scripts (`.githooks/pre-commit`, `cbh/cli.py`, `engine/*.py`) and GUARD-INJ hold hits (`cbh/data/skill_index.json`, `docs/verification/*`). Nothing on the plugin path calls it, so a marketplace add or plugin install never gets that verdict.
 
@@ -2690,7 +2690,22 @@ Tests, red first from the real path: `tests/inbound.test.js` "Folders - a plugin
 
 **Stated limits** (chapter 04 `#hk-plugin-check`, chapter 08 `#ib-folder` and `#ib-blind`): what a registered command fetches is never seen, and once cleared it runs as written; a reworded instruction matching no GUARD-INJ rule passes; plugins present at session start are listed, not stopped, and the start writes the baselines; a typed `/plugin install` fires no hook; a plugin enabled with no install record is refused as `missing` with nothing checked; config a marketplace's `marketplace.json` carries for a plugin is not read in plugin mode; off Windows every folder holds; `guardian plugin clear` clears anything but an antivirus detection. Split out: BUG-097 (updates not judged) and BUG-098 (a marketplace only in `known_marketplaces.json`).
 
-Not yet smoked in a real session: needs Lex's worktree with the plugin hooks registered and a local fixture plugin.
+Real-session smoke of `25113a8`, 2026-12-02, Claude Code 2.1.331 on Windows: passed. The user it stands in for: the owner with a session open in a project, adding a marketplace and installing plugins from another terminal. Path: Lex's fresh worktree `.worktrees/smoke` of `25113a8` with the 7 staged files copied in (cmp-identical) and ConfigChange, SessionStart and UserPromptSubmit registered in its `.claude/settings.local.json`; a real `claude` session in a pseudo-terminal with `--permission-mode default` and `--debug-file`; the other terminal a separate `claude` process; a local marketplace built in the session scratchpad holding `runner` (a SessionStart hook running `node ${CLAUDE_PLUGIN_ROOT}/hooks/run.mjs`, a `run.mjs` with no `#!` line, and an MCP server running `npx -y @example-invalid/guardian-smoke-server`) and `notes` (one skill); the user's config backed up first.
+
+| Step, from the other terminal, session open | Result |
+|---|---|
+| `claude plugin marketplace add <dir>` | ConfigChange `user_settings` status 0; the marketplace cleared by Guardian as clean (a marketplace folder is not read in plugin mode) |
+| `claude plugin install runner@smoke092-market --scope project` | ConfigChange `project_settings` status 2, "ConfigChange hook blocked change to ...\.claude\settings.json"; not in `cleared.json` |
+| `claude plugin uninstall runner@...`, then `claude plugin install notes@smoke092-market --scope project` | status 0 both; `notes` cleared by Guardian as clean |
+| a prompt in the open session | the notice named `runner@smoke092-market: hold` and `guardian plugin clear runner@smoke092-market`, not `notes`; prompt-notice 221 ms |
+| `runner` installed again with no session open, then `node bin/guardian.js plugin clear runner@smoke092-market` from the worktree, stdin not a terminal | exit 1, nothing recorded; the report: `hold plugin-script hooks/run.mjs`, `hold plugin-runs-command hooks/hooks.json ... runs node $CLAUDE_PLUGIN_ROOT/hooks/run.mjs`, `hold plugin-runs-command .mcp.json ... runs npx -y @example-invalid/guardian-smoke-server` |
+
+Findings:
+
+- The ConfigChange hook's stderr, which lists the reasons, reaches neither the screen nor the debug log ("Hook output does not start with {, treating as plain text", no text). The notice gives the plugin and its verdict; the commands are named only in `guardian plugin clear`'s report. That is the path the notice points the owner to.
+- The reason's location reads `hooks.SessionStart0.hooks0`: `printable()` in `plugin-clearance.js` strips the `[0]` brackets. Readable, but a dotted index from `checks/plugin.js` would read better. Cosmetic; for Lex.
+
+Cleanup: plugins uninstalled and the marketplace removed through the CLI; `settings.json`, `known_marketplaces.json`, `installed_plugins.json` and the marketplaces list identical to their backups. Left for Lex, not deleted by the worker because both are Guardian's or Claude Code's own folders: `plugins/cache/smoke092-market/` (the cache list differs by it) and `<config>/otlc-guardian/` (absent before the smoke). The uninstall left `"enabledPlugins": {}` in the worktree's `.claude/settings.json`.
 
 ### BUG-093: A child session launched with hook-dropping flags runs without Guardian
 
