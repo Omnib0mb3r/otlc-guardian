@@ -315,16 +315,60 @@ export function checkInbound(filePath, meta = {}, options = {}) {
 // FOLDERS
 // ---------------------------------------------------------------------------
 
+// Claude Code keeps a file per running session in each installed plugin's
+// folder, .in_use/<pid>, holding {"pid":N,"procStartFt":"<hex>"}, and
+// removes it when the session exits; one left by a crashed session stays.
+// Counted, it would change the folder at every session start.
+const IN_USE = ".in_use";
+const IN_USE_NAME = /^\d+$/;
+const IN_USE_MAX_BYTES = 256;
+
+/**
+ * "markers" when a plugin folder's top-level .in_use is a real folder
+ * holding only regular files named by digits and under IN_USE_MAX_BYTES,
+ * else "unexpected".
+ */
+function inUseShape(dir, entry) {
+  if (entry.isSymbolicLink() || !entry.isDirectory()) return "unexpected";
+  const inUse = path.join(dir, IN_USE);
+  let entries;
+  try {
+    entries = readdirSync(inUse, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return "markers"; // removed by the last session to exit
+    throw error;
+  }
+  for (const e of entries) {
+    if (e.isSymbolicLink() || !e.isFile() || !IN_USE_NAME.test(e.name)) return "unexpected";
+    let size;
+    try {
+      size = statSync(path.join(inUse, e.name)).size;
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (size >= IN_USE_MAX_BYTES) return "unexpected";
+  }
+  return "markers";
+}
+
 /**
  * Every regular file under `dir` as { rel, abs }, sorted by its path in
  * the folder ("/" separated), and the path of every link or special file.
- * Links, junctions included, are not followed.
+ * Links, junctions included, are not followed. With `pluginFolder`, a
+ * top-level .in_use of Claude Code's shape is left out; `inUse` says what
+ * was found there: "markers", "unexpected" (counted in full) or null.
  */
-function listTree(dir) {
+function listTree(dir, { pluginFolder = false } = {}) {
   const files = [];
   const others = [];
+  let inUse = null;
   const walk = (abs, rel) => {
     for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      if (pluginFolder && rel === "" && entry.name === IN_USE) {
+        inUse = inUseShape(dir, entry);
+        if (inUse === "markers") continue;
+      }
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       const childAbs = path.join(abs, entry.name);
       if (entry.isSymbolicLink()) others.push(childRel);
@@ -337,7 +381,7 @@ function listTree(dir) {
   const byPath = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   files.sort((a, b) => byPath(a.rel, b.rel));
   others.sort(byPath);
-  return { files, others };
+  return { files, others, inUse };
 }
 
 /**
@@ -345,10 +389,12 @@ function listTree(dir) {
  * path. Two folders get the same digest only when they hold the same
  * files with the same bytes under the same names.
  * @param {string} dirPath
+ * @param {{ pluginFolder?: boolean }} [options] - pluginFolder: an
+ *   installed Claude Code plugin, whose session markers are left out
  * @returns {string}
  */
-export function treeDigest(dirPath) {
-  const { files, others } = listTree(dirPath);
+export function treeDigest(dirPath, options = {}) {
+  const { files, others } = listTree(dirPath, options);
   const hash = createHash("sha256");
   for (const f of files) hash.update(`file\0${f.rel}\0${hashFile(f.abs)}\n`);
   for (const rel of others) hash.update(`other\0${rel}\0\n`);
@@ -362,10 +408,11 @@ export function treeDigest(dirPath) {
  * and restores both its mtime and ctime leaves it unchanged, so it marks
  * a folder to read again and never stands in for treeDigest.
  * @param {string} dirPath
+ * @param {{ pluginFolder?: boolean }} [options] as for treeDigest
  * @returns {string}
  */
-export function treeListing(dirPath) {
-  const { files, others } = listTree(dirPath);
+export function treeListing(dirPath, options = {}) {
+  const { files, others } = listTree(dirPath, options);
   const hash = createHash("sha256");
   for (const f of files) {
     const s = statSync(f.abs);
@@ -384,7 +431,8 @@ export function treeListing(dirPath) {
  *
  * @param {string} dirPath
  * @param {object} [meta] as for checkInbound
- * @param {object} [options] as for checkInbound
+ * @param {object} [options] as for checkInbound, and `pluginFolder` as
+ *   for treeDigest: an .in_use that is not Claude Code's shape holds
  * @returns {object} the contract v1 verdict object; `file.detected_type`
  *   is "directory" and `file.inner` lists every file read, by its path
  * @throws {UsageError} when the path is not a readable folder
@@ -394,7 +442,7 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
   let listing;
   try {
     if (!statSync(dirPath).isDirectory()) throw new UsageError(`${dirPath} is not a folder`);
-    listing = listTree(dirPath);
+    listing = listTree(dirPath, { pluginFolder: options.pluginFolder === true });
   } catch (error) {
     if (error instanceof UsageError) throw error;
     throw new UsageError(`cannot read ${dirPath}: ${error.code ?? error.message}`);
@@ -405,6 +453,11 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
   const root = { name: path.basename(path.resolve(dirPath)), depth: 0, top: true, type: "directory" };
   for (const rel of listing.others) {
     ctx.report("type", "hold", "tree-link", "a link or special file; it was not followed, so what it reaches was not read", { path: rel });
+  }
+  if (listing.inUse === "unexpected") {
+    ctx.report("type", "hold", "plugin-in-use-unexpected",
+      `Claude Code keeps only small files named by a process id here, one per running session; this holds something else, which was checked as plugin content`,
+      { path: IN_USE });
   }
 
   const total = listing.files.length;
@@ -447,7 +500,7 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
     ctx.notRun("antivirus", "the antivirus check runs only on Windows (Windows Defender or an AMSI provider); the folder was not scanned for malware");
   }
 
-  return ctx.result({ sha256: treeDigest(dirPath), size, ext: "", detected_type: "directory" });
+  return ctx.result({ sha256: treeDigest(dirPath, { pluginFolder: options.pluginFolder === true }), size, ext: "", detected_type: "directory" });
 }
 
 /** Keeps the known meta fields that are strings. Everything in meta is untrusted text. */

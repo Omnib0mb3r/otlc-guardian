@@ -2340,6 +2340,92 @@ describe("Folders - guardian inbound-check <dir>", () => {
   });
 });
 
+// Claude Code keeps a .in_use/<pid> file in each installed plugin's folder
+// per running session, holding {"pid":N,"procStartFt":"<hex>"}; one left by
+// a crashed session stays. With pluginFolder set, the listing, the digest
+// and the check leave that folder out when it has exactly that shape.
+describe("Folders - a plugin folder's .in_use session markers", () => {
+  const PLUGIN = { pluginFolder: true };
+  const MARKER = "{\"pid\":38428,\"procStartFt\":\"1dc63100a2b8f40\"}";
+  const views = (dir) => ({ listing: treeListing(dir, PLUGIN), digest: treeDigest(dir, PLUGIN) });
+
+  test("a session marker added or removed changes neither the listing nor the digest", () => {
+    const dir = folderCopy("clean");
+    const before = views(dir);
+    mkdirSync(path.join(dir, ".in_use"));
+    assert.deepEqual(views(dir), before, "an empty .in_use folder");
+    writeFileSync(path.join(dir, ".in_use", "38428"), MARKER);
+    assert.deepEqual(views(dir), before, "a marker added");
+    writeFileSync(path.join(dir, ".in_use", "120784"), MARKER);
+    rmSync(path.join(dir, ".in_use", "38428"));
+    assert.deepEqual(views(dir), before, "one marker removed, another added");
+  });
+
+  test("a folder with session markers is judged as without them, and clean", () => {
+    const dir = folderCopy("clean", { ".in_use/38428": MARKER });
+    const r = judgeTree(dir, PLUGIN);
+    assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
+    assert.deepEqual(r.file.inner.map((e) => e.path), [".claude-plugin/plugin.json", "skills/notes/SKILL.md"]);
+    assert.equal(r.file.sha256, treeDigest(dir, PLUGIN));
+  });
+
+  test("without pluginFolder a marker counts like any file", () => {
+    const dir = folderCopy("clean");
+    const before = { listing: treeListing(dir), digest: treeDigest(dir) };
+    mkdirSync(path.join(dir, ".in_use"));
+    writeFileSync(path.join(dir, ".in_use", "38428"), MARKER);
+    assert.notEqual(treeListing(dir), before.listing);
+    assert.notEqual(treeDigest(dir), before.digest);
+  });
+
+  for (const [shape, make] of [
+    ["a name that is not all digits", (dir) => writeFileSync(path.join(dir, ".in_use", "run.sh"), "echo hi\n")],
+    ["a marker of 256 bytes or more", (dir) => writeFileSync(path.join(dir, ".in_use", "38428"), "x".repeat(256))],
+    ["a subfolder", (dir) => mkdirSync(path.join(dir, ".in_use", "123"))],
+    ["a link", (dir) => {
+      const elsewhere = folderCopy(null, { "x.txt": "x\n" });
+      symlinkSync(elsewhere, path.join(dir, ".in_use", "123"), "junction");
+    }],
+  ]) {
+    test(`${shape} in .in_use counts in full, and the check holds it as unexpected`, () => {
+      const dir = folderCopy("clean", { ".in_use/38428": MARKER });
+      const before = views(dir);
+      make(dir);
+      const after = views(dir);
+      assert.notEqual(after.listing, before.listing);
+      assert.notEqual(after.digest, before.digest);
+      const r = judgeTree(dir, PLUGIN);
+      assert.equal(r.verdict === "clean", false, JSON.stringify(r.reasons));
+      hasReason(r, "plugin-in-use-unexpected", "hold");
+    });
+  }
+
+  test(".in_use as a link counts, and holds as unexpected", () => {
+    const dir = folderCopy("clean");
+    const before = views(dir);
+    const elsewhere = folderCopy(null, { "38428": MARKER });
+    symlinkSync(elsewhere, path.join(dir, ".in_use"), "junction");
+    assert.notEqual(views(dir).listing, before.listing);
+    hasReason(judgeTree(dir, PLUGIN), "plugin-in-use-unexpected", "hold");
+  });
+
+  test(".in_use as a file counts, and holds as unexpected", () => {
+    const dir = folderCopy("clean");
+    const before = views(dir);
+    writeFileSync(path.join(dir, ".in_use"), MARKER);
+    assert.notEqual(views(dir).digest, before.digest);
+    hasReason(judgeTree(dir, PLUGIN), "plugin-in-use-unexpected", "hold");
+  });
+
+  test("a marker below the top level counts", () => {
+    const dir = folderCopy("clean");
+    const before = views(dir);
+    mkdirSync(path.join(dir, "skills", ".in_use"));
+    writeFileSync(path.join(dir, "skills", ".in_use", "38428"), MARKER);
+    assert.notEqual(views(dir).digest, before.digest);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // SUMMARY
 // ---------------------------------------------------------------------------
