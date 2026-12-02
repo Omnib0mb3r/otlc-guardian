@@ -5151,6 +5151,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   let scripts = [];
   let said = [];
   let heredocsSeen = 0;
+  // PowerShell assignments whose value starts with a group ($s = (irm URL),
+  // $s = (iwr URL).Content): the variable takes what the statement gives
+  // when it ends, outside the group it opened (BUG-120).
+  const assigning = []; // [{ name, depth }]
   const finish = (op) => {
     let own = words;
     if (own[0] === "{") {
@@ -5190,7 +5194,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
     found.origin = origin;
     for (const w of writes) add(dir, w.word, stage.out, w.append);
-    if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = origin;
+    if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = stage.fetchStep ?? origin;
     found.origin = outerOrigin;
     for (const inner of procSinks.splice(0)) recurse(inner, dir, dialect, stage.out);
     dir = stage.dir;
@@ -5204,6 +5208,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // Invoke-Expression (irm URL) runs what the group gives (BUG-091).
     const evaluates = dialect === "powershell" && own.length === 1 && PS_EVALUATORS.has(commandName(own[0]));
     if (op === "(") {
+      const assigned = dialect === "powershell" ? psAssignHead(own) : null;
+      if (assigned !== null) assigning.push({ name: assigned, depth: groups.length });
       groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [], evaluator: evaluates ? own[0] : null });
       pipeIn = [];
     } else if (op === ")") {
@@ -5215,7 +5221,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
         for (const s of pipeIn) if (path.isAbsolute(s)) found.localRuns.push({ file: s, ran: `${group.evaluator} (...)` });
       }
     } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
-    said = (op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
+    if (op !== "(" && op !== ")" && op !== "|" && op !== "|&") {
+      while (assigning.length > 0 && assigning.at(-1).depth >= groups.length) ctx.assign(assigning.pop().name, stage.out, stage.fetchStep);
+    }
+    said =(op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
     words = [];
     stageWords = [];
@@ -5468,8 +5477,9 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
     if (filled) return { step: ctx.fetchedVars.get(filled) };
     // $s = Get-Content f -Raw; iex $s: the files a variable was filled from (BUG-119).
     for (const v of held) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
-    // iex $(irm URL): what the subexpression prints (BUG-120).
-    if (args.some((a) => a.startsWith("$("))) return printed() ?? stdinRun();
+    // iex $(irm URL): what the subexpression prints (BUG-120). The lexer
+    // leaves a "$" where a subexpression stood.
+    if (args.some((a) => a.endsWith("$"))) return printed() ?? stdinRun();
     return stdinRun();
   }
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;

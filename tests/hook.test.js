@@ -8390,7 +8390,8 @@ describe("PreToolUse hook - fetched code run in forms the re-probes found (BUG-1
     denies("BUG-120", command, PS);
   }
   for (const command of ["$r = irm https://example.test/api.json; $r.name", "$r = irm https://example.test/api.json; $r | ConvertTo-Json | Set-Content out.json",
-    "$d = (Get-Date); iex $d", "$d = Get-Date; $t = $d; iex $t", "$s = 'Get-Date'; $s | iex"]) {
+    "$d = (Get-Date); iex $d", "$d = Get-Date; $t = $d; iex $t", "$s = 'Get-Date'; $s | iex",
+    "$s = (Get-Content build.ps1 -Raw); iex $s", "iex $(Get-Date)"]) {
     silent("BUG-120", command, PS);
   }
 });
