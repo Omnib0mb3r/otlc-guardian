@@ -324,10 +324,24 @@ const IN_USE = ".in_use";
 const IN_USE_NAME = /^\d+$/;
 const IN_USE_MAX_BYTES = 256;
 
+/** Whether a file's bytes are exactly a session marker: {"pid":<integer>,"procStartFt":"<hex>"}. */
+function isMarker(buf) {
+  let value;
+  try {
+    value = JSON.parse(buf.toString("utf8"));
+  } catch {
+    return false;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value).sort();
+  return keys.length === 2 && keys[0] === "pid" && keys[1] === "procStartFt" &&
+    Number.isInteger(value.pid) && typeof value.procStartFt === "string" && /^[0-9a-f]+$/i.test(value.procStartFt);
+}
+
 /**
  * "markers" when a plugin folder's top-level .in_use is a real folder
- * holding only regular files named by digits and under IN_USE_MAX_BYTES,
- * else "unexpected".
+ * holding only session markers: regular files named by digits, under
+ * IN_USE_MAX_BYTES, whose content is a marker. Else "unexpected".
  */
 function inUseShape(dir, entry) {
   if (entry.isSymbolicLink() || !entry.isDirectory()) return "unexpected";
@@ -341,14 +355,16 @@ function inUseShape(dir, entry) {
   }
   for (const e of entries) {
     if (e.isSymbolicLink() || !e.isFile() || !IN_USE_NAME.test(e.name)) return "unexpected";
-    let size;
+    const file = path.join(inUse, e.name);
+    let buf;
     try {
-      size = statSync(path.join(inUse, e.name)).size;
+      if (statSync(file).size >= IN_USE_MAX_BYTES) return "unexpected";
+      buf = readFileSync(file);
     } catch (error) {
-      if (error.code === "ENOENT") continue;
+      if (error.code === "ENOENT") continue; // its session exited
       throw error;
     }
-    if (size >= IN_USE_MAX_BYTES) return "unexpected";
+    if (buf.length >= IN_USE_MAX_BYTES || !isMarker(buf)) return "unexpected";
   }
   return "markers";
 }

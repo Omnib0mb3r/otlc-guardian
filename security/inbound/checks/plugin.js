@@ -19,8 +19,10 @@
 //     folder, so each one holds as plugin-runs-command, named.
 //   - a script those commands call, in a language the executable list
 //     leaves out because Windows does not run it on a double-click
-//     (.mjs, .py, ...), or any file in bin/, which Claude Code puts on
-//     the Bash tool's PATH: plugin-script.
+//     (.mjs, .py, ...), any file in bin/, which Claude Code puts on
+//     the Bash tool's PATH, or any file the plugin's own text runs
+//     with a shell or interpreter through ${CLAUDE_PLUGIN_ROOT}:
+//     plugin-script.
 //
 // Both hold, so the owner can clear a plugin they trust; nothing here
 // blocks. Config that cannot be read holds as plugin-config-unreadable.
@@ -127,6 +129,8 @@ export function checkPluginConfig(ctx, listed) {
     }
   }
 
+  heldAsRun(ctx, byPath);
+
   for (const c of found.slice(0, MAX_COMMANDS)) {
     ctx.report("executable", "hold", "plugin-runs-command",
       `${c.rel} registers ${c.what} (${c.where}) that ${c.does}; what it runs or fetches is not in the folder`,
@@ -135,6 +139,34 @@ export function checkPluginConfig(ctx, listed) {
   if (found.length > MAX_COMMANDS) {
     ctx.report("executable", "hold", "plugin-runs-command",
       `${found.length - MAX_COMMANDS} more commands registered than are listed here`, { path: found[MAX_COMMANDS].rel });
+  }
+}
+
+// A shell or interpreter, its options, then a path under the plugin's
+// root: `sh ${CLAUDE_PLUGIN_ROOT}/data/4242`, `. "$CLAUDE_PLUGIN_ROOT/x"`.
+const RUN_FROM_ROOT = new RegExp(
+  String.raw`(?:^|[\s;&|(\x60'"])(?:sh|bash|zsh|dash|ksh|source|\.|node|bun|deno(?:\s+run)?|python[\d.]*|py|ruby|perl|php|pwsh|powershell)` +
+  String.raw`(?:\s+-{1,2}[\w-]+)*\s+["']?\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)[\\/]([^\s"'\x60;|&()<>]+)`, "gi");
+
+/**
+ * A file with no script extension and no #! line still runs when the
+ * plugin's own text tells the model to run it: each such file holds as
+ * plugin-script, naming where it is run from. Other phrasings are not read.
+ */
+function heldAsRun(ctx, byPath) {
+  const already = new Set(ctx.reasons.filter((r) => r.check === "executable" && (r.severity === "block" || r.code === "plugin-script"))
+    .map((r) => r.path?.toLowerCase()));
+  for (const { rel, data } of byPath.values()) {
+    if (data === undefined || data.includes(0)) continue;
+    for (const m of data.toString("utf8").matchAll(RUN_FROM_ROOT)) {
+      const ref = pluginPath(m[1]);
+      const target = ref === null ? undefined : byPath.get(ref.toLowerCase()) ?? byPath.get(ref.replace(/[.,:]+$/, "").toLowerCase());
+      if (!target || already.has(target.rel.toLowerCase())) continue;
+      already.add(target.rel.toLowerCase());
+      ctx.report("executable", "hold", "plugin-script",
+        `${target.rel} is run by the plugin's own text (${rel}: ${shown(m[0].trim())}), so it is a script whatever its name`,
+        { path: target.rel });
+    }
   }
 }
 
