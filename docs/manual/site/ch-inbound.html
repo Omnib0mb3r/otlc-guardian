@@ -19,7 +19,7 @@
 <section class="chapter" id="ch-inbound" data-num="08" data-title="Inbound files" data-blurb="guardian inbound-check: how one file that arrived from outside is judged before anything uses it, what each of the eight checks does, the contract with DevNeural's mail daemon, and what the check does not see.">
 <header class="chapter-head"><div class="num">08</div><div><h2>Inbound files</h2><p>guardian inbound-check: how one file that arrived from outside is judged before anything uses it, what each of the eight checks does, the contract with DevNeural's mail daemon, and what the check does not see.</p></div></header>
 
-<p><code>guardian inbound-check</code> judges one file that arrived from outside and answers clean, hold or block. It exists for Lex's mailbox (BUG-086): Michael's rule of 2026-11-12 is that Guardian checks every file that arrives there, and DevNeural's daemon ingests nothing without a clean verdict. The code is <code>security/inbound/</code>, new in 1.5.0 and live (it is not part of <code>staging/</code>). It uses Node built-ins only.</p>
+<p><code>guardian inbound-check</code> judges one file that arrived from outside and answers clean, hold or block. It exists for Lex's mailbox (BUG-086): the owner's rule of 2026-11-12 is that Guardian checks every file that arrives there, and DevNeural's daemon ingests nothing without a clean verdict. The code is <code>security/inbound/</code>, new in 1.5.0 and live (it is not part of <code>staging/</code>). It uses Node built-ins only.</p>
 
 <p>The file is only read. Archives and documents are walked in memory, nothing is extracted to disk, nothing is opened by its own application, and no network is used. A check that cannot do its job never reads as clean.</p>
 

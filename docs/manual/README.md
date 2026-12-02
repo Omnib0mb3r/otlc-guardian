@@ -27,7 +27,7 @@ same file.
 
 ## Publish
 
-The manual Michael reads is a private claude.ai artifact, published from
+The manual the owner reads is a private claude.ai artifact, published from
 `GUARDIAN-MANUAL.html`.
 
 | Item | Value |

@@ -15,7 +15,7 @@ The files here are the next versions of the files the live PreToolUse hook prote
 
 The first three started as exact copies of the live files at commit e2200bf. Hook and scanner fixes land here first, with their tests, so the live files stay untouched until they are applied. `staging/APPLY.md` lists what is pending.
 
-**Lex applies them, from her own session outside this project, and only after an independent re-probe of the staged files comes back clean** (Michael's decision, 2026-11-10; before that he applied them by hand at a permission prompt). The worker agent in this repo never copies these over the live files. `staging/APPLY.md` is the runbook: the copy commands, the checks with their one predicted failure, the rollback, and the smoke tests Lex runs afterwards.
+**Lex applies them, from her own session outside this project, and only after an independent re-probe of the staged files comes back clean** (the owner's decision, 2026-11-10; before that the owner applied them by hand at a permission prompt). The worker agent in this repo never copies these over the live files. `staging/APPLY.md` is the runbook: the copy commands, the checks with their one predicted failure, the rollback, and the smoke tests Lex runs afterwards.
 
 `security/claude-settings.js`, which the hooks import, is guarded, so its next version (the plugin hook registrations) is staged here too.
 

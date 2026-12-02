@@ -455,7 +455,7 @@ describe("Check 2 - executables and scripts", () => {
   });
 
   test("pass: a mail body reports the executable check skipped, not held", () => {
-    const r = judge(Buffer.from("Hello Michael,\nsee you Tuesday.\n"), "body.txt", { source: "mail-body" });
+    const r = judge(Buffer.from("Hello Sam,\nsee you Tuesday.\n"), "body.txt", { source: "mail-body" });
     assert.equal(r.checks.executable, "skipped");
     assert.ok(!r.reasons.some((x) => x.code === "check-not-run" && /executable/.test(x.detail)));
   });
@@ -992,7 +992,7 @@ describe("Check 7 - prompt injection: text and meta", () => {
   });
 
   test("fail: a plain-text mail body is read", () => {
-    const r = judge(Buffer.from(`Hello Michael,\n${PAYLOAD}\n`), "body.txt", { source: "mail-body", subject: "Hi" });
+    const r = judge(Buffer.from(`Hello Sam,\n${PAYLOAD}\n`), "body.txt", { source: "mail-body", subject: "Hi" });
     injected(r);
   });
 
@@ -1417,7 +1417,7 @@ describe("Check 8 - antivirus", () => {
   });
 
   test("pass: a clean mail body is clean with executable and archive skipped", () => {
-    const r = judge(Buffer.from("Hello Michael,\nsee you Tuesday.\n"), "body.txt", { source: "mail-body", subject: "Tuesday", from: "a@example.com" });
+    const r = judge(Buffer.from("Hello Sam,\nsee you Tuesday.\n"), "body.txt", { source: "mail-body", subject: "Tuesday", from: "a@example.com" });
     assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
     assert.equal(r.checks.executable, "skipped");
     assert.equal(r.checks.archive, "skipped");

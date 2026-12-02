@@ -1,6 +1,6 @@
 # 20-attack coverage check
 
-Date: 2026-11-24. Source list: Michael's screenshot "20 ways hackers hack your vibe-coded app" (lex-phone file `7432cbfb-...-IMG_5293.jpeg`). Item 19 reads "Phishing redirect" on the image; it is the open redirect class.
+Date: 2026-11-24. Source list: a screenshot of a post, "20 ways hackers hack your vibe-coded app". Item 19 reads "Phishing redirect" on the image; it is the open redirect class.
 
 Read against `security/03-audit.js` (48 rules) and the runtime injection filter `security/01-injection-guard.js` (`GUARD-INJ-*`, `GUARD-SEC-*`). `security/02-code-security.js` is a helper library (headers, rate limiter), not a check: it protects a project that imports it and proves nothing about one that does not, so it earns no coverage below.
 
