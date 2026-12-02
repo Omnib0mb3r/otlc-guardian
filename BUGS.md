@@ -2573,6 +2573,21 @@ Fix for the session markers (Lex's ruling, 2026-12-01), staged:
 - Reason for the rule: the markers change at every session start, and the one for the session being started is already there when SessionStart runs; one left by a crashed session stays. Leaving out only their exact shape keeps anything else placed in `.in_use` checked.
 - Tests: inbound 10 new; plugin-hooks (staged) 81/0, among them a marker added and removed keeping the record, a script in `.in_use` making a cleared plugin changed and refused by ConfigChange, a marker in a marketplace's folder counting. Works in code; the real-session timing is the next smoke.
 
+Real-session smoke of `324c39d`, 2026-12-02, Claude Code 2.1.331 on Windows. Same user and path as the smoke above: a fresh worktree of `324c39d` placed and registered by Lex, six installed plugin folders and three marketplaces on the machine, 154 `.in_use` markers across the plugin folders from sessions running or crashed.
+
+| Step | session-start-guard | The other ten SessionStart hooks, run beside it |
+|---|---|---|
+| S1 start, no digest record | 15869 ms | 4689 to 5203 ms |
+| S2 start, record from S1 | 2415 ms | 2379 to 2415 ms |
+| S3 start, new plugin and marketplace folders | 2023 ms, the first to finish | 2167 to 2557 ms |
+| S4 start | 3600 ms | 1682 to 3608 ms; `caveman-activate.js`, which reads no folder, 3599 ms |
+
+- Run by hand outside a session, warm, the same hook takes 561 to 1112 ms (Node's bare start: 167 ms).
+- The refusal notice passed again: shown at the first prompt in S2, naming the marketplace and the plugin, each `block`, its settings file without parentheses, and its `guardian plugin clear` command; not shown again at the second prompt. prompt-notice 236 ms and 274 ms. The driver's check for the plugin's clear command read false only because the 200-column terminal wrapped it.
+- S3 and S4 list `claude-bughunter@bughunter-market`.
+- Result: the markers no longer make every start read every plugin (16 s down to 2 to 3.6 s), and the warm hook finishes with Claude Code's other startup hooks, which take as long on this machine. The target "under 2 s warm" is not met as measured, and the status stays IN-PROGRESS until Lex rules on it.
+- Cleanup: plugin and marketplace removed through the CLI; the orphaned `cache/bughunter-market` and `<config>/otlc-guardian` deleted. `settings.json`, `known_marketplaces.json` and `installed_plugins.json` are byte-identical to the backups, and so is the cache folder list. The marketplace folder list gained `claude-plugins-official.staging`, created at 00:36:00Z, after the backups (00:32Z) and before the smoke's first session (00:47Z), so by another session on the machine; left in place. The worktree's `.claude/settings.json` shows as modified after the install and uninstall, as in the last smoke; left for Lex, who owns the worktree.
+
 Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the real-session smoke of `fe0a4f6` and `cdbdd74` (SessionStart under 2 s with six plugins, the refusal shown at the next prompt); the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
