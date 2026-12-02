@@ -2487,7 +2487,7 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     assert.equal(hasReason(r, "plugin-script", "hold").path, "hooks/run.mjs");
     const cmd = hasReason(r, "plugin-runs-command", "hold");
     assert.equal(cmd.path, "hooks/hooks.json");
-    assert.match(cmd.detail, /a hook .*runs node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/run\.mjs/);
+    assert.match(cmd.detail, /a hook \(hooks\.SessionStart\.0\.hooks\.0\) that runs node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/run\.mjs/);
   });
 
   test("an MCP server in .mcp.json holds, naming the command and its arguments", () => {

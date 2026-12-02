@@ -153,7 +153,7 @@ function pluginPath(p) {
 function collect(value, kind, rel, where, found) {
   const walk = (v, at) => {
     if (Array.isArray(v)) {
-      v.forEach((x, i) => walk(x, `${at}[${i}]`));
+      v.forEach((x, i) => walk(x, at ? `${at}.${i}` : String(i)));
       return;
     }
     if (v === null || typeof v !== "object") return;

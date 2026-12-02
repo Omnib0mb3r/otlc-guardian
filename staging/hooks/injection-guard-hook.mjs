@@ -4747,6 +4747,12 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.plugins ??= [];
   found.ownerClears ??= [];
   found.runs ??= [];
+  // Which step brought what, for the reason (BUG-091): each fetched path
+  // by the step that wrote it, and the last step that printed fetched
+  // content. `origin` is the step being read.
+  found.fetchOf ??= new Map();
+  found.stdoutFetch ??= null;
+  found.origin ??= null;
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
@@ -4768,6 +4774,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     entry.append ||= append;
     targets.set(key, entry);
     if (entry.sources.has(DOWNLOADED)) found.inbound.add(fold(key));
+    if (found.origin && sources.some(fetched) && !found.fetchOf.has(fold(key))) found.fetchOf.set(fold(key), found.origin);
     // An unpack, a clone or a download into a place that is not spelled
     // out (Lex, 2026-11-12, with P1): where the content lands is not
     // known, so it can be the project root or a watched path.
@@ -4820,6 +4827,17 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
    * command around it unpacked.
    */
   const marked = (file) => [...found.inbound].some((key) => fold(file) === key || fold(file).startsWith(`${key.replace(/\/$/, "")}/`));
+  /** The step that brought code runsFetched() found run: { file } by the nearest folder or file it wrote, { stdin } by the last step that printed it. */
+  const fetchedBy = (from) => {
+    if (from.stdin) return found.stdoutFetch;
+    const f = fold(from.file);
+    let best = null;
+    let length = -1;
+    for (const [key, step] of found.fetchOf) {
+      if ((f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) && key.length > length) [best, length] = [step, key.length];
+    }
+    return best;
+  };
   /** Whether a folder holds such a path below it. */
   const holds = (folder) => [...found.inbound].some((key) => key.startsWith(`${fold(folder).replace(/\/$/, "")}/`));
   /** Whether this command has unpacked, cloned or downloaded anything so far. */
@@ -4832,7 +4850,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
-  const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+  const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, printedFetched: false };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
@@ -4903,10 +4921,16 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
     const closes = own.length === 1 && own[0] === "}" && groups.length > 0;
     const substituted = procSources.splice(0).flatMap((inner) => outputOf(inner, dir));
+    const stageIn = [...pipeIn, ...groups.flatMap((g) => g.stdin)];
+    // Fetched content passed on (curl | tee x) is credited to the step that printed it.
+    const fedFetched = [...stageIn, ...substituted].some(fetchedIn);
+    const outerOrigin = found.origin;
+    const origin = fedFetched && found.stdoutFetch ? found.stdoutFetch : own.join(" ");
+    found.origin = origin;
     const stage = closes
       ? { dir, out: groups.pop().out }
       : commandWrites(own, dir, ctx, {
-        pipeIn: [...pipeIn, ...groups.flatMap((g) => g.stdin)],
+        pipeIn: stageIn,
         reads: [...reads.map((r) => abs(dir, r)), ...substituted],
         scripts: [...said, ...scripts],
         // What a PowerShell cmdlet with no source of its own is handed
@@ -4926,7 +4950,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       if (k >= 0) found.quiet.push([stageWords[k].start, stageWords[k].end]);
       if (k >= 0) stageWords.splice(k, 1);
     }
+    found.origin = origin;
     for (const w of writes) add(dir, w.word, stage.out, w.append);
+    if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = origin;
+    found.origin = outerOrigin;
     for (const inner of procSinks.splice(0)) recurse(inner, dir, dialect, stage.out);
     dir = stage.dir;
     for (const g of groups) g.out.push(...stage.out);
@@ -4944,7 +4971,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     } else if (op === ")") {
       const group = groups.pop();
       pipeIn = group?.out ?? stage.out;
-      if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push(group.evaluator);
+      if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push({ ran: group.evaluator, from: found.stdoutFetch });
     } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
     said = (op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
@@ -5086,31 +5113,38 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
  * PowerShell -File or source; or that content handed to a shell, an
  * interpreter or Invoke-Expression on stdin or in a substitution. Nobody
  * has read it when it runs.
+ * @returns {{ file: string }|{ stdin: true }|null} where the code it runs
+ *   came from: a fetched file, or fetched content on stdin or printed by
+ *   a substitution
  */
 function runsFetched(name, words, args, operands, dir, ctx, stdin) {
   const { dialect } = ctx;
-  const fetchedFile = (p) => Boolean(p) && ctx.marked(ctx.abs(dir, p));
-  const fed = stdin.some(ctx.fetchedIn);
+  const fetchedFile = (p) => (p && ctx.marked(ctx.abs(dir, p)) ? { file: ctx.abs(dir, p) } : null);
+  const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
+  const printed = ctx.printedFetched ? { stdin: true } : null;
   const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
-  if ((dialect === "cmd" || /[\\/]/.test(program ?? "")) && fetchedFile(program)) return true;
+  if (dialect === "cmd" || /[\\/]/.test(program ?? "")) {
+    const run = fetchedFile(program);
+    if (run) return run;
+  }
   if (SHELLS.has(name)) {
     const c = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-    if (c >= 0) return UNSPELLED.bash.test(args[c + (args[c + 1] === "--" ? 2 : 1)] ?? "") && ctx.printedFetched;
+    if (c >= 0) return UNSPELLED.bash.test(args[c + (args[c + 1] === "--" ? 2 : 1)] ?? "") ? printed : null;
     // bash -s reads its script from stdin, and the words after it are its arguments.
     const script = args.some((a) => /^-[a-z]*s[a-z]*$/.test(a)) ? undefined : args.find((a) => !a.startsWith("-") && !a.startsWith("+"));
     return script ? fetchedFile(script) : fed;
   }
   if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : fed;
   if (INTERPRETERS.has(name)) {
-    if (inlineCode(name, args) !== null) return false;
+    if (inlineCode(name, args) !== null) return null;
     return operands.length === 0 || operands[0] === "-" ? fed : fetchedFile(operands[0]);
   }
   if (POWERSHELLS.has(name)) {
     const k = args.findIndex((a) => /^[-/]f(?:i(?:le?)?)?$/i.test(a));
-    return k >= 0 && fetchedFile(args[k + 1]);
+    return k >= 0 ? fetchedFile(args[k + 1]) : null;
   }
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) return fed;
-  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) && ctx.printedFetched;
+  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed : null;
 }
 
 /**
@@ -5183,7 +5217,8 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const fetched = pluginFetch(name, args);
   if (fetched) ctx.plugins.push(fetched);
   if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
-  if (runsFetched(name, words, args, operands, dir, ctx, stdin)) ctx.runs.push(words.join(" "));
+  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin);
+  if (ranFrom) ctx.runs.push({ ran: words.join(" "), from: ctx.fetchedBy(ranFrom) });
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
   // grep pattern is an argument too, and passes every line (re-probe 3, D1).
@@ -6910,10 +6945,11 @@ process.stdin.on("end", () => {
     // ── Code run in the command that fetched it (BUG-091) ─────────────
     // A downloaded install script cannot be read before it lands, and the
     // same command then runs it: what it does is not known to anyone.
-    const ran = shellRead.runs?.[0];
-    if (ran) {
+    const run = shellRead.runs?.[0];
+    if (run) {
+      const steps = `${run.from ? `fetched by ${safeEcho(run.from, 80)}, ` : ""}run by ${safeEcho(run.ran, 80)}`;
       record(confirmOrDeny,
-        `${TAG} This command runs code it downloads, clones or unpacks (${safeEcho(ran, 80)}) before anyone has read it. ` +
+        `${TAG} This command runs code it downloads, clones or unpacks (${steps}) before anyone has read it. ` +
         `Guardian cannot read that code before it lands, so it cannot tell what it does: an install script can change shell ` +
         `profiles, copy credentials or fetch more code. Download it, read it, then run it, or approve only if you trust its ` +
         `source.${bypassNote}`);
