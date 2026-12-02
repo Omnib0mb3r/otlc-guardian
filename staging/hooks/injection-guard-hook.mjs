@@ -237,7 +237,11 @@ const NOTICES_DIR = path.join(CLEARANCE_DIR, "notices");
 // clear in their own terminal, so an agent's change to it is denied.
 const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin clear <name>" in their own terminal, ` +
   `which shows the folder check first; an agent never does it, so this is denied.`;
-const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
+// The records' folder named in a command, and a record's own name, which
+// counts only beside the folder or from inside it: a file of the same
+// name elsewhere is not Guardian's.
+const CLEARANCE_FOLDER_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])/i;
+const CLEARANCE_FILE_NAME = /\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
 // The cleared record or the digest cache by name, or the folder holding
 // them named as a whole.
 const CLEARED_RECORD_NAME = /\b(?:cleared|digests)\.json\b(?!\.lock\b)|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+(?:baselines\.json\b|(?:cleared|digests)\.json\.lock\b|notices(?![\w.-])))/i;
@@ -7270,8 +7274,10 @@ process.stdin.on("end", () => {
       }
       // The clearance record sits outside the project, where the names
       // above do not reach.
+      const inRecords = covers(CLEARANCE_DIR, sessionCwd);
       const clearanceName = named || above ? null
-        : [write.content, ...splitReadings, ...shellRead.decoded].map((t) => CLEARANCE_NAME.exec(t)?.[0]).find(Boolean);
+        : [write.content, ...splitReadings, ...shellRead.decoded]
+          .map((t) => (CLEARANCE_FOLDER_NAME.exec(t) ?? (inRecords ? CLEARANCE_FILE_NAME.exec(t) : null))?.[0]).find(Boolean);
       if (clearanceName && !onlyReads(write.content, write.dialect, 0, null, outside)) {
         const texts = [write.content, ...splitReadings, ...shellRead.decoded];
         if (!texts.some((t) => CLEARED_RECORD_NAME.test(t))) {

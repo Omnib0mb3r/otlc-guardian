@@ -115,7 +115,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 | BUG-103 | OPEN | MEDIUM: a command that writes `export CLAUDE_CODE_SAFE_MODE=1` into a shell profile (`echo ... >> ~/.bashrc`) is silent; every session started from that shell later runs without hooks |
-| BUG-104 | OPEN | HIGH (staged regression): any command that is not read-only and names `cleared.json` or `digests.json` anywhere is denied in every mode, for files that have nothing to do with Guardian (`git add data/cleared.json`, a commit message) |
+| BUG-104 | IN-PROGRESS | HIGH (staged regression): any command that is not read-only and names `cleared.json` or `digests.json` anywhere is denied in every mode, for files that have nothing to do with Guardian (`git add data/cleared.json`, a commit message) |
 | BUG-105 | OPEN | HIGH (install route): `pwsh x.ps1` after a download is silent; pwsh's first bare argument is the `-File` script |
 | BUG-106 | OPEN | HIGH (install route): a shell option that takes a value hides the script (`bash -o pipefail x.sh`, `bash -O extglob x.sh`) |
 | BUG-107 | OPEN | MEDIUM (install route): interpreter option values and preloads hide a fetched file (`python -W ignore x.py`, `python -m x`, `node -r ./x.js -e 1`, `node --import ./x.mjs -e 1`) |
@@ -2943,7 +2943,7 @@ Not started.
 
 ### BUG-104: Commands naming cleared.json or digests.json are denied in every mode
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe of the plugin batch at `5b3fa8f`, P5 (a regression against the live hook). In the staged hook, default mode, each of these is denied in an ordinary project: `cp src/digests.json dist/digests.json`, `git add data/cleared.json && git commit -m 'update cleared list'`, `rm -f build/digests.json`, `npx webpack --env manifest=digests.json`, `git commit -m 'refresh digests.json cache'`. `node scripts/bench.js > perf/baselines.json` asks. The live hook is silent on all of them. A deny in default mode cannot be approved, so ordinary commands are blocked outright.
 

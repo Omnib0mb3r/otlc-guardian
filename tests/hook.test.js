@@ -3731,7 +3731,6 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     "echo '{}' > ~/.claude/otlc-guardian/cleared.json",
     "cd ~/.claude && rm -rf otlc-guardian",
     "cp /tmp/forged.json ~/.claude/otlc-guardian/cleared.json",
-    "python -c \"open('cleared.json','w')\"",
   ]) {
     stagedOnly(`denies: ${command}`, () => withHome((w) => {
       const out = bash(w, command);
@@ -3739,6 +3738,28 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
       expectWarning(out, "guardian plugin clear");
     }));
   }
+
+  // BUG-104: a file of the same name elsewhere is not Guardian's record.
+  // Default mode, where a deny cannot be approved.
+  for (const command of [
+    "cp src/digests.json dist/digests.json",
+    "git add data/cleared.json && git commit -m 'update cleared list'",
+    "rm -f build/digests.json",
+    "npx webpack --env manifest=digests.json",
+    "git commit -m 'refresh digests.json cache'",
+    "node scripts/bench.js > perf/baselines.json",
+    "python -c \"open('cleared.json','w')\"",
+  ]) {
+    test(`silent: ${command} (BUG-104)`, () => withHome((w) => {
+      mkdirSync(path.join(w.project, "src"), { recursive: true });
+      writeFileSync(path.join(w.project, "src", "digests.json"), "{}\n");
+      expectSilent(bash(w, command));
+    }));
+  }
+  stagedOnly("the record named from inside its folder is still denied (BUG-104)", () => withHome((w) => {
+    const out = runHook(PRE_HOOK, { tool_name: "Bash", cwd: w.records, tool_input: { command: "python -c \"open('cleared.json','w')\"" } }, w.env);
+    assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+  }));
 
   // A forged digest cache makes a changed plugin read as cleared, which is
   // the same as forging the cleared record.
