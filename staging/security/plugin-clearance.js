@@ -33,7 +33,9 @@
  *   SessionStart hook's record of each folder's digest at its listing
  *   (treeListing), so an unchanged folder is not read again at the next
  *   start
- * Each is written whole to a temporary file and renamed into place.
+ * Hooks of several sessions and `guardian plugin clear` change these
+ * records at the same moment, so each change is read, made and renamed
+ * into place under the record's lock, <record>.lock (updateJson()).
  *
  * A plugin's folder is listed, digested and checked without the
  * `.in_use` session markers Claude Code keeps in it, as long as they
@@ -43,7 +45,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -94,15 +96,111 @@ function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-function writeJsonAtomic(file, value) {
+// A holder keeps the lock for milliseconds; one older than LOCK_STALE_MS
+// was left by a process that died. A waiter gives up after LOCK_WAIT_MS,
+// which is longer, so a dead holder's lock is always taken over first.
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 15_000;
+// Windows refuses a rename onto a file another process has open for a
+// moment (another writer, an antivirus or an indexer).
+const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
+const RENAME_TRIES = 10;
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function takeLock(file) {
+  const lock = `${file}.lock`;
+  const token = randomUUID();
+  const until = Date.now() + LOCK_WAIT_MS;
   mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  for (let wait = 5; ; wait = Math.min(wait * 2, 200)) {
+    try {
+      writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token })}\n`, { flag: "wx" });
+      return { lock, token };
+    } catch (error) {
+      if (error.code !== "EEXIST" && !BUSY.has(error.code)) throw error;
+    }
+    let age = 0;
+    try {
+      age = Date.now() - statSync(lock).mtimeMs;
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      if (!BUSY.has(error.code)) throw error;
+    }
+    if (age > LOCK_STALE_MS) {
+      try {
+        rmSync(lock);
+      } catch (error) {
+        if (error.code !== "ENOENT" && !BUSY.has(error.code)) throw error;
+      }
+      continue;
+    }
+    if (Date.now() >= until) {
+      throw new Error(`the lock ${lock} is held by another Guardian process for more than ${LOCK_WAIT_MS / 1000} s; ` +
+        `if no Guardian hook or "guardian plugin clear" is running, delete that file`);
+    }
+    sleep(wait);
+  }
+}
+
+function releaseLock({ lock, token }) {
   try {
-    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-    renameSync(tmp, file);
+    // A lock taken over as stale belongs to its new holder.
+    if (JSON.parse(readFileSync(lock, "utf8")).token === token) rmSync(lock);
   } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+  }
+}
+
+function renameInto(tmp, file) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(tmp, file);
+      return;
+    } catch (error) {
+      if (!BUSY.has(error.code) || attempt === RENAME_TRIES) throw error;
+      sleep(10 * attempt);
+    }
+  }
+}
+
+/**
+ * Changes a shared record under its lock: reads it, passes it to
+ * `change`, writes what that returns to a temporary file and renames it
+ * into place. A missing record, or one that is not a JSON object, reads
+ * as {}; one that cannot be read throws, so it is never overwritten with
+ * only this change.
+ * @param {string} file
+ * @param {(current: object) => object} change
+ */
+export function updateJson(file, change) {
+  const held = takeLock(file);
+  try {
+    let text = null;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw new Error(`${file} cannot be read (${error.code ?? error.message})`);
+    }
+    let current = {};
+    try {
+      const parsed = text === null ? {} : JSON.parse(text);
+      if (isObject(parsed)) current = parsed;
+    } catch {
+      current = {};
+    }
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, `${JSON.stringify(change(current), null, 2)}\n`);
+      renameInto(tmp, file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+  } finally {
+    releaseLock(held);
   }
 }
 
@@ -223,7 +321,7 @@ export function openDigestCache(env = process.env) {
       const same = Object.keys(seen).length === Object.keys(recorded).length &&
         Object.entries(seen).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest &&
           recorded[k]?.pluginFolder === v.pluginFolder);
-      if (!same) writeJsonAtomic(file, seen);
+      if (!same) updateJson(file, () => seen);
     },
   };
 }
@@ -252,9 +350,14 @@ export function isCleared(store, kind, key, digest) {
 }
 
 function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
-  const store = readCleared(env);
-  store[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, at: now.toISOString() };
-  writeJsonAtomic(clearedFile(env), store);
+  updateJson(clearedFile(env), (store) => {
+    const next = {
+      plugins: isObject(store.plugins) ? store.plugins : {},
+      marketplaces: isObject(store.marketplaces) ? store.marketplaces : {},
+    };
+    next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, at: now.toISOString() };
+    return next;
+  });
 }
 
 function baselineFile(env) {
@@ -279,9 +382,10 @@ export function readBaseline(file, env = process.env) {
 }
 
 export function writeBaseline(file, entries, env = process.env) {
-  const all = readBaselines(env);
-  all[pathKey(file)] = { plugins: [...entries.plugins].sort(), marketplaces: [...entries.marketplaces].sort() };
-  writeJsonAtomic(baselineFile(env), all);
+  updateJson(baselineFile(env), (all) => ({
+    ...all,
+    [pathKey(file)]: { plugins: [...entries.plugins].sort(), marketplaces: [...entries.marketplaces].sort() },
+  }));
 }
 
 /**

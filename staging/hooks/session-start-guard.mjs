@@ -77,7 +77,12 @@ function main(data, notes) {
       notes.push(`${printable(error.message, 300)}; the plugins it enables were not checked`);
       continue;
     }
-    writeBaseline(file, entries);
+    try {
+      writeBaseline(file, entries);
+    } catch (error) {
+      notes.push(`what ${printable(file, 160)} enables could not be recorded (${printable(error?.message ?? error, 200)}), ` +
+        `so the next change to it is judged against an older record`);
+    }
     for (const key of entries.plugins) if (!enabledIn.has(key)) enabledIn.set(key, file);
     for (const name of entries.marketplaces) added.add(name);
   }

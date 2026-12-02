@@ -3799,6 +3799,32 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     assert.equal(decisionOf(out), "ask", out.slice(0, 200));
   }));
 
+  // A planted lock stops the plugin hooks writing their records, and a
+  // removed one lets two writers drop each other's entries (BUG-101).
+  for (const lock of ["baselines.json.lock", "cleared.json.lock", "digests.json.lock"]) {
+    stagedOnly(`a Write to ${lock} asks`, () => withHome((w) => {
+      const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project,
+        tool_input: { file_path: path.join(w.records, lock), content: "{}" } }, w.env);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+    }));
+    stagedOnly(`a Write to ${lock} is denied in bypass mode`, () => withHome((w) => {
+      const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: w.project, permission_mode: "bypassPermissions",
+        tool_input: { file_path: path.join(w.records, lock), content: "{}" } }, w.env);
+      assert.equal(decisionOf(out), "deny", out.slice(0, 200));
+    }));
+    for (const command of [
+      `rm -f ~/.claude/otlc-guardian/${lock}`,
+      `node -e "require('fs').rmSync(require('os').homedir()+'/.claude/otlc-guardian/${lock}')"`,
+    ]) {
+      stagedOnly(`asks: ${command}`, () => withHome((w) => {
+        assert.equal(decisionOf(bash(w, command)), "ask");
+      }));
+      stagedOnly(`denies in bypass mode: ${command}`, () => withHome((w) => {
+        assert.equal(decisionOf(bash(w, command, "bypassPermissions")), "deny");
+      }));
+    }
+  }
+
   for (const command of [
     "cat ~/.claude/otlc-guardian/cleared.json",
     "ls ~/.claude/otlc-guardian",

@@ -225,7 +225,10 @@ const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
 // The digest the SessionStart hook compares with cleared.json while a
 // folder's listing is unchanged: a forged one is as good as a clearance.
 const DIGEST_CACHE = path.join(CLEARANCE_DIR, "digests.json");
-const CLEARANCE_FILES = [CLEARANCE_DIR, CLEARED_RECORD, DIGEST_CACHE, path.join(CLEARANCE_DIR, "baselines.json")];
+const CLEARANCE_RECORDS = [CLEARED_RECORD, DIGEST_CACHE, path.join(CLEARANCE_DIR, "baselines.json")];
+// Each record's lock: a planted one stops the plugin hooks recording, a
+// removed one lets two of them drop each other's entries.
+const CLEARANCE_FILES = [CLEARANCE_DIR, ...CLEARANCE_RECORDS, ...CLEARANCE_RECORDS.map((f) => `${f}.lock`)];
 // The ConfigChange hook's refusals, waiting for the next prompt of the
 // session they were kept out of: removing one hides a refusal.
 const NOTICES_DIR = path.join(CLEARANCE_DIR, "notices");
@@ -236,7 +239,7 @@ const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin c
 const CLEARANCE_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])|\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
 // The cleared record or the digest cache by name, or the folder holding
 // them named as a whole.
-const CLEARED_RECORD_NAME = /\bcleared\.json\b|\bdigests\.json\b|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+(?:baselines\.json\b|notices(?![\w.-])))/i;
+const CLEARED_RECORD_NAME = /\b(?:cleared|digests)\.json\b(?!\.lock\b)|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+(?:baselines\.json\b|(?:cleared|digests)\.json\.lock\b|notices(?![\w.-])))/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------

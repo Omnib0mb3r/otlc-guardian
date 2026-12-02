@@ -640,6 +640,171 @@ await describe("UserPromptSubmit - refusals made at the same moment are all show
 });
 
 // ---------------------------------------------------------------------------
+// Guardian's records under <config>/otlc-guardian are shared by every hook
+// process and guardian plugin clear (BUG-101)
+// ---------------------------------------------------------------------------
+
+/** Runs node with these arguments without waiting, as runAsync() does for a hook. */
+function nodeAsync(args, { cwd, env, input = "" }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd, env, timeout: HOOK_TIMEOUT_MS });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status, signal) =>
+      (status === null ? reject(new Error(`node did not finish: ${signal}`)) : resolve({ status, stdout, stderr })));
+    child.stdin.end(input);
+  });
+}
+
+const recordsDir = (w) => path.join(w.claude, "otlc-guardian");
+const baselines = (w) => {
+  const file = path.join(recordsDir(w), "baselines.json");
+  return existsSync(file) ? readJson(file) : {};
+};
+/** A lock as another Guardian process holds it, made `ageMs` ago. */
+function holdLock(w, record, ageMs = 0) {
+  const lock = path.join(recordsDir(w), `${record}.lock`);
+  mkdirSync(recordsDir(w), { recursive: true });
+  writeFileSync(lock, `${JSON.stringify({ pid: 999999, token: "held-by-test" })}\n`, { flag: "wx" });
+  if (ageMs) {
+    const then = new Date(Date.now() - ageMs);
+    utimesSync(lock, then, then);
+  }
+  return lock;
+}
+
+await describe("Guardian's shared records - hooks at the same moment lose nothing (BUG-101)", async () => {
+  const PROJECTS = 8;
+
+  await testAsync(`${PROJECTS} refusals at once each keep their baseline and name their plugin`, () => withWorldAsync(async (w) => {
+    const sessions = [];
+    for (let i = 0; i < PROJECTS; i++) {
+      const project = path.join(w.base, `project-${i}`);
+      mkdirSync(path.join(project, ".claude"), { recursive: true });
+      install(w, "bughunter@probe-market", "bundle", { projectPath: project });
+      enable(path.join(project, ".claude", "settings.json"), "bughunter@probe-market");
+      sessions.push({ w: { ...w, project }, id: `66666666-6666-6666-6666-${String(i).padStart(12, "0")}` });
+    }
+    const runs = await Promise.all(sessions.map((s) =>
+      configChangeAsync(s.w, "project_settings", path.join(s.w.project, ".claude", "settings.json"), s.id)));
+    const said = runs.map((r) => r.stderr).join("\n");
+    assert.deepEqual(runs.map((r) => r.status), Array(PROJECTS).fill(2), said);
+    assert.doesNotMatch(said, /could not judge/, said);
+    const kept = baselines(w);
+    for (const s of sessions) {
+      const key = clearance.pathKey(path.join(s.w.project, ".claude", "settings.json"));
+      assert.deepEqual(kept[key], { plugins: [], marketplaces: [] }, `no baseline for ${key}\n${JSON.stringify(kept)}`);
+      const message = noticeOutput(promptNotice(s.w, s.id)) ?? "";
+      assert.match(message, /bughunter@probe-market: block/, `${s.id}\n${message}\n${said}`);
+    }
+  }));
+
+  await testAsync("owner clearances made at once from several processes are all kept", () => withWorldAsync(async (w) => {
+    const PROCESSES = 6;
+    const EACH = 5;
+    const keys = [];
+    for (let p = 0; p < PROCESSES; p++) {
+      for (let k = 0; k < EACH; k++) {
+        const key = `bundle-${p}-${k}@probe-market`;
+        install(w, key, "bundle");
+        keys.push(key);
+      }
+    }
+    // The command confirms only on a terminal; each process calls the
+    // function it runs, with the confirmation and a clean antivirus result
+    // injected so the clears overlap in time. Works in code.
+    const script = [
+      `const clearance = await import(${JSON.stringify(pathToFileURL(CLEARANCE_MODULE).href)});`,
+      "const [project, ...keys] = process.argv.slice(1);",
+      "const options = { antivirus: () => ({ engine: 'Test engine', status: 'clean', detail: 'no threat found' }), platform: 'win32' };",
+      "for (const key of keys) {",
+      "  const r = await clearance.ownerClear(key, project, { options, confirm: () => true });",
+      "  if (r.outcome !== 'cleared') { console.error(key, JSON.stringify(r).slice(0, 300)); process.exit(1); }",
+      "}",
+    ].join("\n");
+    const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, CLAUDE_CONFIG_DIR: w.claude };
+    const runs = await Promise.all(Array.from({ length: PROCESSES }, (_, p) =>
+      nodeAsync(["--input-type=module", "-e", script, w.project, ...keys.slice(p * EACH, (p + 1) * EACH)], { cwd: w.project, env })));
+    const said = runs.map((r) => r.stderr).join("\n");
+    assert.deepEqual(runs.map((r) => r.status), Array(PROCESSES).fill(0), said);
+    const store = cleared(w);
+    const lost = keys.filter((k) => store.plugins[k]?.by !== "owner");
+    assert.deepEqual(lost, [], `owner clearances lost: ${lost.join(", ")}`);
+  }));
+
+  await testAsync("a hook waits for a lock another process holds, then writes", () => withWorldAsync(async (w) => {
+    const lock = holdLock(w, "baselines.json");
+    const pending = configChangeAsync(w, "project_settings", w.projectSettings, SESSION_ID);
+    let finished = false;
+    pending.then(() => (finished = true), () => (finished = true));
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.equal(finished, false, "the hook finished while the lock was held");
+    assert.equal(baselines(w)[clearance.pathKey(w.projectSettings)], undefined, "the hook wrote while the lock was held");
+    rmSync(lock);
+    const result = await pending;
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(baselines(w)[clearance.pathKey(w.projectSettings)], { plugins: [], marketplaces: [] });
+    assert.equal(existsSync(lock), false);
+  }));
+
+  test("a lock left by a process that died is taken over", () => withWorld((w) => {
+    const lock = holdLock(w, "baselines.json", 60_000);
+    const result = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(baselines(w)[clearance.pathKey(w.projectSettings)], { plugins: [], marketplaces: [] });
+    assert.equal(existsSync(lock), false, "the hook left the lock behind");
+  }));
+
+  await testAsync("a lock held past the wait refuses the change and names the lock", () => withWorldAsync(async (w) => {
+    const lock = holdLock(w, "baselines.json");
+    // Kept fresh, as a live holder's would be.
+    const fresh = setInterval(() => {
+      const now = new Date();
+      utimesSync(lock, now, now);
+    }, 1000);
+    try {
+      const result = await configChangeAsync(w, "project_settings", w.projectSettings, SESSION_ID);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /baselines\.json\.lock/);
+      assert.match(noticeOutput(promptNotice(w, SESSION_ID)) ?? "", /baselines\.json\.lock/);
+    } finally {
+      clearInterval(fresh);
+    }
+    assert.ok(existsSync(lock), "the hook removed a lock it did not hold");
+  }));
+
+  await testAsync("a lock held past the wait at session start still lists the plugins", () => withWorldAsync(async (w) => {
+    install(w, "bughunter@probe-market", "bundle");
+    enable(w.projectSettings, "bughunter@probe-market");
+    const lock = holdLock(w, "baselines.json");
+    const fresh = setInterval(() => {
+      const now = new Date();
+      utimesSync(lock, now, now);
+    }, 1000);
+    let result;
+    try {
+      result = await runAsync(w, SESSION_HOOK, { hook_event_name: "SessionStart", source: "startup" });
+    } finally {
+      clearInterval(fresh);
+    }
+    const message = sessionOutput(result) ?? "";
+    assert.match(message, /bughunter@probe-market/);
+    assert.match(message, /baselines\.json\.lock/);
+  }));
+
+  test("a record that cannot be read is not overwritten", () => withWorld((w) => {
+    mkdirSync(path.join(recordsDir(w), "baselines.json"), { recursive: true });
+    const result = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /baselines\.json/);
+    assert.ok(statSync(path.join(recordsDir(w), "baselines.json")).isDirectory());
+  }));
+});
+
+// ---------------------------------------------------------------------------
 // SessionStart
 // ---------------------------------------------------------------------------
 
