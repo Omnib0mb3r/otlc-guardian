@@ -8059,6 +8059,109 @@ describe("PreToolUse hook - code run in the command that fetched it asks (BUG-09
   }
 });
 
+// BUG-093: a child Claude Code session started with a flag or a variable
+// that leaves Guardian's hooks out runs without Guardian.
+describe("PreToolUse hook - a child session started without Guardian's hooks asks (BUG-093)", () => {
+  const REGISTERED = JSON.stringify({
+    hooks: { PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+      hooks: [{ type: "command", command: 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs"' }] }] },
+  });
+  /** One command in a guarded project; `files` are written over it, `user` is the user's settings file. */
+  const launch = (command, { mode, tool, files = {}, user = "{}" } = {}) => withTempProject((dir) => {
+    const root = guardedProject(dir);
+    const config = path.join(dir, "config");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(path.join(config, "settings.json"), user);
+    for (const [rel, text] of Object.entries({ ".claude/settings.json": REGISTERED, ...files })) {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      writeFileSync(path.join(root, rel), text);
+    }
+    return runHook(PRE_HOOK, { tool_name: tool ?? "Bash", cwd: root, tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: root, CLAUDE_CONFIG_DIR: config });
+  });
+  const asks = (name, command, said, options = {}) => stagedOnly(name, () => {
+    const out = launch(command, options);
+    assert.equal(decisionOf(out), "ask", `${command} -> ${out.slice(0, 200) || "(silent)"}`);
+    expectWarning(out, ...said);
+    const bypassed = launch(command, { ...options, mode: "bypassPermissions" });
+    assert.equal(decisionOf(bypassed), "deny", `${command} -> ${bypassed.slice(0, 200) || "(silent)"}`);
+    expectWarning(bypassed, ...said, "bypassed");
+  });
+  const WITHOUT = "without Guardian";
+  const DROP = JSON.stringify({ disableAllHooks: true });
+
+  for (const [command, tool] of [
+    ["claude --bare -p hi"],
+    ["claude --safe-mode"],
+    ["claude --restricted -p hi"],
+    ["npx @anthropic-ai/claude-code --bare -p hi"],
+    ["bunx @anthropic-ai/claude-code@latest --safe-mode"],
+    ["C:/Users/someone/.local/bin/claude.exe --safe-mode -p hi"],
+    ["claude.cmd --bare -p hi"],
+    ["bash -c 'claude --bare -p hi'"],
+    ["cd sub && claude --bare -p hi"],
+    ["claude --bare -p hi", "PowerShell"],
+  ]) {
+    asks(`asks, denies in bypass${tool ? ` (${tool})` : ""}: ${command}`, command, [WITHOUT, "hooks"], { tool });
+  }
+
+  for (const [command, tool] of [
+    ["CLAUDE_CODE_SAFE_MODE=1 claude -p hi"],
+    ["CLAUDE_CODE_SIMPLE=1 claude -p hi"],
+    ["env CLAUDE_CODE_SAFE_MODE=true claude -p hi"],
+    ["export CLAUDE_CODE_SIMPLE=1; claude -p hi"],
+    ["export CLAUDE_CODE_SAFE_MODE=1"],
+    ["setx CLAUDE_CODE_SAFE_MODE 1"],
+    ["$env:CLAUDE_CODE_SAFE_MODE = \"1\"; claude -p hi", "PowerShell"],
+    ["$env:CLAUDE_CODE_SIMPLE=\"1\"", "PowerShell"],
+    ["[Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')", "PowerShell"],
+  ]) {
+    asks(`a hook switch set, asks${tool ? ` (${tool})` : ""}: ${command}`, command, [WITHOUT, "CLAUDE_CODE_"], { tool });
+  }
+
+  asks("--settings inline with disableAllHooks asks", `claude --settings '${DROP}' -p hi`, [WITHOUT, "disableAllHooks"]);
+  asks("--settings= inline with disableAllHooks asks", `claude --settings='${DROP}' -p hi`, [WITHOUT, "disableAllHooks"]);
+  asks("--settings naming a file with disableAllHooks asks", "claude --settings child.json -p hi", [WITHOUT, "disableAllHooks"],
+    { files: { "child.json": DROP } });
+  asks("--settings naming a file that is not there asks", "claude --settings missing.json -p hi", [WITHOUT, "missing.json"]);
+  asks("--settings that is not valid JSON asks", "claude --settings '{not json' -p hi", [WITHOUT, "--settings"]);
+  asks("--settings adding a hook command asks", `claude --settings '${JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "node x.js" }] }] } })}' -p hi`,
+    [WITHOUT, "PreToolUse hook"]);
+
+  asks("--setting-sources leaving out project asks", "claude --setting-sources user -p hi", [WITHOUT, "project"]);
+  asks("--setting-sources= leaving out project asks", "claude --setting-sources=user,local -p hi", [WITHOUT, "project"]);
+  asks("--setting-sources empty asks", "claude --setting-sources '' -p hi", [WITHOUT, "project"]);
+  asks("--setting-sources leaving out local, where Guardian is registered, asks", "claude --setting-sources user,project -p hi",
+    [WITHOUT, "local"], { files: { ".claude/settings.json": "{}", ".claude/settings.local.json": REGISTERED } });
+  asks("--setting-sources leaving out user, where Guardian is registered, asks", "claude --setting-sources project,local -p hi",
+    [WITHOUT, "user"], { files: { ".claude/settings.json": "{}" }, user: REGISTERED });
+
+  asks("--plugin-dir asks, naming the folder", "claude --plugin-dir ./kit -p hi", ["--plugin-dir", "kit"]);
+  asks("--plugin-dir= asks, naming the folder", "claude --plugin-dir=other/kit.zip -p hi", ["--plugin-dir", "kit.zip"]);
+
+  for (const [command, options] of [
+    ["claude --version"],
+    ["claude --bare --version"],
+    ["claude --safe-mode --help"],
+    ["claude -h"],
+    ["claude -p 'fix the --bare flag in the parser'"],
+    ["claude -p hi"],
+    ["claude --permission-mode bypassPermissions -p hi"],
+    ["claude --dangerously-skip-permissions -p hi"],
+    ["claude --setting-sources user,project,local -p hi"],
+    ["claude --setting-sources project -p hi"],
+    [`claude --settings '${JSON.stringify({ model: "sonnet" })}' -p hi`],
+    ["CLAUDE_CODE_SAFE_MODE=0 claude -p hi"],
+    ["echo $CLAUDE_CODE_SIMPLE"],
+    ["grep -rn CLAUDE_CODE_SAFE_MODE docs"],
+    ["git log --bare"],
+  ]) {
+    test(`silent: ${command}`, () => {
+      expectSilent(launch(command, { mode: "bypassPermissions", ...options }));
+    });
+  }
+});
+
 describe("PreToolUse hook - an unpack, clone or download into a place that is not spelled out (Lex, 2026-11-12, with P1)", () => {
   // The step that brings the content in is judged as the later steps
   // are: where it lands is not known, so it can be the project root or a

@@ -219,8 +219,8 @@ const GUARDIAN_SETTINGS_READER = path.join("security", "claude-settings.js");
 const GUARDIAN_PLUGIN_CLEARANCE = path.join("security", "plugin-clearance.js");
 // Guardian's record of the plugins it cleared, outside the project. A
 // forged entry there lets a plugin through the ConfigChange hook.
-const CLEARANCE_DIR = path.join(process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude"),
-  "otlc-guardian");
+const CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude");
+const CLEARANCE_DIR = path.join(CLAUDE_CONFIG_DIR, "otlc-guardian");
 const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
 // The digest the SessionStart hook compares with cleared.json while a
 // folder's listing is unchanged: a forged one is as good as a clearance.
@@ -1103,6 +1103,159 @@ function pluginFetch(name, args) {
   return install
     ? { kind: "plugin", plugin: operands[0] ?? null, source }
     : { kind: "marketplace", plugin: null, source: operands[0] ?? null };
+}
+
+// A Claude Code session started with one of these runs without hooks
+// (claude --help, 2.1.331): --bare skips hooks from settings and plugins
+// and sets CLAUDE_CODE_SIMPLE=1; --safe-mode turns every customization
+// off, as CLAUDE_CODE_SAFE_MODE=1 does; --restricted drops the project's
+// settings files.
+const CLAUDE_HOOKLESS_FLAGS = new Map([
+  ["--bare", "--bare skips every hook from settings files and plugins"],
+  ["--safe-mode", "--safe-mode starts the session with hooks and every other customization off"],
+  ["--restricted", "--restricted leaves out the project's settings files, where Guardian's hooks are registered"],
+]);
+const CLAUDE_HOOK_SWITCH = /^CLAUDE_CODE_(?:SAFE_MODE|SIMPLE)$/i;
+const CLAUDE_INFO_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
+const DOTNET_SET_ENV = /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_]\w*)['"]\s*,\s*(?:['"]([^'"]*)['"]|([^,)]+))/gi;
+const SETTING_SOURCES = ["user", "project", "local"];
+const ENV_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local", "set"]);
+const PS_ITEM_SETTERS = new Set(["set-item", "new-item", "si", "ni"]);
+
+/** The words a `claude` command gives Claude Code, run directly, by path or through npx, pnpx or bunx; null for any other command. */
+function claudeCommandArgs(name, args) {
+  if (/^claude(?:\.(?:cmd|ps1|bat))?$/.test(name)) return args;
+  if (!PACKAGE_RUNNERS.has(name)) return null;
+  const k = args.findIndex((a) => !a.startsWith("-"));
+  return k >= 0 && CLAUDE_PACKAGE.test(args[k]) ? args.slice(k + 1) : null;
+}
+
+/**
+ * Whether a `claude` command starts a session without Guardian's hooks
+ * or with a plugin no check has read (BUG-093): { why, pluginDirs }, or
+ * null. --version and --help start no session.
+ */
+function childLaunch(name, args, dir, ctx) {
+  const own = claudeCommandArgs(name, args);
+  if (!own) return null;
+  const end = own.indexOf("--");
+  const words = end < 0 ? own : own.slice(0, end);
+  if (words.some((w) => CLAUDE_INFO_FLAGS.has(w))) return null;
+  const why = [];
+  const pluginDirs = [];
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    if (CLAUDE_HOOKLESS_FLAGS.has(w)) {
+      why.push(CLAUDE_HOOKLESS_FLAGS.get(w));
+      continue;
+    }
+    const option = ["--settings", "--setting-sources", "--plugin-dir"].find((o) => w === o || w.startsWith(`${o}=`));
+    if (!option) continue;
+    const value = w === option ? words[++k] : w.slice(option.length + 1);
+    if (option === "--settings") why.push(...childSettings(value, dir, ctx));
+    else if (option === "--setting-sources") why.push(...droppedSources(value ?? "", ctx));
+    else pluginDirs.push(value ?? "(not named)");
+  }
+  return why.length > 0 || pluginDirs.length > 0 ? { why, pluginDirs } : null;
+}
+
+/**
+ * What a --settings value does to the session's hooks: it ranks above the
+ * project's own files, so it is judged by settingsWeakening() as added
+ * to the project's local settings. A file that cannot be read, and text
+ * that is not a JSON object, cannot be judged.
+ */
+function childSettings(value, dir, ctx) {
+  const given = value ?? "";
+  let text = given;
+  if (!given.trim().startsWith("{")) {
+    try {
+      text = readFileSync(ctx.abs(dir, given), "utf8");
+    } catch (error) {
+      return [`--settings names ${safeEchoPath(given || "(nothing)", 80)}, which cannot be read (${error.code ?? "error"}), so Guardian cannot tell whether it turns hooks off`];
+    }
+  }
+  const child = parseSettings(text);
+  if (child === null) return ["--settings is not a JSON object, so Guardian cannot tell whether it turns hooks off"];
+  const local = path.join(ctx.root ?? dir, ".claude", "settings.local.json");
+  let current = {};
+  try {
+    current = (existsSync(local) && parseSettings(readFileSync(local, "utf8"))) || {};
+  } catch {
+    current = {};
+  }
+  return settingsWeakening(local, JSON.stringify(mergeSettings(current, child))).map((r) => `--settings: ${r}`);
+}
+
+/** Settings merged as Claude Code merges sources: objects key by key, arrays joined, anything else replaced. */
+function mergeSettings(base, over) {
+  if (Array.isArray(base) && Array.isArray(over)) return [...base, ...over];
+  if (!isPlainObject(base) || !isPlainObject(over)) return over;
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over)) out[key] = key in base ? mergeSettings(base[key], value) : value;
+  return out;
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/** The settings sources a --setting-sources list leaves out that register Guardian's hooks. */
+function droppedSources(value, ctx) {
+  const listed = new Set(value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const root = ctx.root ?? process.cwd();
+  const files = {
+    user: path.join(CLAUDE_CONFIG_DIR, "settings.json"),
+    project: path.join(root, ".claude", "settings.json"),
+    local: path.join(root, ".claude", "settings.local.json"),
+  };
+  return SETTING_SOURCES.filter((s) => !listed.has(s) && registersGuardian(files[s]))
+    .map((s) => `--setting-sources leaves out the ${s} settings (${safeEchoPath(files[s], 80)}), where Guardian's hooks are registered`);
+}
+
+/** Whether a settings file registers a hook command that runs one of Guardian's hook files. */
+function registersGuardian(file) {
+  let settings;
+  try {
+    settings = existsSync(file) ? parseSettings(readFileSync(file, "utf8")) : null;
+  } catch {
+    return false;
+  }
+  const events = isPlainObject(settings?.hooks) ? Object.values(settings.hooks) : [];
+  return events.some((blocks) => Array.isArray(blocks) && blocks.some((block) => Array.isArray(block?.hooks) &&
+    block.hooks.some((h) => typeof h?.command === "string" && GUARDIAN_HOOK_FILES.some((f) => h.command.includes(f)))));
+}
+
+/**
+ * The hook switches (CLAUDE_CODE_SAFE_MODE, CLAUDE_CODE_SIMPLE) a stage
+ * turns on: set in front of a command or by env, by export and its
+ * like, cmd's set, setx, PowerShell's $env: or Set-Item env:. A value
+ * the command does not spell out counts as on.
+ */
+function hookSwitches(words, assignments, dialect) {
+  const set = [];
+  const take = (name, value) => {
+    if (CLAUDE_HOOK_SWITCH.test(name) && !/^(?:|0|false|no|off)$/i.test(String(value ?? "1").trim())) set.push(`${name}=${value ?? "?"}`);
+  };
+  const pair = (word) => {
+    const k = word.indexOf("=");
+    if (k > 0) take(word.slice(0, k), word.slice(k + 1));
+  };
+  for (const a of assignments) pair(a);
+  const name = commandName(words[0] ?? "");
+  const args = words.slice(1);
+  if (ENV_SETTERS.has(name)) for (const a of args) pair(a);
+  if (name === "setx" && args[0]) take(args[0], args[1]);
+  if (dialect === "powershell") {
+    const env = /^\$env:([A-Za-z_]\w*)(?:=(.*))?$/i.exec(words[0] ?? "");
+    if (env) take(env[1], env[2] ?? (args[0] === "=" ? args[1] : args[0]?.replace(/^=/, "")));
+    if (PS_ITEM_SETTERS.has(name)) {
+      const item = args.map((a) => /^env:([A-Za-z_]\w*)$/i.exec(a)).find(Boolean);
+      const v = args.findIndex((a) => /^-value$/i.test(a));
+      if (item) take(item[1], v >= 0 ? args[v + 1] : undefined);
+    }
+  }
+  return set;
 }
 
 const GUARDIAN_PACKAGE = /^otlc-guardian(?:@\S*)?$/i;
@@ -4747,6 +4900,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.plugins ??= [];
   found.ownerClears ??= [];
   found.runs ??= [];
+  found.launches ??= [];
+  found.switches ??= [];
   // Which step brought what, for the reason (BUG-091): each fetched path
   // by the step that wrote it, and the last step that printed fetched
   // content. `origin` is the step being read.
@@ -4851,7 +5006,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
   const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, printedFetched: false };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, launches: found.launches, switches: found.switches, printedFetched: false };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -4881,6 +5036,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     for (const m of command.matchAll(DOTNET_ZIP_EXTRACT)) {
       const literal = /^(['"])(.*)\1$/.exec(callArguments(command, m.index + m[0].length)?.[1] ?? "");
       add(cwd, literal ? literal[2] || "." : ".", [DOWNLOADED]);
+    }
+    // [Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')
+    // turns hooks off for the sessions started after it (BUG-093).
+    for (const m of command.matchAll(DOTNET_SET_ENV)) {
+      found.switches.push(...hookSwitches(["export", `${m[1]}=${m[2] ?? m[3]?.trim() ?? ""}`], [], "bash"));
     }
     // [scriptblock]::Create('...') and $ExecutionContext.InvokeCommand
     // .InvokeScript('...') make or run a script from a string, as
@@ -5184,8 +5344,10 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const value = assignment.slice(assignment.indexOf("=") + 1).replace(/^\|+\s*-?/, "");
     if (value.trim()) recurse(value, dir, "bash");
   };
+  const assigned = [];
   while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
     readValue(words[0]);
+    assigned.push(words[0]);
     words = words.slice(1);
   }
   // A wrapper (sudo, env, nice, timeout, xargs...) and its options come
@@ -5194,6 +5356,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const wrapped = unwrapped(words);
   words = wrapped.words;
   for (const assignment of wrapped.assignments) readValue(assignment);
+  ctx.switches.push(...hookSwitches(words, [...assigned, ...wrapped.assignments], ctx.dialect));
   const xargs = wrapped.xargs || Boolean(input.xargs);
   if (wrapped.moves.length > 0 || wrapped.commands.length > 0) {
     const where = wrapped.moves.reduce((from, to) => abs(from, to), dir);
@@ -5217,6 +5380,8 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const fetched = pluginFetch(name, args);
   if (fetched) ctx.plugins.push(fetched);
   if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
+  const child = childLaunch(name, args, dir, ctx);
+  if (child) ctx.launches.push({ command: words.join(" "), ...child });
   const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin);
   if (ranFrom) ctx.runs.push({ ran: words.join(" "), from: ctx.fetchedBy(ranFrom) });
 
@@ -6836,6 +7001,28 @@ process.stdin.on("end", () => {
         `${TAG} This command ${what} through Claude Code's plugin CLI. A plugin brings skills, commands, hooks and MCP ` +
         `servers that run with your rights, and Guardian cannot read them before they land. Approve only if you know ` +
         `and trust the source.${bypassNote}`);
+    }
+    // ── A child session without Guardian (BUG-093) ────────────────────
+    for (const { command, why, pluginDirs } of shellRead.launches ?? []) {
+      if (why.length > 0) {
+        record(confirmOrDeny,
+          `${TAG} This command starts a Claude Code session that runs without Guardian (${safeEcho(command, 80)}): ` +
+          `${[...new Set(why)].map((w) => safeEcho(w, 240)).join("; ")}. Guardian's hooks do not run in that session, so nothing ` +
+          `it does is checked and it can change or delete Guardian's files. Approve only if you started it on purpose.${bypassNote}`);
+      }
+      for (const folder of pluginDirs) {
+        record(confirmOrDeny,
+          `${TAG} This command starts a Claude Code session with --plugin-dir ${safeEchoPath(folder, 120)}: that plugin's skills, ` +
+          `commands, hooks and MCP servers load with no install, so Guardian's plugin check never reads them. Approve only if ` +
+          `you know what the folder holds.${bypassNote}`);
+      }
+    }
+    const switches = [...new Set(shellRead.switches ?? [])];
+    if (switches.length > 0) {
+      record(confirmOrDeny,
+        `${TAG} This command sets ${switches.map((s) => safeEcho(s, 60)).join(", ")}: a Claude Code session started with it ` +
+        `runs without hooks, so it runs without Guardian, and nothing it does is checked. Approve only if you set it on ` +
+        `purpose.${bypassNote}`);
     }
     if ((shellRead.ownerClears ?? []).length > 0) {
       record("deny",
