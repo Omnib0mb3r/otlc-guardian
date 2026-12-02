@@ -102,11 +102,12 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
 | BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
-| BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
+| BUG-091 | IN-PROGRESS | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
+| BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 
 <!-- INDEX END -->
 
@@ -2628,7 +2629,7 @@ Waits for the apply of the staged hook and a re-probe.
 
 ### BUG-091: A download-then-run installer is silent in bypass mode
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 `curl -sL https://example.test/install.sh -o install.sh && chmod +x install.sh && bash install.sh` is on the hook's bypass-mode silent list (`tests/hook.test.js:7538`), and the hook never reads the script it is about to run. Any install script reached this way does what it likes.
 
@@ -2639,7 +2640,19 @@ What the Claude-BugHunter installers (commit `04abf74`) would have done unchecke
 - They run `scripts/setup_harness_mcp.py` (`install.sh:361`, `install.ps1:442`) for every other agent harness they detect. That script copies the Burp MCP server entry, env and secrets included, out of `~/.claude.json`, plus the HackerOne token from the environment, in plain text into `~/.codex/config.toml`, `~/.config/opencode/opencode.json` and `~/.gemini/config/mcp_config.json`. `~/.hermes/config.yaml` gets the same block when it has no `mcp_servers` key; otherwise the block, secrets included, is printed to the console.
 - A separate script, `scripts/install-community-skills.sh` (lines 30 and 56), clones `github.com/shuvonsec/claude-bug-bounty` at HEAD (unpinned) and runs that repo's `install.sh`.
 
-Not started. The silent-list test encodes today's behaviour, so the fix changes that test too.
+Lex's answers (2026-12-02), in force: the ask covers code run in the same command that fetched it, including a download piped into a shell (`curl URL | bash`, `iwr URL | iex`); a script fetched in one call and run in a later one is a stated limit, logged as BUG-096; package lifecycle scripts and `npx`/`pip` running a package stay out.
+
+Red first: 26 new `stagedOnly()` tests in `tests/hook.test.js` ("code run in the command that fetched it asks (BUG-091)"), all silent in both modes against the staged hook at `29a6b2e`, `curl URL | bash` and `iwr URL | iex` among them. 8 new silent tests (reading, hashing or linting a fetched script; `bash install.sh` with no fetch in the command) passed before and after. The old silent-list entry `curl -sL .../install.sh -o install.sh && chmod +x install.sh && bash install.sh` moved into the ask list.
+
+Fix, staged hook only (`staging/hooks/injection-guard-hook.mjs`):
+
+- `runsFetched()` is called for each simple command in `commandWrites()`. It reports a step that runs a file this command downloaded, cloned or unpacked (the `found.inbound` marks behind P1): as the program itself (`./install.sh`, `kit/install.sh`, `& .\i.ps1`, a bare name under `cmd /c`), or as the script of a shell, an interpreter, `source` or `.`, or `powershell -File`. It also reports that content handed over on stdin (a pipe, `<`, `<( )`) to a shell, an interpreter reading `-` or nothing, or `Invoke-Expression`; and `sh -c`/`eval` whose script is a substitution that prints fetched content (`shellWriteTargets()` now keeps what each substitution prints, `ctx.printedFetched`).
+- `finish()` records `Invoke-Expression (irm URL)` and `iex (Invoke-WebRequest URL).Content`, where the evaluator runs what its group gives.
+- The main handler asks with the step named, and denies in bypass mode ("This command runs code it downloads, clones or unpacks ... before anyone has read it").
+
+Suites: staged injection-guard 288/0, hook 3407/0 (3374 at HEAD, one entry moved, 34 new), plugin-hooks 81/0; live hook 3285/0 (122 skipped as staged only). Works in code; a real-session smoke has not run.
+
+Limits: a script fetched in one call and run in a later one (BUG-096); `npm install` after a clone running `postinstall`; `npx` and `pip` fetching and running a package. Stated in manual chapter 04 (`#hk-blind`).
 
 ### BUG-092: No plugin or marketplace fetch goes through inbound-check
 
@@ -2696,5 +2709,18 @@ Not started.
 Cause: `collectFiles()` skips `SKIP_DIRS` and Claude Code's `.claude/worktrees/` (`isClaudeWorktrees()`, BUG-081), but not a `.worktrees/` folder at the project root, and it does not skip gitignored folders in general. A project that keeps its worktrees and deploy copies in `.worktrees/` fails its audit, and has every finding reported once more per worktree, whenever one exists.
 
 Not started.
+
+### BUG-096: A script fetched in one tool call and run in a later one is silent
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Split from BUG-091. The staged fix for BUG-091 asks when one command fetches code and runs it. Split across two Bash calls, the same install is silent in both modes:
+
+1. `curl -fsSL https://example.test/install.sh -o install.sh` is a download into a file nothing watches (silent by design, `tests/hook.test.js`, "silent: curl -fsSL https://example.test/install.sh -o install.sh").
+2. `bash install.sh` runs a file that is on disk. The hook does not know where it came from and never reads it ("silent: bash install.sh" in the BUG-091 block records this as the known limit).
+
+The same holds for `./install.sh`, `python setup.py`, `& .\install.ps1` and a script from a clone or archive made by an earlier call.
+
+Not started. A fix needs the hook to read a local script before it runs and judge what it holds, or to remember across calls what a session downloaded.
 
 <!-- DETAILS END -->

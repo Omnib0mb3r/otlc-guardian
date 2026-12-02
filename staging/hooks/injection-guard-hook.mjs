@@ -4746,6 +4746,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.carried ??= [];
   found.plugins ??= [];
   found.ownerClears ??= [];
+  found.runs ??= [];
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
@@ -4829,12 +4830,15 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     : !source.startsWith(UNJUDGED) && !source.startsWith("patch:") && marked(source));
   /** Records a later step that carries that content on: `to` holds the paths it names, or is null when one is not spelled out. */
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
-  const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, dialect, decoded: found.decoded, quiet: [],
-    filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears };
+  /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
+  const fetchedIn = (source) => fetched(source) || inbound(source);
+  const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, printedFetched: false };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
-  for (const sub of subs) recurse(sub, cwd);
+  // What a substitution prints is kept: `sh -c "$(curl URL)"` runs it.
+  ctx.printedFetched = subs.flatMap((sub) => outputOf(sub, cwd)).some(fetchedIn);
   const inboundBefore = found.inbound.size;
   if (dialect === "powershell") {
     // [IO.File]::WriteAllText('CLAUDE.md', ...): the path is an argument
@@ -4932,11 +4936,16 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // returns what the call gives, so its stage's output is the group's
     // (re-probe 9, K2).
     const method = dialect === "powershell" && own.length === 1 && /\.[A-Za-z_]\w*$/.test(own[0]);
+    // Invoke-Expression (irm URL) runs what the group gives (BUG-091).
+    const evaluates = dialect === "powershell" && own.length === 1 && PS_EVALUATORS.has(commandName(own[0]));
     if (op === "(") {
-      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [] });
+      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [], evaluator: evaluates ? own[0] : null });
       pipeIn = [];
-    } else if (op === ")") pipeIn = groups.pop()?.out ?? stage.out;
-    else pipeIn = op === "|" || op === "|&" ? stage.out : [];
+    } else if (op === ")") {
+      const group = groups.pop();
+      pipeIn = group?.out ?? stage.out;
+      if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push(group.evaluator);
+    } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
     said = (op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
     words = [];
@@ -5071,6 +5080,40 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
 }
 
 /**
+ * Whether a step runs code this command downloads, clones or unpacks
+ * (BUG-091): a file of that content run as a program (./install.sh,
+ * & .\i.ps1, cmd's i.bat) or as the script of a shell, an interpreter,
+ * PowerShell -File or source; or that content handed to a shell, an
+ * interpreter or Invoke-Expression on stdin or in a substitution. Nobody
+ * has read it when it runs.
+ */
+function runsFetched(name, words, args, operands, dir, ctx, stdin) {
+  const { dialect } = ctx;
+  const fetchedFile = (p) => Boolean(p) && ctx.marked(ctx.abs(dir, p));
+  const fed = stdin.some(ctx.fetchedIn);
+  const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
+  if ((dialect === "cmd" || /[\\/]/.test(program ?? "")) && fetchedFile(program)) return true;
+  if (SHELLS.has(name)) {
+    const c = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
+    if (c >= 0) return UNSPELLED.bash.test(args[c + (args[c + 1] === "--" ? 2 : 1)] ?? "") && ctx.printedFetched;
+    // bash -s reads its script from stdin, and the words after it are its arguments.
+    const script = args.some((a) => /^-[a-z]*s[a-z]*$/.test(a)) ? undefined : args.find((a) => !a.startsWith("-") && !a.startsWith("+"));
+    return script ? fetchedFile(script) : fed;
+  }
+  if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : fed;
+  if (INTERPRETERS.has(name)) {
+    if (inlineCode(name, args) !== null) return false;
+    return operands.length === 0 || operands[0] === "-" ? fed : fetchedFile(operands[0]);
+  }
+  if (POWERSHELLS.has(name)) {
+    const k = args.findIndex((a) => /^[-/]f(?:i(?:le?)?)?$/i.test(a));
+    return k >= 0 && fetchedFile(args[k + 1]);
+  }
+  if (dialect === "powershell" && PS_EVALUATORS.has(name)) return fed;
+  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) && ctx.printedFetched;
+}
+
+/**
  * Records what one simple command writes.
  * @param {{ pipeIn: string[], reads: string[], scripts?: string[], piped?: { words: string[] }|null, expression?: boolean, xargs?: boolean }} input -
  *   sources of its stdin, and the text on its stdin that the command
@@ -5140,6 +5183,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const fetched = pluginFetch(name, args);
   if (fetched) ctx.plugins.push(fetched);
   if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
+  if (runsFetched(name, words, args, operands, dir, ctx, stdin)) ctx.runs.push(words.join(" "));
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
   // grep pattern is an argument too, and passes every line (re-probe 3, D1).
@@ -6861,6 +6905,18 @@ process.stdin.on("end", () => {
               `pipeline or xargs input, inline code), so Guardian cannot tell where that content lands. `) +
           `Approve only if you know what it holds.${bypassNote}`);
       break;
+    }
+
+    // ── Code run in the command that fetched it (BUG-091) ─────────────
+    // A downloaded install script cannot be read before it lands, and the
+    // same command then runs it: what it does is not known to anyone.
+    const ran = shellRead.runs?.[0];
+    if (ran) {
+      record(confirmOrDeny,
+        `${TAG} This command runs code it downloads, clones or unpacks (${safeEcho(ran, 80)}) before anyone has read it. ` +
+        `Guardian cannot read that code before it lands, so it cannot tell what it does: an install script can change shell ` +
+        `profiles, copy credentials or fetch more code. Download it, read it, then run it, or approve only if you trust its ` +
+        `source.${bypassNote}`);
     }
 
     // ── Unread content into a folder git runs hooks from (P2) ─────────
