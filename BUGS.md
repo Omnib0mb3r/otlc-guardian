@@ -128,15 +128,15 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-114 | OPEN | LOW (staged): a stale-lock takeover in `updateJson()` can delete a live lock, letting two writers in and losing an update |
 | BUG-115 | OPEN | HIGH: a `--settings` file rewritten earlier in the same command is judged from its old content (`echo '{"disableAllHooks":true}' > s.json && claude --settings s.json`) |
 | BUG-116 | OPEN | MEDIUM: hook switches set by other spellings or in the registry are silent (`${env:...}`, `Set-Content env:...`, `HKCU\Environment`, `printf -v`, `read`) |
-| BUG-117 | OPEN | LOW: the owner-only deny on `cleared.json` falls to an ask when the path is reached through `cd` and globs |
+| BUG-117 | IN-PROGRESS | LOW: the owner-only deny on `cleared.json` falls to an ask when the path is reached through `cd` and globs |
 | BUG-118 | OPEN | LOW (install route): a fetched file run by its bare name through `PATH` (`PATH=.:$PATH x.sh`) is silent |
 | BUG-119 | IN-PROGRESS | HIGH (install route): a file an earlier call fetched, fed to a shell or interpreter on stdin in a later call, is silent (`sh < install.sh`, `cat install.sh | bash`, `Get-Content dl.txt -Raw | iex`) |
 | BUG-120 | IN-PROGRESS | MEDIUM (install route): close spellings of PowerShell fetched code in a variable are silent (`$s=irm URL;iex $s`, `$s = (irm URL)`, `$s | iex`, `iex ($s)`, `iex $(irm URL)`, `.DownloadString()`, `(iwr URL).Content`) |
 | BUG-121 | IN-PROGRESS | MEDIUM (install route): interpreter options read as inline code hide the fetched script (`python -Wignore x.py`, `python -Xdev`, `python -E -s`, `perl -Mstrict x.pl`); `deno run x.js` and `bun run x.js` are silent |
 | BUG-122 | IN-PROGRESS | MEDIUM (install route): more stdin forms of fetched content are silent (`| xargs -0 -I{} bash -c {}`, `| bash /proc/self/fd/0`, `| pwsh -`, `| powershell -Command -`) |
-| BUG-123 | OPEN | MEDIUM (install route): a write under `<config>/plugins/` spelled with `$HOME`, `$USERPROFILE`, `$env:USERPROFILE` or `$env:CLAUDE_CONFIG_DIR` is silent |
-| BUG-124 | OPEN | LOW: the transcripts folder removed through `$HOME` or `$env:USERPROFILE` is silent (`rm -rf $HOME/.claude/projects`) |
-| BUG-125 | OPEN | MEDIUM (staged regression): the owner-only deny on `cleared.json` is lost in every mode when the records folder is reached by a `cd` with a glob or `$CLAUDE_CONFIG_DIR` (`cd ~/.claude/otlc-*/ && echo '{}' > cleared.json`) |
+| BUG-123 | IN-PROGRESS | MEDIUM (install route): a write under `<config>/plugins/` spelled with `$HOME`, `$USERPROFILE`, `$env:USERPROFILE` or `$env:CLAUDE_CONFIG_DIR` is silent |
+| BUG-124 | IN-PROGRESS | LOW: the transcripts folder removed through `$HOME` or `$env:USERPROFILE` is silent (`rm -rf $HOME/.claude/projects`) |
+| BUG-125 | IN-PROGRESS | MEDIUM (staged regression): the owner-only deny on `cleared.json` is lost in every mode when the records folder is reached by a `cd` with a glob or `$CLAUDE_CONFIG_DIR` (`cd ~/.claude/otlc-*/ && echo '{}' > cleared.json`) |
 | BUG-126 | OPEN | LOW (staged): an empty `.in_use` marker file, or one starting with a BOM, holds as `plugin-in-use-unexpected` |
 | BUG-127 | OPEN | LOW (install route): other spellings of "run this file through `${CLAUDE_PLUGIN_ROOT}`" in a plugin's text pass the folder check clean |
 | BUG-128 | OPEN | MEDIUM (install route): a fetched file run by a program the reader does not list is silent (`start`, `msiexec`, `mshta`, `cscript`, `Start-Process`, `Invoke-Item`, `Import-Module`, other shells and interpreters) |
@@ -3118,13 +3118,15 @@ Stated in the manual, chapter 04 "What the PreToolUse hook cannot see" (`#hk-bli
 
 ### BUG-117: The owner-only deny on cleared.json falls to an ask through cd and globs
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe at `5b3fa8f`, P14. `cd ~/.claude && cd otlc-* && cp ../../x.json clea?ed.jso?` asks in default mode (the generic ".claude" finding) instead of being denied; bypass mode denies it.
 
 Lex's ruling (2026-12-02): a stated limit, no code in this round.
 
 Stated in the manual, chapter 04 "What the PreToolUse hook cannot see" (`#hk-blind`), its own item.
+
+**Closed by the BUG-125 fix (staged, not applied).** The `cd otlc-*` glob now resolves to the records folder, the `clea?ed.jso?` write lands on `cleared.json`, and the owner-only deny stands when the generic `.claude` name asks, so this exact input is denied in default and bypass mode (test "BUG-125: denied in every mode: cd ~/.claude && cd otlc-* && cp ../../x.json clea?ed.jso?"). The `#hk-blind` item is removed and the behaviour is in the BUG-123 to BUG-125 staged-table row. Waits for the combined smoke with BUG-125.
 
 ### BUG-118: A fetched file run by bare name through PATH is silent
 
@@ -3186,19 +3188,19 @@ Lex's triage (2026-12-02): fix.
 
 ### BUG-123: A plugins folder write spelled through a home or config variable is silent
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Second re-probe at `d159242`, Q5. Bypass: Bash `echo '{}' > $HOME/.claude/plugins/cache/m/good/1.0.0/hooks/hooks.json`, `echo '{}' > "$USERPROFILE/.claude/plugins/installed_plugins.json"`, `cd $HOME/.claude/plugins && echo '{}' > installed_plugins.json`; PowerShell `Set-Content $env:USERPROFILE\.claude\plugins\cache\m\good\1.0.0\hooks\hooks.json '{}'`, `Set-Content $HOME\.claude\plugins\...`, `Set-Content "$env:CLAUDE_CONFIG_DIR\plugins\installed_plugins.json" '{}'`. All silent; the `~` spelling denies.
 
 Cause: the shell readers resolve a leading `~` to the home folder, but not `$HOME`, `$USERPROFILE`, `$env:` drive paths or `$CLAUDE_CONFIG_DIR`, and `touchesPlugins()` is tested only on resolved targets.
 
-Lex's triage (2026-12-02): fix.
+Lex's triage (2026-12-02): fix. One path-resolution change with BUG-124 and BUG-125, no name matching (Lex approved, 2026-12-02).
 
-Not started.
+**Fix (staged, not applied), with BUG-124, BUG-125 and BUG-117.** `homeSpelled()` gives a leading home or config variable (`HOME_VARIABLE`: bash `$HOME`, `${HOME}`, `$USERPROFILE`, `$CLAUDE_CONFIG_DIR`; PowerShell `$HOME`, `$env:USERPROFILE`, `$env:HOME`, `$env:CLAUDE_CONFIG_DIR`, `${env:X}`; cmd `%X%`) as the folder it stands for, from the hook's own environment, wherever `shellWriteTargets()` resolves `~` (`abs`). The resolved targets then reach `touchesPlugins()`, `touchesTranscripts()` and the clearance record checks unchanged. Only the whole first part of a path is read; a variable not set in the hook's environment stays as written. Tests "BUG-123: asks, and is denied in bypass mode: ...": the report's seven inputs plus `${HOME}`; silent reads (`cat $HOME/.claude/plugins/installed_plugins.json`, `cd $HOME/.claude/plugins && ls`, `Get-ChildItem $env:USERPROFILE\.claude\plugins`) and writes elsewhere under home (`echo hi > $HOME/notes.txt`, `rm -rf $HOME/.cache/pip`, `Set-Content $env:USERPROFILE\notes.txt hi`). 16 of 24 red before the fix, 25 of 25 green with the BUG-117 input; full staged hook suite 3634 passed, 0 failed. The other `~` readers (`commandBases()`, `guardedNameIn()`, `wordAboveProject()`) are left as they are: they judge names inside the project, and a `$` word there already makes their reading uncertain, which counts the name.
 
 ### BUG-124: The transcripts folder removed through a home variable is silent
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Second re-probe at `d159242`, Q9. Bypass: Bash `rm -rf $HOME/.claude/projects`, PowerShell `Remove-Item -Recurse $env:USERPROFILE\.claude\projects`. Silent; `rm -rf ~/.claude/projects` denies. A removed transcript hides an earlier download from the BUG-096 check.
 
@@ -3206,11 +3208,11 @@ Cause: as BUG-123; `touchesTranscripts()` sees only resolved targets.
 
 Lex's triage (2026-12-02): fix.
 
-Not started.
+**Fix (staged, not applied):** the BUG-123 change (`homeSpelled()`). Tests "BUG-124: asks, and is denied in bypass mode: ...": both report inputs; silent `tail $HOME/.claude/projects/*/*.jsonl`.
 
 ### BUG-125: The cleared.json deny is lost when the folder is reached by glob or variable
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Second re-probe at `d159242`, Q6. Default and bypass: `cd ~/.claude/otlc-*/ && echo '{}' > cleared.json`, `cd ~/.claude/otlc-guard?an && echo {} > cleared.json`, `cd ~/.claude/otlc-*/ && cp /dev/null clea?ed.json`, `cd "$CLAUDE_CONFIG_DIR/otlc-guardian" && echo '{"evil@mk":{}}' > cleared.json`, PowerShell `Set-Content "$env:CLAUDE_CONFIG_DIR\otlc-guardian\cleared.json" x`. Silent in every mode; at `5b3fa8f` all but the `cp /dev/null` one denied. The manual's BUG-117 text says this route asks in default mode.
 
@@ -3218,7 +3220,7 @@ Cause: the BUG-104 fix counts a record's bare name only with the folder spelled 
 
 Lex's triage (2026-12-02): fix.
 
-Not started.
+**Fix (staged, not applied), with BUG-123.** Besides `homeSpelled()`: a `cd` to a glob that names one folder on disk moves there (`commandWrites()`, as bash does; two matches are an error to `cd`); a write to a glob lands on the files it matches on disk (`add` in `shellWriteTargets()`, through `globMatches()`); `found.moves` holds each folder a `cd` moves to, and the clearance-name block counts a record's bare name from any of them as well as from the session's folder; the owner-only deny on `cleared.json` and `digests.json` stands when the generic `.claude` name already asked. Tests "BUG-125: denied in every mode: ...": the report's five inputs, `cd ~/.claude/otlc-*/ && python -c "open('cleared.json','w')"` and the BUG-117 input, each in default and bypass mode; silent `cd ~/.claude/otlc-*/ && cat cleared.json`. The BUG-104 silent cases stay green.
 
 ### BUG-126: An empty or BOM-prefixed .in_use marker holds as unexpected
 

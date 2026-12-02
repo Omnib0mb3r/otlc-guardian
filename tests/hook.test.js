@@ -8447,6 +8447,75 @@ describe("PreToolUse hook - a change under the config folder's plugins asks (BUG
   });
 });
 
+// BUG-123, BUG-124, BUG-125 (second re-probe Q5, Q9, Q6): the config
+// folder reached through a home or config variable, or by a cd to a glob.
+describe("PreToolUse hook - the config folder through a variable or a glob (BUG-123 to BUG-125)", () => {
+  /** One command with the config folder at <home>/.claude, holding plugins, a transcript and the clearance record. */
+  const judge = (command, { tool = "Bash", mode } = {}) => withTempProject((dir) => {
+    const root = guardedProject(dir);
+    const home = path.join(dir, "home");
+    const config = path.join(home, ".claude");
+    mkdirSync(path.join(config, "plugins", "cache", "m", "good", "1.0.0", "hooks"), { recursive: true });
+    writeFileSync(path.join(config, "plugins", "installed_plugins.json"), "{}");
+    mkdirSync(path.join(config, "projects", "p"), { recursive: true });
+    writeFileSync(path.join(config, "projects", "p", "s.jsonl"), "{}\n");
+    mkdirSync(path.join(config, "otlc-guardian"), { recursive: true });
+    writeFileSync(path.join(config, "otlc-guardian", "cleared.json"), "{}\n");
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: root, tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: root, CLAUDE_CONFIG_DIR: config, HOME: home, USERPROFILE: home });
+  });
+  const BYPASS = "bypassPermissions";
+  for (const [bug, command, tool, said] of [
+    ["BUG-123", "echo '{}' > $HOME/.claude/plugins/cache/m/good/1.0.0/hooks/hooks.json", "Bash", "installed plugins"],
+    ["BUG-123", "echo '{}' > \"$USERPROFILE/.claude/plugins/installed_plugins.json\"", "Bash", "installed plugins"],
+    ["BUG-123", "echo '{}' > ${HOME}/.claude/plugins/installed_plugins.json", "Bash", "installed plugins"],
+    ["BUG-123", "cd $HOME/.claude/plugins && echo '{}' > installed_plugins.json", "Bash", "installed plugins"],
+    ["BUG-123", "Set-Content $env:USERPROFILE\\.claude\\plugins\\cache\\m\\good\\1.0.0\\hooks\\hooks.json '{}'", "PowerShell", "installed plugins"],
+    ["BUG-123", "Set-Content $HOME\\.claude\\plugins\\cache\\m\\good\\1.0.0\\hooks\\hooks.json '{}'", "PowerShell", "installed plugins"],
+    ["BUG-123", "Set-Content $HOME/.claude/plugins/cache/m/good/1.0.0/hooks/hooks.json '{}'", "PowerShell", "installed plugins"],
+    ["BUG-123", "Set-Content \"$env:CLAUDE_CONFIG_DIR\\plugins\\installed_plugins.json\" '{}'", "PowerShell", "installed plugins"],
+    ["BUG-124", "rm -rf $HOME/.claude/projects", "Bash", "transcript"],
+    ["BUG-124", "Remove-Item -Recurse $env:USERPROFILE\\.claude\\projects", "PowerShell", "transcript"],
+  ]) {
+    stagedOnly(`${bug}: asks, and is denied in bypass mode: ${command}`, () => {
+      const ask = judge(command, { tool });
+      assert.equal(decisionOf(ask), "ask", `${command} -> ${ask.slice(0, 300) || "(silent)"}`);
+      expectWarning(ask, said);
+      const bypassed = judge(command, { tool, mode: BYPASS });
+      assert.equal(decisionOf(bypassed), "deny", `${command} -> ${bypassed.slice(0, 300) || "(silent)"}`);
+    });
+  }
+  for (const [command, tool] of [
+    ["cd ~/.claude/otlc-*/ && echo '{}' > cleared.json"],
+    ["cd ~/.claude/otlc-guard?an && echo {} > cleared.json"],
+    ["cd ~/.claude/otlc-*/ && cp /dev/null clea?ed.json"],
+    ["cd \"$CLAUDE_CONFIG_DIR/otlc-guardian\" && echo '{\"evil@mk\":{}}' > cleared.json"],
+    ["cd ~/.claude/otlc-*/ && python -c \"open('cleared.json','w')\""],
+    ["Set-Content \"$env:CLAUDE_CONFIG_DIR\\otlc-guardian\\cleared.json\" x", "PowerShell"],
+    ["cd ~/.claude && cd otlc-* && cp ../../x.json clea?ed.jso?"],
+  ]) {
+    stagedOnly(`BUG-125: denied in every mode: ${command}`, () => {
+      for (const mode of [undefined, BYPASS]) {
+        const out = judge(command, { tool, mode });
+        assert.equal(decisionOf(out), "deny", `${command} (${mode ?? "default"}) -> ${out.slice(0, 300) || "(silent)"}`);
+        expectWarning(out, "cleared.json", "guardian plugin clear");
+      }
+    });
+  }
+  for (const [command, tool] of [
+    ["cat $HOME/.claude/plugins/installed_plugins.json"],
+    ["cd $HOME/.claude/plugins && ls"],
+    ["tail $HOME/.claude/projects/*/*.jsonl"],
+    ["cd ~/.claude/otlc-*/ && cat cleared.json"],
+    ["echo hi > $HOME/notes.txt"],
+    ["rm -rf $HOME/.cache/pip"],
+    ["Get-ChildItem $env:USERPROFILE\\.claude\\plugins", "PowerShell"],
+    ["Set-Content $env:USERPROFILE\\notes.txt hi", "PowerShell"],
+  ]) {
+    test(`BUG-123 to BUG-125: silent: ${command}`, () => expectSilent(judge(command, { tool, mode: BYPASS })));
+  }
+});
+
 // BUG-093: a child Claude Code session started with a flag or a variable
 // that leaves Guardian's hooks out runs without Guardian.
 describe("PreToolUse hook - a child session started without Guardian's hooks asks (BUG-093)", () => {

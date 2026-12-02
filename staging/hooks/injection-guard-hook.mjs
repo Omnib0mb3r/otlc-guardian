@@ -2045,6 +2045,32 @@ const CLOSING_POPD = /(?:\s*(?:&&|;|\n)\s*(?:popd|pop-location))+\s*$/;
 // A tilde the reader expands: ~ alone or in front of a slash. ~+ is $PWD,
 // ~- is $OLDPWD and ~name is that user's home.
 const PLAIN_TILDE = /^~(?=$|[\\/])/;
+// A leading home or config folder variable as each shell spells it: $HOME,
+// ${HOME}, $USERPROFILE, $CLAUDE_CONFIG_DIR in bash; $HOME and $env:X in
+// PowerShell; %X% in cmd.
+const HOME_VARIABLE = {
+  bash: /^\$(?:\{(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)\}|(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)(?!\w))(?=$|[\\/])/,
+  powershell: /^\$(?:\{env:(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)\}|env:(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)(?!\w)|(HOME)(?!\w))(?=$|[\\/])/i,
+  cmd: /^%(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)%(?=$|[\\/])/i,
+};
+
+/**
+ * A path with a leading ~, or a leading home or config folder variable,
+ * given as the folder it stands for. The value is read from the hook's
+ * own environment, which the shell running the command shares; a
+ * variable that is not set there stays as written.
+ */
+function homeSpelled(p, dialect = "bash") {
+  const m = HOME_VARIABLE[dialect]?.exec(p);
+  if (m) {
+    const name = (m[1] ?? m[2] ?? m[3]).toUpperCase();
+    // PowerShell's own $HOME, and bash's when the hook was started without one, is the profile folder.
+    const value = dialect === "powershell" && m[3] ? os.homedir()
+      : process.env[name] || (dialect === "bash" && name === "HOME" ? os.homedir() : "");
+    if (value) return `${value.replace(/\\/g, "/").replace(/\/+$/, "")}${p.slice(m[0].length)}`;
+  }
+  return p.replace(PLAIN_TILDE, os.homedir());
+}
 const UNFOLLOWED_MOVE = /(?:^|\s)-(?:execdir|okdir)(?=\s|$)|(?<![\w-])cwd\s*[:=]/;
 // The options and the call of DIRECTORY_CHANGES as whole shell words. A
 // word keeps its case, so -C (a directory) is not -c (python -c "code").
@@ -4975,6 +5001,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.fileVars ??= new Map();
   found.launches ??= [];
   found.switches ??= [];
+  found.moves ??= []; // each folder a cd in the command moves to
   // Which step brought what, for the reason (BUG-091): each fetched path
   // by the step that wrote it, and the last step that printed fetched
   // content. `origin` is the step being read.
@@ -4986,10 +5013,18 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // are slashed before they are resolved, so `..\..\notes` climbs on a
   // host whose own paths do not split there (BUG-088).
   const spelledPath = (p) => (dialect === "bash" ? drivePath(p) : p.replace(/\\/g, "/"));
-  const abs = (dir, p) => path.resolve(dir, spelledPath(p.replace(/^~(?=$|[\\/])/, os.homedir()))).replace(/\\/g, "/");
+  const abs = (dir, p) => path.resolve(dir, spelledPath(homeSpelled(p, dialect))).replace(/\\/g, "/");
   const fold = foldPath;
-  const add =(dir, p, sources = [], append = false) => {
+  const add =(dir, p, sources = [], append = false, expanded = false) => {
     if (!p || p === "-" || /^&?\d+$/.test(p)) return;
+    // The shell hands the program the files a glob matches (cp x clea?ed.json).
+    if (!expanded && dialect !== "cmd" && SOURCE_GLOB.test(p)) {
+      const matches = globMatches(abs(dir, p), { dots: dialect !== "bash" });
+      if (matches) {
+        for (const match of matches) add(dir, match, sources, append, true);
+        return;
+      }
+    }
     const key = abs(dir, p);
     const entry = targets.get(key) ?? { sources: new Set(), append: false };
     for (const s of sources) {
@@ -5197,6 +5232,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = stage.fetchStep ?? origin;
     found.origin = outerOrigin;
     for (const inner of procSinks.splice(0)) recurse(inner, dir, dialect, stage.out);
+    if (stage.dir !== dir) found.moves.push(stage.dir);
     dir = stage.dir;
     for (const g of groups) g.out.push(...stage.out);
     // A group's output flows on: (Get-Content x) | Set-Content y, (cat a) > b
@@ -5685,7 +5721,13 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const out = CONTENT_PASSERS.has(name) ? [...stdin, ...operands.filter(isFile).map((p) => abs(dir, p))] : stdin;
 
   if (["cd", "pushd", "chdir", "set-location", "sl", "push-location"].includes(name)) {
-    return { dir: operands[0] && operands[0] !== "-" ? abs(dir, operands[0]) : dir, out };
+    if (!operands[0] || operands[0] === "-") return { dir, out };
+    const to = abs(dir, operands[0]);
+    // A glob that names one folder on disk is that folder (cd ~/.claude/otlc-*/).
+    const folders = SOURCE_GLOB.test(operands[0])
+      ? (globMatches(to, { dots: ctx.dialect !== "bash" }) ?? []).filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory())
+      : [];
+    return { dir: folders.length === 1 ? folders[0] : to, out };
   }
   // $wc.DownloadString(URL) and (New-Object Net.WebClient).DownloadData(URL)
   // return what they fetch (re-probe 9, K2).
@@ -7542,14 +7584,15 @@ process.stdin.on("end", () => {
           `Approve only if you asked for it.${bypassNote}`);
       }
       // The clearance record sits outside the project, where the names
-      // above do not reach.
-      const inRecords = covers(CLEARANCE_DIR, sessionCwd);
-      const clearanceName = named || above ? null
-        : [write.content, ...splitReadings, ...shellRead.decoded]
-          .map((t) => (CLEARANCE_FOLDER_NAME.exec(t) ?? (inRecords ? CLEARANCE_FILE_NAME.exec(t) : null))?.[0]).find(Boolean);
-      if (clearanceName && !onlyReads(write.content, write.dialect, 0, null, outside)) {
-        const texts = [write.content, ...splitReadings, ...shellRead.decoded];
-        if (!texts.some((t) => CLEARED_RECORD_NAME.test(t))) {
+      // above do not reach. A record's bare name counts from inside its
+      // folder: the session's, or one a cd in the command moves to.
+      const inRecords = [sessionCwd, ...(shellRead.moves ?? [])].some((dir) => covers(CLEARANCE_DIR, dir));
+      const texts = [write.content, ...splitReadings, ...shellRead.decoded];
+      const clearanceName = texts.map((t) => (CLEARANCE_FOLDER_NAME.exec(t) ?? (inRecords ? CLEARANCE_FILE_NAME.exec(t) : null))?.[0]).find(Boolean);
+      const ownerOnly = texts.some((t) => CLEARED_RECORD_NAME.test(t));
+      // The owner-only deny stands when a name above already asked.
+      if (clearanceName && (ownerOnly || !(named || above)) && !onlyReads(write.content, write.dialect, 0, null, outside)) {
+        if (!ownerOnly) {
           record(confirmOrDeny,
             `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, where Guardian's plugin hooks keep what they last ` +
             `judged in each settings file and the refusals waiting to be shown, and is not a known read-only command. A ` +
