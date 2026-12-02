@@ -5307,10 +5307,16 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
 
 const STDIN_PATH = /^\/dev\/(?:stdin|fd\/0)$/;
 
-/** A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null when the word is not one bare variable. */
+/**
+ * A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null
+ * when the word is not one bare variable. A drive path ($env:X) is an item
+ * of a provider, not a variable.
+ */
 function psVariable(word) {
   const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(word.trim());
-  return m ? (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "").toLowerCase() : null;
+  if (!m) return null;
+  const name = (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "");
+  return name.includes(":") ? null : name.toLowerCase();
 }
 
 /**
