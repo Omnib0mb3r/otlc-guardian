@@ -105,7 +105,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
-| BUG-094 | IN-PROGRESS | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
+| BUG-094 | SMOKE-TESTING | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
@@ -2763,7 +2763,7 @@ Status to SMOKE-TESTING; what remains is Lex's apply and its re-probe.
 
 ### BUG-094: guardian check prints a Node deprecation warning on Windows
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-01
+**Status:** SMOKE-TESTING · **Found:** 2026-12-01
 
 `node bin/guardian.js check` in this repo on Windows (Node 24.22.1, Claude Code 2.1.330) ends with:
 
@@ -2773,7 +2773,11 @@ Status to SMOKE-TESTING; what remains is Lex's apply and its re-probe.
 
 The source is `claudeCodeVersion()` in `bin/guardian.js`, which calls `spawnSync("claude", ["--version"], { shell: process.platform === "win32" })` so the npm `claude.cmd` shim is found. The argument is fixed text, so nothing is injected, but every Windows user of `guardian check` sees a security warning from Guardian's own code, and a later Node release may turn the deprecation into an error.
 
-Not started.
+Fix (Lex's go on assumptions 1 to 5, 2026-12-02), `bin/guardian.js`, not protected: on Windows `claudeCodeVersion()` runs `spawnSync("claude --version", { shell: true })`, the whole command as one fixed string, which is the form Node documents for a shell and which raises no DEP0190; cmd still finds `claude.exe` and an npm `claude.cmd`. Elsewhere it stays `spawnSync("claude", ["--version"])` with no shell. The comment says the string must never be built from input. Not-found, unreadable and timeout handling unchanged. Manual chapter 05 says how the check runs.
+
+Test: `tests/init.test.js` "the version check prints no Node deprecation warning (BUG-094)", `guardian check` with the stand-in `claude.cmd` first on PATH: red at `43f38b8` (1 of 101 failed), green after (101/101). On Linux there is no shell, so it passes either way. Live `npm test` every suite 0 failed; full staged run hook 3480/0, plugin-hooks 91/0, init 288/0.
+
+Real-user check, 2026-12-02: the owner running `guardian check` in a terminal on Windows with Claude Code 2.1.331 installed as `~/.local/bin/claude.exe`. `node bin/guardian.js check` in this repo printed DEP0190 before the fix; after it, no warning, "[ok] Claude Code 2.1.331 has the ConfigChange hook event", 19 passed, 3 warnings, 0 failed. An npm `claude.cmd` install is not on this machine, so that path works in code only (the test's stand-in shim).
 
 ### BUG-095: The audit walks .worktrees/ checkouts
 

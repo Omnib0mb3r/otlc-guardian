@@ -1242,6 +1242,18 @@ describe("BUG-089: guardian check reads the Claude Code version", () => {
     });
   });
 
+  // On Windows the version check goes through the shell so an npm claude.cmd
+  // shim is found; Node warns (DEP0190) when arguments ride along with it.
+  test("the version check prints no Node deprecation warning (BUG-094)", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const r = runCheckWithClaude(dir, "2.1.330");
+      assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-400));
+      assert.match(r.stdout, /Claude Code 2\.1\.330 has the ConfigChange hook event/);
+      assert.doesNotMatch(r.stderr, /DeprecationWarning|DEP0190/, r.stderr);
+    });
+  });
+
   test("a version the check cannot read is said plainly, and not counted as a pass", () => {
     withTempDir((dir) => {
       runCli(dir, "init");

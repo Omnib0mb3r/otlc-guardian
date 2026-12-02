@@ -1051,13 +1051,15 @@ const CONFIG_CHANGE_FIRST_VERSION = "2.1.48";
 /**
  * The installed Claude Code version from `claude --version`: "x.y.z",
  * null when no claude is on PATH, undefined when its answer has no version.
- * On Windows the shell runs it, so an npm `claude.cmd` shim is found too;
- * the command line is fixed text.
+ * On Windows the shell runs it, so an npm `claude.cmd` shim is found too.
+ * There the command is one fixed string: Node warns (DEP0190) when an
+ * argument array goes to a shell. Never build it from input.
  */
 function claudeCodeVersion() {
-  const run = spawnSync("claude", ["--version"], {
-    encoding: "utf8", timeout: 15_000, windowsHide: true, shell: process.platform === "win32",
-  });
+  const options = { encoding: "utf8", timeout: 15_000, windowsHide: true };
+  const run = process.platform === "win32"
+    ? spawnSync("claude --version", { ...options, shell: true })
+    : spawnSync("claude", ["--version"], options);
   if (run.error || run.status !== 0) {
     if (run.error?.code === "ENOENT" || run.status === 1 || run.status === 9009 || run.status === 127) return null;
     return undefined;
