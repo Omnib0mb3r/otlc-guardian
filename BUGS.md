@@ -2949,7 +2949,7 @@ Re-probe of the plugin batch at `5b3fa8f`, P5 (a regression against the live hoo
 
 Cause: the main handler's check for the clearance record by name (`CLEARANCE_NAME`, `CLEARED_RECORD_NAME`) matches the bare file name in any text of the command, with no tie to the clearance folder.
 
-Not started.
+**Fix (staged, `d27d679`, not applied).** `CLEARANCE_NAME` is split into `CLEARANCE_FOLDER_NAME` (`.claude/otlc-guardian`, any separator) and `CLEARANCE_FILE_NAME`; a record's bare name counts only when the session cwd is inside the clearance folder. Once the folder is named, `CLEARED_RECORD_NAME` still decides deny or ask. Paths the command resolves into the folder are still judged through the guarded set. Lex agreed (2026-12-02) that `python -c "open('cleared.json','w')"` run from the project is not the record: that test moved from "denies" to silent. Tests in `tests/hook.test.js` "silent: ... (BUG-104)" (the report's six commands and that one) and "the record named from inside its folder is still denied (BUG-104)": 7 of 8 red against the staged hook at `c3782b0`, 8 of 8 green with the fix.
 
 ### BUG-105: pwsh x.ps1 after a download is silent
 
