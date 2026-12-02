@@ -100,12 +100,13 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-086 | SMOKE-TESTING | Nothing checks a file that arrives in Lex's mailbox before DevNeural ingests it: `guardian inbound-check` (contract v1, eight checks) does not exist yet |
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
-| BUG-089 | IN-PROGRESS | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
+| BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | OPEN | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
+| BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 
 <!-- INDEX END -->
 
@@ -2467,7 +2468,7 @@ The guesses written before the causes were proven, kept for the record:
 
 ### BUG-089: Plugin installs never reach the PreToolUse hook
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-01
+**Status:** SMOKE-TESTING · **Found:** 2026-12-01
 
 `/plugin marketplace add <repo>` and `/plugin install <name>` are slash commands typed by the user, not tool calls, so the PreToolUse hook never sees them. Whatever the plugin carries lands with no Guardian check.
 
@@ -2585,10 +2586,11 @@ Real-session smoke of `679f185`, 2026-12-02, Claude Code 2.1.331 on Windows. Sam
 - Run by hand outside a session, warm, the same hook takes 561 to 1112 ms (Node's bare start: 167 ms).
 - The refusal notice passed again: shown at the first prompt in S2, naming the marketplace and the plugin, each `block`, its settings file without parentheses, and its `guardian plugin clear` command; not shown again at the second prompt. prompt-notice 236 ms and 274 ms. The driver's check for the plugin's clear command read false only because the 200-column terminal wrapped it.
 - S3 and S4 list `claude-bughunter@bughunter-market`.
-- Result: the markers no longer make every start read every plugin (16 s down to 2 to 3.6 s), and the warm hook finishes with Claude Code's other startup hooks, which take as long on this machine. The target "under 2 s warm" is not met as measured, and the status stays IN-PROGRESS until Lex rules on it.
+- Result: the markers no longer make every start read every plugin (16 s down to 2 to 3.6 s), and the warm hook finishes with Claude Code's other startup hooks, which take as long on this machine. The target "under 2 s warm" is not met as measured.
+- Lex's ruling (2026-12-02): met in intent. Claude Code runs the SessionStart hooks side by side; at S3 Guardian's finished first (2023 ms), and at S4 a hook that reads no folder took 3599 ms beside Guardian's 3600 ms, so the remaining time is machine contention, not Guardian reading plugins. Warm out of a session the hook takes 0.6 s to 1.1 s. Status to SMOKE-TESTING.
 - Cleanup: plugin and marketplace removed through the CLI; the orphaned `cache/bughunter-market` and `<config>/otlc-guardian` deleted. `settings.json`, `known_marketplaces.json` and `installed_plugins.json` are byte-identical to the backups, and so is the cache folder list. The marketplace folder list gained `claude-plugins-official.staging`, created at 00:36:00Z, after the backups (00:32Z) and before the smoke's first session (00:47Z), so by another session on the machine; left in place. The worktree's `.claude/settings.json` shows as modified after the install and uninstall, as in the last smoke; left for Lex, who owns the worktree.
 
-Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the real-session smoke of `fe0a4f6` and `cdbdd74` (SessionStart under 2 s with six plugins, the refusal shown at the next prompt); the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
+Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
@@ -2663,6 +2665,16 @@ Not started.
 ```
 
 The source is `claudeCodeVersion()` in `bin/guardian.js`, which calls `spawnSync("claude", ["--version"], { shell: process.platform === "win32" })` so the npm `claude.cmd` shim is found. The argument is fixed text, so nothing is injected, but every Windows user of `guardian check` sees a security warning from Guardian's own code, and a later Node release may turn the deprecation into an error.
+
+Not started.
+
+### BUG-095: The audit walks .worktrees/ checkouts
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+`node security/03-audit.js . --fail-on-error` in this repo exited 1 while `.worktrees/smoke` (a detached worktree of `679f185`, gitignored by `.gitignore:99`) existed. Every finding was under `.worktrees/smoke/`: the test fixtures in `tests/audit.test.js`, the rule descriptions in `security/03-audit.js` and the logger in `bin/guardian.js`, all of which the allowlist exempts at their paths from the repo root but not inside the worktree. The repo's tracked files, copied out and audited alone, gave exit 0 with no issues.
+
+Cause: `collectFiles()` skips `SKIP_DIRS` and Claude Code's `.claude/worktrees/` (`isClaudeWorktrees()`, BUG-081), but not a `.worktrees/` folder at the project root, and it does not skip gitignored folders in general. A project that keeps its worktrees and deploy copies in `.worktrees/` fails its audit, and has every finding reported once more per worktree, whenever one exists.
 
 Not started.
 

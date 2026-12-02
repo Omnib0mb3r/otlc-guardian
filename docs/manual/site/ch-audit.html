@@ -404,6 +404,7 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <li><b>BUG-002</b> (SMOKE-TESTING): AGT-001 (Base44 agent writes), AGT-002 (instruction files) and AGT-003 (committed settings) are in, with the "Agent permission scope" section in <code>SECURITY.md</code>; it closes when a person has confirmed the Zion CMMS findings.</li>
 <li><b>BUG-003</b>: <code>INJ-003</code> fires HIGH on stock shadcn <code>chart.jsx</code>, which every shadcn project inherits.</li>
 <li><b>BUG-081</b> (SMOKE-TESTING): the audit walked every checkout under <code>.claude/worktrees/</code>, so each finding was reported once per worktree; fixed 2026-11-10.</li>
+<li><b>BUG-095</b> (OPEN): a project's own <code>.worktrees/&lt;name&gt;/</code> checkouts are still walked, gitignored or not, so while one exists every finding is reported again under it, and copies of allowlisted files fail <code>--fail-on-error</code>.</li>
 <li><b>BUG-082</b> (SMOKE-TESTING): <code>INJ-002</code> fired on <code>a.innerHTML === b.innerHTML</code> and missed <code>innerHTML +=</code>; fixed 2026-11-10.</li>
 <li><b>BUG-083</b> (IN-PROGRESS): <code>SEC-001b</code> fired on any word ending in <code>sk-</code> plus 20 alphanumerics, such as <code>task-</code> plus 32 hex digits. The audit rule is fixed (2026-11-10). The runtime pattern <code>GUARD-SEC-001b</code> is fixed in the Python port and, since the 1.5.0 apply, in the Node scanner.</li>
 </ul>
