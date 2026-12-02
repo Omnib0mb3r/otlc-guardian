@@ -324,11 +324,18 @@ const IN_USE = ".in_use";
 const IN_USE_NAME = /^\d+$/;
 const IN_USE_MAX_BYTES = 256;
 
-/** Whether a file's bytes are exactly a session marker: {"pid":<integer>,"procStartFt":"<hex>"}. */
+/**
+ * Whether a file's bytes are exactly a session marker,
+ * {"pid":<integer>,"procStartFt":"<hex>"}, after a leading UTF-8 BOM, or
+ * empty: a marker made but not yet written carries nothing.
+ */
 function isMarker(buf) {
+  const decoded = buf.toString("utf8");
+  const text = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
+  if (text === "") return true;
   let value;
   try {
-    value = JSON.parse(buf.toString("utf8"));
+    value = JSON.parse(text);
   } catch {
     return false;
   }

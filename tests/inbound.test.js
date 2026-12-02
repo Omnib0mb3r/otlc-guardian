@@ -2496,6 +2496,29 @@ describe("Folders - a plugin folder's .in_use session markers", () => {
     });
   }
 
+  // BUG-126: a marker caught between being made and being written, or saved with a BOM.
+  for (const [shape, bytes] of [
+    ["an empty marker", Buffer.alloc(0)],
+    ["a marker that is only a BOM", Buffer.from([0xef, 0xbb, 0xbf])],
+    ["a marker starting with a BOM", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(MARKER)])],
+  ]) {
+    test(`BUG-126: ${shape} changes neither the listing nor the digest, and is clean`, () => {
+      const dir = folderCopy("clean");
+      const before = views(dir);
+      mkdirSync(path.join(dir, ".in_use"));
+      writeFileSync(path.join(dir, ".in_use", "4242"), bytes);
+      assert.deepEqual(views(dir), before);
+      const r = judgeTree(dir, PLUGIN);
+      assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
+    });
+  }
+  test("BUG-126: a BOM before a payload still holds as unexpected", () => {
+    const dir = folderCopy("clean");
+    mkdirSync(path.join(dir, ".in_use"));
+    writeFileSync(path.join(dir, ".in_use", "4242"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(PAYLOAD)]));
+    hasReason(judgeTree(dir, PLUGIN), "plugin-in-use-unexpected", "hold");
+  });
+
   test("a marker below the top level counts", () => {
     const dir = folderCopy("clean");
     const before = views(dir);

@@ -137,7 +137,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-123 | IN-PROGRESS | MEDIUM (install route): a write under `<config>/plugins/` spelled with `$HOME`, `$USERPROFILE`, `$env:USERPROFILE` or `$env:CLAUDE_CONFIG_DIR` is silent |
 | BUG-124 | IN-PROGRESS | LOW: the transcripts folder removed through `$HOME` or `$env:USERPROFILE` is silent (`rm -rf $HOME/.claude/projects`) |
 | BUG-125 | IN-PROGRESS | MEDIUM (staged regression): the owner-only deny on `cleared.json` is lost in every mode when the records folder is reached by a `cd` with a glob or `$CLAUDE_CONFIG_DIR` (`cd ~/.claude/otlc-*/ && echo '{}' > cleared.json`) |
-| BUG-126 | OPEN | LOW (staged): an empty `.in_use` marker file, or one starting with a BOM, holds as `plugin-in-use-unexpected` |
+| BUG-126 | IN-PROGRESS | LOW (staged): an empty `.in_use` marker file, or one starting with a BOM, holds as `plugin-in-use-unexpected` |
 | BUG-127 | OPEN | LOW (install route): other spellings of "run this file through `${CLAUDE_PLUGIN_ROOT}`" in a plugin's text pass the folder check clean |
 | BUG-128 | OPEN | MEDIUM (install route): a fetched file run by a program the reader does not list is silent (`start`, `msiexec`, `mshta`, `cscript`, `Start-Process`, `Invoke-Item`, `Import-Module`, other shells and interpreters) |
 | BUG-129 | OPEN | LOW (install route): a file fetched in the same command and run through a glob or a partial read is silent (`bash x.s?`, `bash -c "$(head -c 99999 x.sh)"`) |
@@ -3224,13 +3224,13 @@ Lex's triage (2026-12-02): fix.
 
 ### BUG-126: An empty or BOM-prefixed .in_use marker holds as unexpected
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Second re-probe at `d159242`, unconfirmed point. An empty `.in_use/<pid>` file, or a marker with a BOM, holds since BUG-112. If Claude Code creates the marker and writes it in two steps, a SessionStart or ConfigChange reading it between them would refuse or list a plugin that did not change.
 
 Lex's ruling (2026-12-02): an empty file carries no payload and counts as a marker; a BOM-prefixed marker parses after the BOM is stripped. Test both.
 
-Not started.
+**Fix (live, `security/inbound`, not protected).** `isMarker()` skips a leading UTF-8 BOM and counts an empty file as a marker; a file that is only a BOM is then empty too. Tests "BUG-126: ..." in `tests/inbound.test.js`: an empty marker, a BOM-only marker and a BOM-prefixed marker leave the listing and the digest unchanged and judge clean (3 red before the fix); a BOM in front of a payload still holds as `plugin-in-use-unexpected`. Inbound suite 425 passed, 0 failed. Manual chapters 04 and 08 state the shape. Goes to SMOKE-TESTING with the second combined smoke, as BUG-112 did.
 
 ### BUG-127: Other spellings of a plugin's run instruction pass the folder check
 
