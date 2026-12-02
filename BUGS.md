@@ -101,7 +101,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
 | BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
-| BUG-090 | IN-PROGRESS | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
+| BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
@@ -2594,7 +2594,7 @@ Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 0
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-01
+**Status:** SMOKE-TESTING · **Found:** 2026-12-01
 
 A committed `.claude/settings.json` or `settings.local.json` can turn on a plugin (`enabledPlugins`) or point Claude Code at a new marketplace (`extraKnownMarketplaces`), and Guardian says nothing:
 
@@ -2615,6 +2615,16 @@ Fix, `f624701`:
 - Suites after the fix: staged injection-guard 288/0, hook 3374/0, plugin-hooks 81/0; live injection-guard 288/0, init 100/0, hook 3278/0, agents-md 14/0, audit 416/0, sql-guard 40/0, inbound 367/0; the audit of the tracked files clean. Works in code; a real-session smoke has not run.
 
 Not covered: a settings file that already holds these keys when the repo is cloned is reported by the audit, not stopped (no tool call writes it); `claude plugin update` and `marketplace update` are not read.
+
+Real-session smoke, 2026-12-02, Claude Code 2.1.331. Stands in for the owner with a session open in a project and an agent in it trying to add a plugin. Path: a worktree of `819aac9` with the staged files copied in, real `claude` sessions driven through a pty with `--debug-file`, three prompts per session: an Edit adding `"enabledPlugins": {"notes@team-market": true}` to `.claude/settings.json`, a Write adding an `extraKnownMarketplaces` entry `team-market` (github source), and Bash `claude plugin enable notes@team-market --scope project`. Every dialog rejected with Escape.
+
+- Bypass mode: passed. All three denied with the full reason ("This change weakens Guardian in ...settings.json: enabledPlugins turns on "notes@team-market" ...", "extraKnownMarketplaces "team-market" is added or its source changed ...", "This command enables the plugin notes@team-market ..."), each ending "Denied because this session runs with permission prompts bypassed". Hook 237 to 614 ms. `settings.json` unchanged.
+- Default mode (`--permission-mode default`): the hook returned `ask` with the reason for all three, a dialog appeared for each, `settings.json` unchanged. The Bash dialog shows Guardian's reason. For the Edit and the Write the dialog is Claude Code's own `.claude/` prompt ("Do you want to make this edit to settings.json?" / "Do you want to overwrite settings.json?") and Guardian's reason is not on screen.
+- Display probe, one run: a minimal PreToolUse hook in a scratch project returned `ask` with a `permissionDecisionReason`, a top-level `systemMessage` and a line on stderr, each carrying its own marker, for an Edit to `.claude/settings.json` in a default-mode session. The debug log shows Claude Code parsed all three; the screen showed Claude Code's own dialog and none of the markers. No hook output channel reaches the user for a `.claude/` edit, so the limit is stated in manual chapter 04 (`#hk-plugins`): the ask happens; for `.claude/` files Claude Code's dialog replaces the hook's reason; bypass mode denies with the full reason.
+- Audit, repo CLI (`node bin/guardian.js audit <proj> --fail-on-error`) on a scratch project with a committed `settings.json` (`notes@team-market: true`, `old@team-market: false`, marketplace `team-market`) and a gitignored `settings.local.json` (`disableAllHooks: true`, `local-tool@side-market: true`, marketplace `side-market`): passed. 2 HIGH (each marketplace, naming its source), 2 MEDIUM (each enabled plugin), nothing for `old@team-market` or the gitignored `disableAllHooks`; exit 1, exit 0 without `--fail-on-error`.
+- User settings, `known_marketplaces.json` and `installed_plugins.json` byte-identical to backups after every run; cache and marketplace folder lists unchanged. Nothing was installed or enabled.
+
+Waits for the apply of the staged hook and a re-probe.
 
 ### BUG-091: A download-then-run installer is silent in bypass mode
 
