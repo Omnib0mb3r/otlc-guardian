@@ -5067,7 +5067,14 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
-  const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+  /** A PowerShell variable takes what a statement gives: fetched content, by the step that fetched it, or files on disk. */
+  const assign = (name, out, step) => {
+    found.fetchedVars.delete(name);
+    found.fileVars.delete(name);
+    if (out.some(fetchedIn)) found.fetchedVars.set(name, step ?? found.stdoutFetch ?? name);
+    else found.fileVars.set(name, out.filter((s) => path.isAbsolute(s)));
+  };
+  const ctx = { assign, add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
@@ -5351,13 +5358,21 @@ const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
 /**
  * A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null
  * when the word is not one bare variable. A drive path ($env:X) is an item
- * of a provider, not a variable.
+ * of a provider, not a variable. With `members`, a property read on it
+ * ($r.Content) names the variable too.
  */
-function psVariable(word) {
-  const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(word.trim());
+function psVariable(word, { members = false } = {}) {
+  const bare = members ? word.trim().replace(/(?:\.[A-Za-z_]\w*)+$/, "") : word.trim();
+  const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(bare);
   if (!m) return null;
   const name = (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "");
   return name.includes(":") ? null : name.toLowerCase();
+}
+
+/** The variable a PowerShell statement's head assigns ($s =, $s=), or null. */
+function psAssignHead(words) {
+  const head = words.length === 2 && /^\+?=$/.test(words[1]) ? words[0] : words.length === 1 ? /^(.*?)\+?=$/.exec(words[0])?.[1] : undefined;
+  return head ? psVariable(head) : null;
 }
 
 /**
@@ -5448,10 +5463,13 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
   }
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
     // iex $s, where a fetch filled $s earlier in the command (BUG-110).
-    const filled = args.map(psVariable).find((v) => v !== null && ctx.fetchedVars.has(v));
+    const held = args.map((a) => psVariable(a, { members: true }));
+    const filled = held.find((v) => v !== null && ctx.fetchedVars.has(v));
     if (filled) return { step: ctx.fetchedVars.get(filled) };
     // $s = Get-Content f -Raw; iex $s: the files a variable was filled from (BUG-119).
-    for (const v of args.map(psVariable)) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
+    for (const v of held) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
+    // iex $(irm URL): what the subexpression prints (BUG-120).
+    if (args.some((a) => a.startsWith("$("))) return printed() ?? stdinRun();
     return stdinRun();
   }
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
@@ -5550,14 +5568,22 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const stdin = [...input.pipeIn, ...input.reads];
   const scripts = input.scripts ?? [];
   let words = allWords.filter((w) => w !== "");
-  // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
-  // in $s; a variable a fetch filled is remembered (BUG-110).
-  const psAssigned = ctx.dialect === "powershell" && words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
-  if (psAssigned !== null) {
-    const result = commandWrites(words.slice(2), dir, ctx, input);
-    if (result.out.some(ctx.fetchedIn)) ctx.fetchedVars.set(psAssigned, words.join(" "));
-    else ctx.fileVars.set(psAssigned, result.out.filter((s) => path.isAbsolute(s)));
-    return result;
+  if (ctx.dialect === "powershell") {
+    // $s=irm URL is $s = irm URL (BUG-120).
+    const stuck = /^(\$(?:\{[^}]+\}|[\w:]+))(\+?=)(.+)$/s.exec(words[0] ?? "");
+    if (stuck && psVariable(stuck[1]) !== null) words = [stuck[1], stuck[2], stuck[3], ...words.slice(1)];
+    // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
+    // in $s; a variable a fetch filled is remembered (BUG-110).
+    const psAssigned = words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
+    if (psAssigned !== null) {
+      const result = commandWrites(words.slice(2), dir, ctx, input);
+      ctx.assign(psAssigned, result.out, result.fetchStep ?? words.join(" "));
+      return result;
+    }
+    // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content (BUG-120).
+    const held = words.length === 1 ? psVariable(words[0], { members: true }) : null;
+    if (held !== null && ctx.fetchedVars.has(held)) return { dir, out: [DOWNLOADED], fetchStep: ctx.fetchedVars.get(held) };
+    if (held !== null && ctx.fileVars.has(held)) return { dir, out: ctx.fileVars.get(held) };
   }
   // A PowerShell script block is code the stage runs: each is read as a
   // command of its own, with the stage's stdin (cost (c)).
