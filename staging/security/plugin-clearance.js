@@ -112,13 +112,13 @@ function sleep(ms) {
 
 function takeLock(file) {
   const lock = `${file}.lock`;
-  const token = randomUUID();
+  const owner = randomUUID();
   const until = Date.now() + LOCK_WAIT_MS;
   mkdirSync(path.dirname(file), { recursive: true });
   for (let wait = 5; ; wait = Math.min(wait * 2, 200)) {
     try {
-      writeFileSync(lock, `${JSON.stringify({ pid: process.pid, token })}\n`, { flag: "wx" });
-      return { lock, token };
+      writeFileSync(lock, `${JSON.stringify({ pid: process.pid, owner })}\n`, { flag: "wx" });
+      return { lock, owner };
     } catch (error) {
       if (error.code !== "EEXIST" && !BUSY.has(error.code)) throw error;
     }
@@ -145,10 +145,10 @@ function takeLock(file) {
   }
 }
 
-function releaseLock({ lock, token }) {
+function releaseLock({ lock, owner }) {
   try {
     // A lock taken over as stale belongs to its new holder.
-    if (JSON.parse(readFileSync(lock, "utf8")).token === token) rmSync(lock);
+    if (JSON.parse(readFileSync(lock, "utf8")).owner === owner) rmSync(lock);
   } catch (error) {
     if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
   }

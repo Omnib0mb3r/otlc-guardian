@@ -668,7 +668,7 @@ const baselines = (w) => {
 function holdLock(w, record, ageMs = 0) {
   const lock = path.join(recordsDir(w), `${record}.lock`);
   mkdirSync(recordsDir(w), { recursive: true });
-  writeFileSync(lock, `${JSON.stringify({ pid: 999999, token: "held-by-test" })}\n`, { flag: "wx" });
+  writeFileSync(lock, `${JSON.stringify({ pid: 999999, owner: "held-by-test" })}\n`, { flag: "wx" });
   if (ageMs) {
     const then = new Date(Date.now() - ageMs);
     utimesSync(lock, then, then);

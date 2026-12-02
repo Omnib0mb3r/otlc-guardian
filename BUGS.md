@@ -112,7 +112,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
 | BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
-| BUG-101 | IN-PROGRESS | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
+| BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 
 <!-- INDEX END -->
@@ -2793,6 +2793,8 @@ Tests: `tests/audit.test.js` "BUG-095: linked git worktrees inside the project a
 
 Real-user check, 2026-12-02: the owner running `node security/03-audit.js . --fail-on-error` in this repo while a worktree exists (`git worktree add --detach .worktrees/smoke-095 HEAD`, removed with `git worktree remove` after). 89 files scanned; no finding under `.worktrees/`. The audit still exited 1, on one finding outside the worktree: AUTHZ-004 on the BUG-101 lock compare in `staging/security/plugin-clearance.js:151` (BUG-101 reopened for it). So this smoke shows the worktree skipped; a clean exit 0 waits on that fix.
 
+Rerun after the BUG-101 fix, 2026-12-02, same path (`git worktree add --detach .worktrees/smoke-095 HEAD` at `ec41638`): 89 files scanned, "No issues found", exit 0. `git worktree remove` then failed with "failed to delete '.../.worktrees/smoke-095': Permission denied" after unregistering the worktree, leaving a plain folder of 100 files with no `.git`. The audit walks such a folder, as it should, and reports 105 findings in those copies (exit 1) while it is there. Left for Lex to remove.
+
 ### BUG-096: A script fetched in one tool call and run in a later one is silent
 
 **Status:** OPEN · **Found:** 2026-12-02
@@ -2854,7 +2856,7 @@ Not started.
 
 ### BUG-101: Guardian's shared plugin records are rewritten with no lock
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-02
+**Status:** SMOKE-TESTING · **Found:** 2026-12-02
 
 Raised in BUG-089. The staged `tests/plugin-hooks.test.js` failed 2 of 84 once at `763fcdd` ("two refusals at once in one session are both shown": the notice did not name `evil-market`; "two sessions refusing the same change at once each show it": the notice did not name the plugin for one session). Both hooks had exited 2. Rerun alone: 84/84.
 
@@ -2875,7 +2877,7 @@ The notice write itself (`leaveNotice()`) is not at fault: each notice has its o
 
 Fix, staged (Lex's go, 2026-12-02), no new dependency:
 
-- `updateJson(file, change)` in `staging/security/plugin-clearance.js`: creates `<record>.lock` exclusively (`wx`, holding the pid and a random token), reads the record, applies `change`, writes a temporary file, renames it into place and removes the lock only if it still holds its own token. A lock older than 10 s is taken over as left by a dead process; a wait past 15 s throws "the lock <path> is held by another Guardian process", which ConfigChange turns into a refusal naming the lock. A missing record, or one that is not a JSON object, reads as {}; any other read error throws, naming the record, so it is never overwritten with only this change. The rename is retried up to ten times on EPERM, EACCES and EBUSY. `writeBaseline()`, `recordCleared()` and the digest cache's `save()` go through it. Read-only callers (`readBaseline()`, `readCleared()`, `openDigestCache()`) still count an unreadable record as empty, which only makes a plugin be judged again.
+- `updateJson(file, change)` in `staging/security/plugin-clearance.js`: creates `<record>.lock` exclusively (`wx`, holding the pid and a random owner id), reads the record, applies `change`, writes a temporary file, renames it into place and removes the lock only if it still holds its own owner id. A lock older than 10 s is taken over as left by a dead process; a wait past 15 s throws "the lock <path> is held by another Guardian process", which ConfigChange turns into a refusal naming the lock. A missing record, or one that is not a JSON object, reads as {}; any other read error throws, naming the record, so it is never overwritten with only this change. The rename is retried up to ten times on EPERM, EACCES and EBUSY. `writeBaseline()`, `recordCleared()` and the digest cache's `save()` go through it. Read-only callers (`readBaseline()`, `readCleared()`, `openDigestCache()`) still count an unreadable record as empty, which only makes a plugin be judged again.
 - `staging/hooks/session-start-guard.mjs`: a baseline it cannot write is now a note under its listing; before, the throw ended the hook and the session saw no listing at all.
 - `staging/hooks/injection-guard-hook.mjs`: the three lock files join the guarded files, so a write or delete of one asks and is denied in bypass mode; `CLEARED_RECORD_NAME` no longer reads `cleared.json.lock` or `digests.json.lock` as the record itself (which is denied in every mode).
 
@@ -2886,7 +2888,9 @@ Tests:
 - Full staged run (`node tests/staging.mjs`): hook 3479/0, plugin-hooks 91/0, init 288/0. Live `npm test`: every suite 0 failed (hook 3300 passed, 179 staged-only skipped).
 - The reproduction that failed on its third run before the fix (the staged plugin-hooks suite in a loop with the staged hook suite looping beside it): 10 runs, 91/91 each.
 
-Back to IN-PROGRESS, 2026-12-02: the fix fails this repo's own audit. `node security/03-audit.js . --fail-on-error` (the CI `security-audit` job) exits 1 on AUTHZ-004, "Secret compared with ===", at `staging/security/plugin-clearance.js:151`, `releaseLock()`'s `.token === token`. The value is a random lock owner id that anyone can read in the lock file, not a secret, but CI has failed on it since `8a3f559`. Fix pending Lex's go.
+Back to IN-PROGRESS, 2026-12-02: the fix fails this repo's own audit. `node security/03-audit.js . --fail-on-error` (the CI `security-audit` job) exits 1 on AUTHZ-004, "Secret compared with ===", at `staging/security/plugin-clearance.js:151`, `releaseLock()`'s `.token === token`. The value is a random lock owner id that anyone can read in the lock file, not a secret, but CI has failed on it since `8a3f559`.
+
+Fix (Lex's go, 2026-12-02): the id is named for what it is, `owner`, in the lock file, `takeLock()` and `releaseLock()`, and in the test helper `holdLock()`; no allowlist entry and no `timingSafeEqual`. `node security/03-audit.js . --fail-on-error`: exit 0, no issues. Staged plugin-hooks 91/0; live `npm test` every suite 0 failed (audit 422, hook 3300 with 180 staged-only skipped); full staged run hook 3480/0, plugin-hooks 91/0, init 288/0. Back to SMOKE-TESTING.
 
 ### BUG-102: A child session's --mcp-config and --agents are never read
 
