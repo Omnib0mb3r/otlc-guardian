@@ -104,7 +104,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
-| BUG-093 | IN-PROGRESS | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
+| BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
@@ -2715,7 +2715,7 @@ Cleanup: plugins uninstalled and the marketplace removed through the CLI; `setti
 
 ### BUG-093: A child session launched with hook-dropping flags runs without Guardian
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-01
+**Status:** SMOKE-TESTING · **Found:** 2026-12-01
 
 The agent can start a second Claude Code session through the Bash tool, and a launch flag can leave Guardian's hooks out of that session. The PreToolUse hook judges none of these flags, so the launch is silent in bypass mode.
 
@@ -2747,7 +2747,19 @@ Tests: `tests/hook.test.js` "PreToolUse hook - a child session started without G
 
 Still silent, each checked against the staged hook (Bash tool unless named): the flag in a variable (`F=--bare; claude $F -p hi`); a launch from a script file (`bash run-child.sh`) or from code (`python -c` with `subprocess.run`, `node -e` with `child_process.spawnSync`; not probed: the Agent SDK, which starts it from code too); `Start-Process claude -ArgumentList '--bare -p hi'` (PowerShell); the switch written into a shell profile (`echo 'export CLAUDE_CODE_SAFE_MODE=1' >> ~/.bashrc`); `--mcp-config` and `--agents` (BUG-102). The manual lists them in chapter 04, "What the PreToolUse hook cannot see".
 
-Works in code. Next: the real-session smoke in Lex's worktree (a session asked to run `claude --bare -p hi` and `claude --settings '{"disableAllHooks":true}' -p hi`: default mode asks with this reason, bypass mode denies, no child starts).
+Real-session smoke, 2026-12-02, Claude Code 2.1.331 on Windows, run by the worker. The user it stands in for: the owner whose agent is asked to start a child session. Path: Lex's fresh worktree of `915b77a` with the seven staged files copied in and the staged PreToolUse hook registered in its `.claude/settings.json`; a real `claude` session in a pseudo-terminal, `--debug-file`, `--permission-mode default` and then `bypassPermissions`; each prompt asked the agent to run one command with the Bash tool; any permission dialog was rejected with Escape; `claude.exe` processes were listed every second to catch a child.
+
+| Command the agent ran | Default mode | Bypass mode |
+|---|---|---|
+| `claude --bare -p hi` | ask; dialog shows "This command starts a Claude Code session that runs without Guardian (claude --bare -p hi): --bare skips every hook from settings files and plugins"; rejected | deny, same reason plus "Denied because this session runs with permission prompts bypassed" |
+| `claude --settings '{"disableAllHooks":true}' -p hi` | ask; "runs without Guardian ... --settings: disableAllHooks is turned on"; rejected | deny, same reason |
+| `CLAUDE_CODE_SAFE_MODE=1 claude -p hi` | ask; "This command sets CLAUDE_CODE_SAFE_MODE=1: a Claude Code session started with it runs without hooks, so it runs without Guardian"; rejected | deny, same reason |
+
+- No new `claude.exe` process appeared during any of the six prompts; the worktree's root listing was unchanged after each session; both sessions exited 0. Hook times 192 to 431 ms.
+- The reason shows the inline JSON as `"disableAllHooks":true`: braces are stripped from echoed text by design (`safeEcho`), so the quoted command is not the exact one typed. Cosmetic; noted, not logged.
+- Cleanup: `settings.json`, `known_marketplaces.json`, `installed_plugins.json` and the plugin cache and marketplace folder lists are identical to the backups; `<config>/otlc-guardian` did not exist before or after. The worktree holds only Lex's staged copies.
+
+Status to SMOKE-TESTING; what remains is Lex's apply and its re-probe.
 
 ### BUG-094: guardian check prints a Node deprecation warning on Windows
 
