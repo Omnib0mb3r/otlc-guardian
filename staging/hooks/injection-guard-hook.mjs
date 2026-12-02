@@ -5318,23 +5318,114 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin) {
     if (run) return run;
   }
   if (SHELLS.has(name)) {
-    const c = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-    if (c >= 0) return UNSPELLED.bash.test(args[c + (args[c + 1] === "--" ? 2 : 1)] ?? "") ? printed : null;
-    // bash -s reads its script from stdin, and the words after it are its arguments.
-    const script = args.some((a) => /^-[a-z]*s[a-z]*$/.test(a)) ? undefined : args.find((a) => !a.startsWith("-") && !a.startsWith("+"));
+    const { script, startup, command } = shellOperands(args);
+    for (const file of startup) {
+      const run = fetchedFile(file);
+      if (run) return run;
+    }
+    if (command !== undefined) return UNSPELLED.bash.test(command) ? printed : null;
     return script ? fetchedFile(script) : fed;
   }
   if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : fed;
   if (INTERPRETERS.has(name)) {
+    const { preloads, script, module } = interpreterOperands(name, args);
+    for (const file of preloads) {
+      const run = /[\\/]/.test(file) ? fetchedFile(file) : null;
+      if (run) return run;
+    }
     if (inlineCode(name, args) !== null) return null;
-    return operands.length === 0 || operands[0] === "-" ? fed : fetchedFile(operands[0]);
+    if (module) {
+      const stem = module.replace(/\./g, "/");
+      return fetchedFile(`${stem}.py`) ?? fetchedFile(`${stem}/__main__.py`);
+    }
+    return script === undefined || script === "-" ? fed : fetchedFile(script);
   }
   if (POWERSHELLS.has(name)) {
     const k = args.findIndex((a) => /^[-/]f(?:i(?:le?)?)?$/i.test(a));
-    return k >= 0 ? fetchedFile(args[k + 1]) : null;
+    if (k >= 0) return fetchedFile(args[k + 1]);
+    // pwsh runs a bare first argument as its -File script; powershell.exe
+    // reads it as -Command text, which commandWrites() reads as a command.
+    const bare = name === "pwsh" ? powershellScript(args)?.positional : undefined;
+    return bare ? fetchedFile(bare) : null;
   }
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) return fed;
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed : null;
+}
+
+/**
+ * What a shell (sh, bash, zsh, dash, ksh) runs, by its options: -o, +o,
+ * -O and +O take a value (bash -o pipefail x.sh, also as the last letter
+ * of a cluster, -euo pipefail), and --rcfile and --init-file name a file
+ * the shell runs first.
+ * @returns {{ script?: string, startup: string[], command?: string }}
+ *   `script` is the script file, absent when the script comes on stdin
+ *   (no file, or -s); `command` is the -c text
+ */
+function shellOperands(args) {
+  const startup = [];
+  let stdin = false;
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--" || a === "-") return { script: stdin || a === "-" ? undefined : args[k + 1], startup };
+    const file = /^--(?:rcfile|init-file)(?:=(.*))?$/.exec(a);
+    if (file) {
+      startup.push(file[1] ?? args[++k] ?? "");
+      continue;
+    }
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(a)) return { startup, command: args[k + (args[k + 1] === "--" ? 2 : 1)] ?? "" };
+    if (/^[-+][a-zA-Z]*[oO]$/.test(a)) {
+      k++;
+      continue;
+    }
+    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) stdin = true;
+    if (/^[-+]/.test(a)) continue;
+    // bash -s reads its script from stdin, and the words after it are its arguments.
+    return { script: stdin ? undefined : a, startup };
+  }
+  return { startup };
+}
+
+// Interpreter options whose value is a file loaded before the script or
+// the inline code, and options that take a value of another kind.
+const INTERPRETER_PRELOADS = {
+  node: /^(?:-r|--require|--import|--loader|--experimental-loader)$/,
+  bun: /^(?:-r|--preload)$/,
+  ruby: /^-r$/,
+};
+const INTERPRETER_VALUES = {
+  python: /^-[WX]$/,
+  node: /^(?:-C|--conditions|--input-type|--env-file|--title)$/,
+  ruby: /^-[ICE]$/,
+  perl: /^-I$/,
+  php: /^-[cd]$/,
+};
+const INTERPRETER_FAMILY = { python3: "python", py: "python" };
+
+/**
+ * What an interpreter runs, by its options: the files it preloads (node
+ * -r ./x.js -e 1), the module it runs (python -m x), and the script, the
+ * first word that is no option nor an option's value (python -W ignore
+ * x.py). Inline code (-e, -c) is read by inlineCode().
+ * @returns {{ preloads: string[], script?: string, module?: string }}
+ */
+function interpreterOperands(name, args) {
+  const family = INTERPRETER_FAMILY[name] ?? name;
+  const preloads = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--") return { preloads, script: args[k + 1] };
+    if (a === "-" || !a.startsWith("-")) return { preloads, script: a };
+    const eq = a.indexOf("=");
+    const option = a.startsWith("--") && eq > 0 ? a.slice(0, eq) : a;
+    const value = () => (option !== a ? a.slice(eq + 1) : args[++k] ?? "");
+    if (family === "python" && /^-m./.test(a)) return { preloads, module: a.slice(2) };
+    if (family === "python" && a === "-m") return { preloads, module: args[k + 1] ?? "" };
+    if (family === "ruby" && /^-r./.test(a)) preloads.push(a.slice(2));
+    else if (family === "php" && a === "-f") return { preloads, script: args[k + 1] };
+    else if (INTERPRETER_PRELOADS[family]?.test(option)) preloads.push(value());
+    else if (INTERPRETER_VALUES[family]?.test(option)) value();
+  }
+  return { preloads };
 }
 
 /**
@@ -6194,7 +6285,8 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
  * The host takes any prefix of an option name (-enc, -EncodedC, -nop,
  * -exec), so options are read by prefix; a prefix shared by an option that
  * runs code and one that does not is read as the one that runs code.
- * @returns {{ text: string, encoded: boolean } | null}
+ * @returns {{ text: string, encoded: boolean, positional?: string } | null}
+ *   `positional` is the bare word, when the text starts with one
  */
 const PS_HOST_VALUE_OPTIONS = ["executionpolicy", "windowstyle", "inputformat", "outputformat", "configurationname", "configurationfile",
   "workingdirectory", "settingsfile", "custompipename", "version", "psconsolefile", "encodedarguments"];
@@ -6207,7 +6299,9 @@ function powershellScript(args) {
   const prefixOf = (word, option, min = 1) => word.length >= min && option.startsWith(word);
   for (let k = 0; k < args.length; k++) {
     const a = args[k].toLowerCase();
-    if (!PS_HOST_OPTION.test(a)) return { text: args.slice(k).join(" "), encoded: false };
+    // A bare word: powershell.exe reads it and the rest as -Command text,
+    // pwsh as the -File script (`positional`).
+    if (!PS_HOST_OPTION.test(a)) return { text: args.slice(k).join(" "), encoded: false, positional: args[k] };
     const opt = a.replace(PS_HOST_OPTION, "");
     if (["cwa", "commandwithargs"].includes(opt) || prefixOf(opt, "command")) return { text: args.slice(k + 1).join(" "), encoded: false };
     if (opt === "ec" || prefixOf(opt, "encodedcommand")) {

