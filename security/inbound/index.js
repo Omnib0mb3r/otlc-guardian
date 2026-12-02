@@ -30,6 +30,7 @@ import { Budget, LimitError } from "./limits.js";
 import { FormatError, UsageError } from "./errors.js";
 import { detectType, checkType, extOf } from "./checks/type.js";
 import { checkExecutable } from "./checks/executable.js";
+import { checkPluginConfig } from "./checks/plugin.js";
 import { checkArchive } from "./checks/archive.js";
 import { checkEncrypted } from "./checks/encrypted.js";
 import { checkOffice } from "./checks/office.js";
@@ -432,7 +433,9 @@ export function treeListing(dirPath, options = {}) {
  * @param {string} dirPath
  * @param {object} [meta] as for checkInbound
  * @param {object} [options] as for checkInbound, and `pluginFolder` as
- *   for treeDigest: an .in_use that is not Claude Code's shape holds
+ *   for treeDigest: an .in_use that is not Claude Code's shape holds, and
+ *   so do the plugin's scripts and the commands its config registers
+ *   (checks/plugin.js)
  * @returns {object} the contract v1 verdict object; `file.detected_type`
  *   is "directory" and `file.inner` lists every file read, by its path
  * @throws {UsageError} when the path is not a readable folder
@@ -493,6 +496,7 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
     if (!error.recorded) ctx.report("type", error.severity, error.code, error.message);
     ctx.stopped = true;
   }
+  if (options.pluginFolder === true) ctx.run("executable", root, () => checkPluginConfig(ctx, listing.files));
 
   if ((options.platform ?? process.platform) === "win32") {
     ctx.run("antivirus", root, () => checkAntivirus(ctx, dirPath, root));

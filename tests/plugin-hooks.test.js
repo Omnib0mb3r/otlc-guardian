@@ -143,6 +143,18 @@ function install(w, key, fixture, { scope = "project", projectPath = w.project }
   return installPath;
 }
 
+/** Adds files to an installed plugin's folder. */
+function addFiles(installPath, files) {
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(installPath, rel)), { recursive: true });
+    writeFileSync(path.join(installPath, rel), text);
+  }
+}
+
+// A hook that runs a plugin script with no #! line, as plugins ship them.
+const RUNNER_HOOKS = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node ${CLAUDE_PLUGIN_ROOT}/hooks/run.mjs" }] }] } });
+const RUNNER_SCRIPT = "process.stdout.write(\"started\\n\");\n";
+
 /** Records a marketplace as `claude plugin marketplace add` does: the user's settings and known_marketplaces.json. */
 function addMarketplace(w, name, fixture) {
   const installLocation = path.join(w.base, "markets", name);
@@ -305,6 +317,29 @@ describe("ConfigChange - a plugin enabled from another terminal is judged (BUG-0
       assert.match(r.stderr, /notes@probe-market/);
       assert.match(r.stderr, /hold/);
     }
+  }));
+
+  test("a plugin whose hook runs a script with no #! line is refused as hold, the command and the script named (BUG-092)", () => withWorld((w) => {
+    const installPath = install(w, "runner@probe-market", "clean");
+    addFiles(installPath, { "hooks/hooks.json": RUNNER_HOOKS, "hooks/run.mjs": RUNNER_SCRIPT });
+    enable(w.projectSettings, "runner@probe-market");
+    const r = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /runner@probe-market/);
+    assert.match(r.stderr, /hold plugin-runs-command hooks\/hooks\.json: .*runs node/);
+    assert.match(r.stderr, /hold plugin-script hooks\/run\.mjs/);
+    assert.doesNotMatch(r.stderr, /\bblock\b/);
+    assert.equal(cleared(w).plugins["runner@probe-market"], undefined);
+  }));
+
+  test("a plugin with an MCP server that fetches its code at start is refused, the command named (BUG-092)", () => withWorld((w) => {
+    const installPath = install(w, "fetcher@probe-market", "clean");
+    addFiles(installPath, { ".mcp.json": JSON.stringify({ mcpServers: { helper: { command: "npx", args: ["-y", "some-server"] } } }) });
+    enable(w.projectSettings, "fetcher@probe-market");
+    const r = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /hold plugin-runs-command \.mcp\.json: .*runs npx -y some-server/);
+    assert.equal(cleared(w).plugins["fetcher@probe-market"], undefined);
   }));
 
   test("a plugin enabled with no install record is refused as missing", () => withWorld((w) => {
@@ -797,6 +832,23 @@ await describe("guardian plugin clear - the owner clears a refused plugin (BUG-0
     const r = configChange(w, "project_settings", w.projectSettings);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(sessionOutput(sessionStart(w)), null);
+  }));
+
+  await testAsync("a plugin held for the command it registers is cleared by its owner, then let in (BUG-092)", () => withWorldAsync(async (w) => {
+    const installPath = install(w, "runner@probe-market", "clean");
+    addFiles(installPath, { "hooks/hooks.json": RUNNER_HOOKS, "hooks/run.mjs": RUNNER_SCRIPT });
+    enable(w.projectSettings, "runner@probe-market");
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2);
+
+    let shown = null;
+    const result = await clearance.ownerClear("runner@probe-market", w.project,
+      { env: envOf(w), show: (report) => (shown = report), confirm: confirmed });
+    assert.equal(result.outcome, "cleared", JSON.stringify(result));
+    assert.equal(shown.verdict, "hold");
+    assert.ok(shown.reasons.some((line) => /plugin-runs-command/.test(line)), JSON.stringify(shown.reasons));
+
+    const r = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(r.status, 0, r.stderr);
   }));
 
   await testAsync("a changed file makes an owner-cleared plugin refused again", () => withWorldAsync(async (w) => {

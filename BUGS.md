@@ -108,6 +108,10 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
+| BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
+| BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
+| BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
+| BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
 
 <!-- INDEX END -->
 
@@ -2669,7 +2673,24 @@ Waits for the apply of the staged hook and a re-probe.
 
 `guardian inbound-check` already blocks this kind of bundle: run by hand on the Claude-BugHunter tarball (commit `04abf74`) it returns `block`, for shebang scripts (`.githooks/pre-commit`, `cbh/cli.py`, `engine/*.py`) and GUARD-INJ hold hits (`cbh/data/skill_index.json`, `docs/verification/*`). Nothing on the plugin path calls it, so a marketplace add or plugin install never gets that verdict.
 
-Not started. Pairs with BUG-089: once Guardian has a hook point on the plugin path, this is the check it runs.
+Pairs with BUG-089: once Guardian has a hook point on the plugin path, this is the check it runs.
+
+**What the staged ConfigChange path already did.** `judge()` -> `checkFolders()` -> `checkInboundTree()` in `staging/security/plugin-clearance.js`, so a plugin enabled or a marketplace added through a settings file does go through the folder check, and only `clean` passes. What stayed unchecked after it:
+
+- A1: a script with no `#!` line in a language outside `EXECUTABLE_EXTENSIONS` (`.mjs .cjs .ts .py .rb .pl .php` and the like) passed; `.js` and `.sh` were already blocked.
+- A2: a command the plugin registers (`hooks/hooks.json`, `.mcp.json`, `hooks`/`mcpServers` in `plugin.json`) was read only as text by the injection rules, so `npx -y pkg`, `uvx`, `curl | sh` and `node run.mjs` passed, and what they fetch at run time is never on disk.
+
+**Fix (scope ruled by Lex: A1 and A2, plugin mode only).** New `security/inbound/checks/plugin.js`, run only when `checkInboundTree()` gets `pluginFolder` (the plugin hooks; mail and `guardian inbound-check` are unchanged, so DevNeural's mailbox contract v1 is unaffected). Each holds, so the owner can clear the plugin; nothing new blocks.
+
+- `plugin-runs-command`: every command, URL or headers helper registered in `hooks/hooks.json`, `.mcp.json`, `.lsp.json`, `monitors/monitors.json`, and the `hooks`, `mcpServers`, `lspServers`, `monitors` and `experimental.monitors` fields of `.claude-plugin/plugin.json` (inline, a path, or a list), named with the command. An `.mcpb`/`.dxt` bundle named there counts. Past 20, one more reason counts the rest. LSP servers and monitors go past Lex's first ruling (hook commands and MCP servers); raised as PUSHBACK and agreed by Lex, because Claude Code 2.1.331 loads exactly these four files (`[".mcp.json",".lsp.json","hooks/hooks.json","monitors/monitors.json"]` in its code) and runs each as a process.
+- `plugin-script`: `.mjs .cjs .ts .mts .cts .py .pyw .rb .pl .php .lua` with no block already, and any file in `bin/`, which Claude Code puts on the Bash tool's PATH ("plugin bin/ PATH entries" in its code). Also past the ruling, in the same PUSHBACK.
+- `plugin-config-unreadable`: a config file that is not a JSON object, or a `plugin.json` path missing from the plugin or leaving it. A file a limit left unread is not reported here.
+
+Tests, red first from the real path: `tests/inbound.test.js` "Folders - a plugin's scripts and the commands it registers (BUG-092)", 29 failing at `4cda56b` and 407 of 407 with the fix; `tests/plugin-hooks.test.js` through the staged ConfigChange hook (a hook running a `.mjs` with no `#!`, an MCP server running `npx -y`, both refused as hold with the command named, then cleared by the owner), 3 failing without the fix and 84 of 84 with it. A skills-only plugin and prompt-only hooks stay clean; the same files outside plugin mode, and a mailed `.mjs`, are judged as before.
+
+**Stated limits** (chapter 04 `#hk-plugin-check`, chapter 08 `#ib-folder` and `#ib-blind`): what a registered command fetches is never seen, and once cleared it runs as written; a reworded instruction matching no GUARD-INJ rule passes; plugins present at session start are listed, not stopped, and the start writes the baselines; a typed `/plugin install` fires no hook; a plugin enabled with no install record is refused as `missing` with nothing checked; config a marketplace's `marketplace.json` carries for a plugin is not read in plugin mode; off Windows every folder holds; `guardian plugin clear` clears anything but an antivirus detection. Split out: BUG-097 (updates not judged) and BUG-098 (a marketplace only in `known_marketplaces.json`).
+
+Not yet smoked in a real session: needs Lex's worktree with the plugin hooks registered and a local fixture plugin.
 
 ### BUG-093: A child session launched with hook-dropping flags runs without Guardian
 
@@ -2731,5 +2752,51 @@ Split from BUG-091. The staged fix for BUG-091 asks when one command fetches cod
 The same holds for `./install.sh`, `python setup.py`, `& .\install.ps1` and a script from a clone or archive made by an earlier call.
 
 Not started. A fix needs the hook to read a local script before it runs and judge what it holds, or to remember across calls what a session downloaded.
+
+### BUG-097: A plugin or marketplace update is never judged
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Split from BUG-092. `claude plugin update` and `claude plugin marketplace update` fetch new files into the plugin cache without changing any settings key, so ConfigChange never fires for them and the staged `config-change-guard.mjs` never judges the new files. The PreToolUse hook's `pluginFetch()` reads `install`, `enable` and `marketplace add`, not `update`. SessionStart lists the plugin as "changed since it was cleared" at the next start but cannot stop it, so the updated files run in that session. Auto-update has the same path.
+
+Found by reading the staged hooks against Claude Code's plugin commands; not probed in a real session.
+
+Not started.
+
+### BUG-098: A marketplace added only to known_marketplaces.json is never judged on ConfigChange
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Split from BUG-092. The staged ConfigChange hook judges a marketplace when a settings file gains it under `extraKnownMarketplaces`. A typed `/plugin marketplace add` records the marketplace in `plugins/known_marketplaces.json`, which is not a settings file, so no ConfigChange source covers it and it is never judged there. SessionStart lists it at the next start, as not cleared, and cannot stop it.
+
+Found by reading `staging/hooks/config-change-guard.mjs` (judges only `user_settings|project_settings|local_settings`) and `staging/security/plugin-clearance.js`; not probed in a real session.
+
+Not started.
+
+### BUG-099: Live hook falsely denies read-only shell commands in bypass mode
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+The live PreToolUse hook denied these read-only commands in bypass mode, each run by the worker in a real session on this repo:
+
+1. `grep ... | sed -E 's/.*-> //' | sort | uniq -c | cut -c1-160` on a log in the session scratchpad: denied as a write to `C:/`, "which holds Guardian's settings".
+2. `for f in *.log; do grep ...; done` on scratchpad logs: denied.
+3. A `grep` whose pattern held `.claude`: denied as naming Guardian's files.
+
+None of them writes anything. Same family as BUG-087 (false denies on commands that never spell a guarded name), which is RESOLVED; these came after its fix. Not investigated: the exact command lines were not kept beyond what is above, so the first step is to reproduce each through `tests/hook.test.js` against the live and the staged hook.
+
+Not started.
+
+### BUG-100: A plugin clearance records no rule version
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Raised in BUG-092. `cleared.json` (staged `security/plugin-clearance.js`, `recordCleared()`) keeps a digest, verdict, who and when for each plugin or marketplace. `isCleared()` passes an entry whose digest matches and whose verdict is `clean` (or `by: "owner"`), whatever rules produced that verdict. So a plugin Guardian cleared as clean under older rules stays cleared after a rule change: one cleared before BUG-092 that registers an MCP server or ships a `.py` script is never held for it, because its files did not change.
+
+Nothing is applied yet (the plugin hooks are staged), so no real `cleared.json` holds such an entry today; every later rule change hits it.
+
+The fix should record the rules a verdict came from (the inbound ruleset plus the plugin-mode rules) and judge a Guardian-cleared entry again when they change. An owner clearance is a different question for Lex: whether it survives a rule change or is asked again.
+
+Not started.
 
 <!-- DETAILS END -->

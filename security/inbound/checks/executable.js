@@ -21,10 +21,14 @@
 // text holds as autocad-script: Windows cannot run it, but AutoCAD
 // runs its commands when someone loads it, so it is never clean.
 //
+// In a plugin folder (checkInboundTree with `pluginFolder`) scripts
+// and commands this list does not name hold as well: see plugin.js.
+//
 // Not run on a mail body (contract v1): a body is never executed.
 // ============================================================
 
 import { FAMILY, extOf } from "./type.js";
+import { checkPluginFile } from "./plugin.js";
 
 /** Extensions that run as a program or script when opened. */
 export const EXECUTABLE_EXTENSIONS = new Set([
@@ -64,9 +68,11 @@ const DESCRIPTION = {
  * @param {import("../index.js").Node} node
  */
 export function checkExecutable(ctx, node) {
+  let blocked = false;
   if (FAMILY[node.type] === "executable") {
     ctx.report("executable", "block", "executable",
       `${node.part || node.name} is ${DESCRIPTION[node.type] ?? node.type} (${node.type})`, node);
+    blocked = true;
   }
   const names = [{ name: node.name, label: "name" }];
   if (node.top && ctx.meta.original_name) names.push({ name: ctx.meta.original_name, label: "original name" });
@@ -77,6 +83,8 @@ export function checkExecutable(ctx, node) {
         `${label} ends in .${ext} and the bytes are plain text: an AutoCAD script, which runs its commands when loaded`, node);
     } else if (EXECUTABLE_EXTENSIONS.has(ext)) {
       ctx.report("executable", "block", "executable-name", `${label} ends in .${ext}, which runs as a program or script`, node);
+      blocked = true;
     }
   }
+  if (ctx.options.pluginFolder === true && !blocked) checkPluginFile(ctx, node);
 }
