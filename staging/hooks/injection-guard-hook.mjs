@@ -988,7 +988,7 @@ const WRAPPER_VALUE_OPTIONS = {
   nice: ["-n", "--adjustment"],
   timeout: ["-s", "--signal", "-k", "--kill-after"],
   stdbuf: ["-i", "--input", "-o", "--output", "-e", "--error"],
-  xargs: ["-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args", "-P", "--max-procs",
+  xargs: ["-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-i", "--replace", "-L", "-n", "--max-args", "-P", "--max-procs",
     "-s", "--max-chars", "--process-slot-var"],
 };
 // Of those, the ones that name the folder the command runs in, and the
@@ -1021,11 +1021,13 @@ function wrapperOption(word, valued) {
 /**
  * A stage's words without the wrappers in front of them (sudo -u root
  * nice -n 5 CMD ...), their options and those options' values.
- * @returns {{ words: string[], assignments: string[], moves: string[], commands: string[], xargs: boolean }}
+ * @returns {{ words: string[], assignments: string[], moves: string[], commands: string[], xargs: boolean, replace?: string }}
  *   the words from the program on; the NAME=value words of env; the
  *   folders the wrappers say the program runs in, in order; the command
- *   strings of env -S; and whether xargs is among the wrappers, which
- *   hands the program operands the command does not spell out
+ *   strings of env -S; whether xargs is among the wrappers, which hands
+ *   the program operands the command does not spell out; and xargs'
+ *   replace string (-I R; -i and --replace mean {}), which each input
+ *   item stands in for
  */
 function unwrapped(words) {
   let rest = words;
@@ -1033,6 +1035,7 @@ function unwrapped(words) {
   const moves = [];
   const commands = [];
   let xargs = false;
+  let replace;
   while (rest.length > 0 && COMMAND_WRAPPERS.has(commandName(rest[0]))) {
     const wrapper = commandName(rest[0]);
     xargs ||= wrapper === "xargs";
@@ -1046,15 +1049,18 @@ function unwrapped(words) {
         continue;
       }
       const { key, value, next } = wrapperOption(word, valued);
-      const given = next ? rest[0] : value;
-      if (next) rest = rest.slice(1);
+      // xargs -i and --replace take a value only when it is stuck to them.
+      const optional = wrapper === "xargs" && (key === "-i" || key === "--replace");
+      const given = next && !optional ? rest[0] : value;
+      if (next && !optional) rest = rest.slice(1);
+      if (wrapper === "xargs" && (key === "-I" || optional)) replace = given ?? "{}";
       if (given === undefined) continue;
       if (WRAPPER_DIRECTORY_OPTIONS.has(`${wrapper} ${key}`)) moves.push(given);
       else if (WRAPPER_COMMAND_OPTIONS.has(`${wrapper} ${key}`)) commands.push(given);
     }
     if (wrapper === "timeout" && rest.length > 1) rest = rest.slice(1); // the duration
   }
-  return { words: rest, assignments, moves, commands, xargs };
+  return { words: rest, assignments, moves, commands, xargs, replace };
 }
 const SHELLS            = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const INTERPRETERS      = new Set(["node", "deno", "bun", "python", "python3", "py", "ruby", "perl", "php"]);
@@ -4936,6 +4942,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.localRuns ??= [];
   // PowerShell variables a fetch filled ($s = irm URL), by name, each with that step (BUG-110).
   found.fetchedVars ??= new Map();
+  // And variables filled from files on disk ($s = Get-Content f -Raw), by name, each with those files (BUG-119).
+  found.fileVars ??= new Map();
   found.launches ??= [];
   found.switches ??= [];
   // Which step brought what, for the reason (BUG-091): each fetched path
@@ -5031,7 +5039,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
   const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5166,6 +5174,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       const group = groups.pop();
       pipeIn = group?.out ?? stage.out;
       if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push({ ran: group.evaluator, from: found.stdoutFetch });
+      else if (group?.evaluator) {
+        // iex (Get-Content f -Raw): the files it runs, for what an earlier call fetched (BUG-119).
+        for (const s of pipeIn) if (path.isAbsolute(s)) found.localRuns.push({ file: s, ran: `${group.evaluator} (...)` });
+      }
     } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
     said = (op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
@@ -5305,7 +5317,7 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
   if (to.length > 0) ctx.carry(words, to);
 }
 
-const STDIN_PATH = /^\/dev\/(?:stdin|fd\/0)$/;
+const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
 
 /**
  * A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null
@@ -5330,14 +5342,22 @@ function psVariable(word) {
  *   came from: a fetched file, or fetched content on stdin or printed by
  *   a substitution
  */
-function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = false } = {}) {
+function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = false, replace } = {}) {
   const { dialect } = ctx;
   const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
+  // The step runs what arrives on stdin: content this command fetched, or
+  // else each file on disk it comes from, noted for what an earlier call
+  // fetched (BUG-119: sh < install.sh, cat dl.txt | bash).
+  const stdinRun = () => {
+    if (fed) return fed;
+    for (const s of stdin) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
+    return null;
+  };
   // A file this command did not fetch is noted, for what an earlier call
-  // fetched (BUG-096). /dev/stdin and /dev/fd/0 are stdin.
+  // fetched (BUG-096). /dev/stdin and its like are stdin.
   const fetchedFile = (p) => {
     if (!p) return null;
-    if (dialect === "bash" && STDIN_PATH.test(p)) return fed;
+    if (dialect === "bash" && STDIN_PATH.test(p)) return stdinRun();
     const file = ctx.abs(dir, p);
     if (ctx.marked(file)) return { file };
     ctx.localRuns.push({ file, ran: words.join(" ") });
@@ -5363,12 +5383,13 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
       const run = fetchedFile(file);
       if (run) return run;
     }
-    // xargs hands its input to `bash -c` as the command text.
-    if (command === "" && xargs) return fed;
+    // xargs hands its input to `bash -c` as the command text: appended, or
+    // in place of the replace string (xargs -I{} bash -c {}).
+    if (xargs && (command === "" || (replace !== undefined && command === replace))) return stdinRun();
     if (command !== undefined) return UNSPELLED.bash.test(command) ? printed() : null;
-    return script ? fetchedFile(script) : fed;
+    return script ? fetchedFile(script) : stdinRun();
   }
-  if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : fed;
+  if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : stdinRun();
   if (INTERPRETERS.has(name)) {
     const { preloads, script, module } = interpreterOperands(name, args);
     for (const file of preloads) {
@@ -5380,11 +5401,14 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
       const stem = module.replace(/\./g, "/");
       return fetchedFile(`${stem}.py`) ?? fetchedFile(`${stem}/__main__.py`);
     }
-    return script === undefined || script === "-" ? fed : fetchedFile(script);
+    return script === undefined || script === "-" ? stdinRun() : fetchedFile(script);
   }
   if (POWERSHELLS.has(name)) {
     const k = args.findIndex((a) => /^[-/]f(?:i(?:le?)?)?$/i.test(a));
-    if (k >= 0) return fetchedFile(args[k + 1]);
+    if (k >= 0) return args[k + 1] === "-" ? stdinRun() : fetchedFile(args[k + 1]);
+    // `-` as the script or the -Command text reads it from stdin (pwsh -,
+    // powershell -Command -).
+    if (args.includes("-")) return stdinRun();
     // pwsh runs a bare first argument as its -File script; powershell.exe
     // reads it as -Command text, which commandWrites() reads as a command.
     const bare = name === "pwsh" ? powershellScript(args)?.positional : undefined;
@@ -5393,7 +5417,10 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
     // iex $s, where a fetch filled $s earlier in the command (BUG-110).
     const filled = args.map(psVariable).find((v) => v !== null && ctx.fetchedVars.has(v));
-    return filled ? { step: ctx.fetchedVars.get(filled) } : fed;
+    if (filled) return { step: ctx.fetchedVars.get(filled) };
+    // $s = Get-Content f -Raw; iex $s: the files a variable was filled from (BUG-119).
+    for (const v of args.map(psVariable)) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
+    return stdinRun();
   }
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
 }
@@ -5495,6 +5522,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   if (psAssigned !== null) {
     const result = commandWrites(words.slice(2), dir, ctx, input);
     if (result.out.some(ctx.fetchedIn)) ctx.fetchedVars.set(psAssigned, words.join(" "));
+    else ctx.fileVars.set(psAssigned, result.out.filter((s) => path.isAbsolute(s)));
     return result;
   }
   // A PowerShell script block is code the stage runs: each is read as a
@@ -5533,10 +5561,11 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   for (const assignment of wrapped.assignments) readValue(assignment);
   ctx.switches.push(...hookSwitches(words, [...assigned, ...wrapped.assignments], ctx.dialect));
   const xargs = wrapped.xargs || Boolean(input.xargs);
+  const replace = wrapped.replace ?? input.replace;
   if (wrapped.moves.length > 0 || wrapped.commands.length > 0) {
     const where = wrapped.moves.reduce((from, to) => abs(from, to), dir);
     for (const command of wrapped.commands) recurse([command, ...words].join(" "), where, "bash");
-    return { dir, out: commandWrites(words, where, ctx, { ...input, xargs }).out };
+    return { dir, out: commandWrites(words, where, ctx, { ...input, xargs, replace }).out };
   }
   if (words.length === 0) return { dir, out: stdin };
   // uv run, uvx, poetry run and pipx run start another program in an
@@ -5557,7 +5586,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
   const child = childLaunch(name, args, dir, ctx);
   if (child) ctx.launches.push({ command: words.join(" "), ...child });
-  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs });
+  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs, replace });
   if (ranFrom) ctx.runs.push({ ran: words.join(" "), from: ctx.fetchedBy(ranFrom) });
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
