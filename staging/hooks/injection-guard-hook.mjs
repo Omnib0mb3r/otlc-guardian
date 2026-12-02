@@ -7463,13 +7463,20 @@ process.stdin.on("end", () => {
     // Without transcript_path the caller is not Claude Code, and nothing
     // is read.
     const transcript = typeof data.transcript_path === "string" ? data.transcript_path : "";
-    const localRuns = run || !transcript ? [] : (shellRead.localRuns ?? []).filter((r) => isFileOnDisk(r.file));
+    // A run file is one on disk or one this command writes before it runs
+    // it (cp dl.txt run.sh && bash run.sh).
+    const localRuns = run || !transcript ? []
+      : (shellRead.localRuns ?? []).filter((r) => isFileOnDisk(r.file) || bashTargets.has(r.file));
     if (localRuns.length > 0) {
       const calls = earlierShellCalls(transcript, data.tool_use_id, sessionCwd);
       if (calls === null) {
         // Where the file came from is not known: a person confirms it
-        // unless git has it committed as it is.
-        const unknown = localRuns.find((r) => !committedAsIs(r.file));
+        // unless git has it committed as it is. A file this command
+        // writes is judged by the files on disk it is made from.
+        const madeFrom = (file) => [...(bashTargets.get(file)?.sources ?? [])]
+          .map((s) => s.replace(/^(?:patch:|unjudged:)/, ""))
+          .filter((s) => path.isAbsolute(s) && !(bashTargets.get(s)?.sources.size > 0) && isFileOnDisk(s));
+        const unknown = localRuns.find((r) => (bashTargets.has(r.file) ? madeFrom(r.file) : [r.file]).some((f) => !committedAsIs(f)));
         if (unknown) {
           record(confirmOrDeny,
             `${TAG} This command runs ${safeEchoPath(unknown.file, 120)} (${safeEcho(unknown.ran, 80)}), and Guardian could not ` +
