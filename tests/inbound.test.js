@@ -49,6 +49,7 @@ import {
 } from "../security/inbound/checks/antivirus.js";
 import zlib from "zlib";
 import * as fx from "./inbound-fixtures.js";
+import { NEUTRAL_PRIVATE_WORDS, PRIVATE_WORDS_FILE, privateWords, privateWordsPattern } from "./private-words.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -2112,7 +2113,7 @@ describe("Fixtures from real writers (tests/fixtures/inbound, Guardian-made)", (
   // The repository is public. A writer puts the login name, the machine
   // or a template's name into a file unless told otherwise, so every
   // committed fixture is read in every encoding the readers decode.
-  const PRIVATE = /michael|zion|zsg/i;
+  const PRIVATE = privateWordsPattern(privateWords());
   for (const name of Object.keys(FIXTURE_TYPES)) {
     test(`${name} holds no person's, employer's or machine's name`, () => {
       for (const text of readings(readFileSync(path.join(FIXTURES, name)))) {
@@ -2123,17 +2124,58 @@ describe("Fixtures from real writers (tests/fixtures/inbound, Guardian-made)", (
   }
 
   test("the check for private names sees a name in each place a writer can leave one", () => {
-    const sees = (buf) => readings(buf).some((text) => PRIVATE.test(text));
-    assert.ok(sees(Buffer.from("author: Michael\n")));
-    assert.ok(sees(Buffer.from("saved by zsg-cad", "utf16le")));
-    assert.ok(sees(Buffer.concat([Buffer.from([7]), Buffer.from("ZION template", "utf16le")])));
-    assert.ok(sees(Buffer.from("xmichael", "utf16le").swap16()));
-    assert.ok(sees(fx.zip([{ name: "docProps/core.xml", data: "<dc:creator>michael</dc:creator>" }])));
-    assert.ok(sees(fx.zip([{ name: "zion-title-block.txt", data: "x" }])));
-    assert.ok(sees(fx.png({ ztext: { Author: "michael" } })));
-    assert.ok(sees(fx.jpeg({ comment: "plotted by michael" })));
-    assert.ok(sees(fx.pdf([...fx.pdfPage(), fx.pdfObjectStream([[6, "<< /Author (michael) >>"]])])));
+    const neutral = privateWordsPattern(NEUTRAL_PRIVATE_WORDS);
+    const sees = (buf) => readings(buf).some((text) => neutral.test(text));
+    assert.ok(sees(Buffer.from("author: JDoe\n")));
+    assert.ok(sees(Buffer.from("saved by acme-cad", "utf16le")));
+    assert.ok(sees(Buffer.concat([Buffer.from([7]), Buffer.from("ACME template", "utf16le")])));
+    assert.ok(sees(Buffer.from("xjdoe", "utf16le").swap16()));
+    assert.ok(sees(fx.zip([{ name: "docProps/core.xml", data: "<dc:creator>jdoe</dc:creator>" }])));
+    assert.ok(sees(fx.zip([{ name: "acme-title-block.txt", data: "x" }])));
+    assert.ok(sees(fx.png({ ztext: { Author: "jdoe" } })));
+    assert.ok(sees(fx.jpeg({ comment: "plotted by jdoe" })));
+    assert.ok(sees(fx.pdf([...fx.pdfPage(), fx.pdfObjectStream([[6, "<< /Author (jdoe) >>"]])])));
     assert.ok(!sees(fx.docx()) && !sees(fx.png()) && !sees(fx.pdf(fx.pdfPage())));
+  });
+});
+
+describe("Private words for the fixture check (tests/private-words.js)", () => {
+  const none = path.join(tmpdir(), "guardian-no-such-private-words.txt");
+
+  test("pass: with no list on this machine the check runs on the neutral words", () => {
+    assert.deepEqual(privateWords({ env: {}, file: none }), [...NEUTRAL_PRIVATE_WORDS].sort());
+    assert.ok(NEUTRAL_PRIVATE_WORDS.length >= 2);
+  });
+
+  test("pass: GUARDIAN_PRIVATE_WORDS adds comma-separated words, trimmed and lower-cased", () => {
+    const words = privateWords({ env: { GUARDIAN_PRIVATE_WORDS: " Owner , ,Client-Co " }, file: none });
+    assert.ok(words.includes("owner") && words.includes("client-co"));
+    assert.ok(!words.includes(""));
+  });
+
+  test("pass: the local file adds one word per line and skips blanks and # comments", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guardian-pw-"));
+    try {
+      const file = path.join(dir, "private-words.local.txt");
+      writeFileSync(file, "# words for this machine\r\nOwner\n\n  site-name  \n");
+      const words = privateWords({ env: {}, file });
+      assert.ok(words.includes("owner") && words.includes("site-name"));
+      assert.ok(!words.some((w) => w.startsWith("#")));
+      for (const w of NEUTRAL_PRIVATE_WORDS) assert.ok(words.includes(w));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("pass: a word is matched literally, not as a pattern", () => {
+    const re = privateWordsPattern(["a.b", "x+"]);
+    assert.ok(re.test("A.B") && re.test("x+"));
+    assert.ok(!re.test("axb") && !re.test("xx"));
+  });
+
+  test("pass: the local file is gitignored, so a machine's words are never committed", () => {
+    const r = spawnSync("git", ["check-ignore", "-q", PRIVATE_WORDS_FILE], { cwd: ROOT });
+    assert.equal(r.status, 0);
   });
 });
 

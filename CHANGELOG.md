@@ -220,7 +220,7 @@ project (each project picks it up when `guardian update` is run there).
   invoice, payment, user, role, permission, inventory or similar entity.
   Base44 has no approval field, so nothing in the file clears it; a
   per-rule allowlist entry records a confirm step built elsewhere. On the
-  Zion CMMS agent behind BUG-002 it reports `Quote`, `QuoteLineItem` and
+  client project's agent behind BUG-002 it reports `Quote`, `QuoteLineItem` and
   `Inventory`. 48 rules: 37 pattern, 7 analyzer, 4 project.
 - **staging/ for the protected files (Guardian's own repo).** The candidate
   next versions of the two hooks and the scanner live in `staging/hooks/`
@@ -2512,8 +2512,8 @@ HTTP server, so the rule doesn't apply at all).
 - The two known auditor gaps deferred since 1.2.2 - `INJ-005` template
   literal SQL with variable indirection, and `INJ-006` Python f-string
   SQL with inner quoted literals. Still on the deferred list. See the
-  1.2.2 / 1.2.3 testing notes for the isolated test fixtures at
-  `c:/tmp/guardian-audit-fixture/sql-edges.{js,py}`.
+  1.2.2 / 1.2.3 testing notes for the isolated test fixtures
+  `sql-edges.{js,py}`, kept in a scratch folder outside the repo.
 
 ### Fixed
 
@@ -2551,7 +2551,7 @@ Only the human-readable terminal output changed.
   data, ~70% fewer lines on a non-trivial audit.
 
 - **File paths in the human report are now relative to the audit
-  target.** `c:\dev\Projects\DevNeural\06-notebooklm-integration\src\config.ts:13`
+  target.** `C:\projects\app\06-notebooklm-integration\src\config.ts:13`
   becomes `06-notebooklm-integration/src/config.ts:13`. Forward
   slashes used regardless of OS, so a Windows audit copy-pastes
   cleanly into a markdown PR comment.

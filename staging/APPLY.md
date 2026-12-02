@@ -53,7 +53,7 @@ and on 2026-11-12 for the ninth (Lex's decisions K1 to K7).
 
 1. The latest independent re-probe of the commit being applied reports
    clear. Its report names that commit.
-2. `git status --short` in `C:\dev\Projects\otlc-guardian` shows only
+2. `git status --short` in the repo root shows only
    `investigator-reports/` untracked, and HEAD is the commit the re-probe
    cleared.
 3. No worker session is mid-edit in this repo.
@@ -757,7 +757,7 @@ after `guardian update`:
 
 ## Before
 
-From the repo root (`C:\dev\Projects\otlc-guardian`):
+From the repo root:
 
 ```bash
 git status --short          # only investigator-reports/ untracked

@@ -40,8 +40,11 @@ No fixture may say who made it or where. The writers put the login
 name, the machine or a path into a file unless told otherwise (the
 IGES author, the last-saved-by field of a DXF, document properties),
 so every such field is set to AUTHOR here, and each file is checked
-after it is written: the run fails if one holds a word in
-PRIVATE_WORDS, the login name or the name of the machine.
+after it is written: the run fails if one holds a private word, the
+login name or the name of the machine. The private words are the
+neutral ones below plus this machine's own, from
+GUARDIAN_PRIVATE_WORDS (comma-separated) or the gitignored
+tests/private-words.local.txt, as in tests/private-words.js.
 tests/inbound.test.js makes the same check on the committed files.
 
 There is no DWG here, on purpose. AutoCAD writes the login name
@@ -63,9 +66,22 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LABEL = "OTLC Guardian test fixture. Made by tests/fixtures/inbound/make_fixtures.py."
 AUTHOR = "OTLC Guardian"
+NEUTRAL_PRIVATE_WORDS = {"jdoe", "acme"}
+PRIVATE_WORDS_FILE = HERE.parent.parent / "private-words.local.txt"
+
+
+def machine_private_words():
+    words = {w.strip().lower() for w in os.environ.get("GUARDIAN_PRIVATE_WORDS", "").split(",")}
+    if PRIVATE_WORDS_FILE.exists():
+        for line in PRIVATE_WORDS_FILE.read_text(encoding="utf-8").splitlines():
+            if not line.strip().startswith("#"):
+                words.add(line.strip().lower())
+    return words
+
+
 # Words no fixture may hold, with the login and host names of this machine.
-PRIVATE_WORDS = {"michael", "zion", "zsg", getpass.getuser().lower(), platform.node().lower(),
-                 os.environ.get("USERDOMAIN", "").lower()} - {""}
+PRIVATE_WORDS = (NEUTRAL_PRIVATE_WORDS | machine_private_words()
+                 | {getpass.getuser().lower(), platform.node().lower(), os.environ.get("USERDOMAIN", "").lower()}) - {""}
 
 
 class Skipped(Exception):

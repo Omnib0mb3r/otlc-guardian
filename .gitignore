@@ -97,3 +97,6 @@ log/
 *.temp
 .history/
 .worktrees/
+
+# A machine's own words for the fixture check (tests/private-words.js)
+tests/private-words.local.txt

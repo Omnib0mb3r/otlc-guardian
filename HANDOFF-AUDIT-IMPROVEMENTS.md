@@ -4,7 +4,7 @@ This doc is self-contained. You should not need any prior conversation to act on
 
 ## What triggered this
 
-`guardian audit` was run against a real-world Base44-generated CMMS project at `c:\dev\Projects\OPS\Zion CMMS` on 2026-04-27 (Guardian 1.3.1). The audit returned 9 findings: 6 CRITICAL, 3 HIGH, 0 MEDIUM, 0 LOW.
+`guardian audit` was run against a client's real-world Base44-generated CMMS project on 2026-04-27 (Guardian 1.3.1). The audit returned 9 findings: 6 CRITICAL, 3 HIGH, 0 MEDIUM, 0 LOW.
 
 After triage, all 6 CRITICALs were false positives from a single rule (`INJ-005b`). Two of the 3 HIGH findings were real (silent catches), one was correct-but-noisy (`dangerouslySetInnerHTML` in shadcn boilerplate). Several real issues that should have been flagged were missed entirely because they sit outside the regex-audit's reach today.
 
@@ -22,7 +22,7 @@ Issues missed by the current audit but visibly bad in the same project:
 
 - `requiresAuth: false` directly under a comment claiming auth is required (`src/api/base44Client.js:7`)
 - `setTimeout(r, 1000)` followed by an entity lookup, classic race (`base44/functions/inviteUser/entry.ts:29`)
-- AI agent config granting `create/update/delete` on `QuoteLineItem` and `update` on `Inventory` with no human approval gate (`base44/agents/zion_ai_assistant.jsonc`)
+- AI agent config granting `create/update/delete` on `QuoteLineItem` and `update` on `Inventory` with no human approval gate (the project's assistant config under `base44/agents/`)
 - `npm:@base44/sdk` pinned to three different versions (`0.8.23`, `0.8.25`, `0.8.25`) across functions
 - 708-line page file (`src/pages/AdminDashboard.jsx`)
 
@@ -61,7 +61,7 @@ Two options. Pick one or implement both as a layered defense:
 - `db.`, `pool.`, `connection.`, `client.` followed by any of the above
 - Backtick string passed directly into an `await sql\`\`` tag where the tag is NOT `security/04-sql-guard.js`'s safe `sql` tag (the sql-guard tag is the fix, not the attack)
 
-Option B has higher precision (zero false positives in this Zion run) and lower coverage (might miss a custom DB wrapper). Option A has lower precision but catches more attack-shape code.
+Option B has higher precision (zero false positives in this run) and lower coverage (might miss a custom DB wrapper). Option A has lower precision but catches more attack-shape code.
 
 **Recommendation:** ship Option B as the primary check, fall back to Option A's pattern as a secondary lower-severity hint. That way you catch the obvious cases at HIGH severity and surface the maybe-cases at MEDIUM with a "review the call site" note.
 
@@ -124,7 +124,7 @@ const query = sql`SELECT * FROM users WHERE id = ${userId}`;
 
 ### Problem
 
-Guardian's runtime layer protects against prompt injection and output leakage. The audit has zero rules about *what AI agents can write to*. The Zion CMMS shipped an AI agent with `create/update/delete` on `QuoteLineItem` and `update` on `Inventory`, with the only "approval" being a politely worded line in the system prompt. That is exactly the threat surface Guardian's README claims to cover, and the audit walks past it.
+Guardian's runtime layer protects against prompt injection and output leakage. The audit has zero rules about *what AI agents can write to*. The client project shipped an AI agent with `create/update/delete` on `QuoteLineItem` and `update` on `Inventory`, with the only "approval" being a politely worded line in the system prompt. That is exactly the threat surface Guardian's README claims to cover, and the audit walks past it.
 
 ### Proposed rule
 
@@ -159,7 +159,7 @@ When all three conditions hit, raise `AGT-001`.
 
 ```
 [AGT-001] AI agent has write access to high-risk entity without visible approval gate
-  base44/agents/zion_ai_assistant.jsonc
+  base44/agents/assistant.jsonc
     entity: QuoteLineItem
     operations: create, update, delete
     suggested fix: Add `requires_approval: true`, route writes through a server function with an explicit confirm step, or mark this finding exempt with a justification.
@@ -290,7 +290,7 @@ The negative-second case is tricky because the rule will likely fire on it. Deci
 
 ### Problem
 
-In Deno-based projects (Base44, Supabase Edge Functions, Deno Deploy), `npm:` imports pin a version inline. Across multiple entry files, the same package can drift. The Zion CMMS has `npm:@base44/sdk@0.8.23`, `npm:@base44/sdk@0.8.25`, and `npm:@base44/sdk@0.8.25` in three different functions. Different SDK versions = different behaviors = future debugging tax.
+In Deno-based projects (Base44, Supabase Edge Functions, Deno Deploy), `npm:` imports pin a version inline. Across multiple entry files, the same package can drift. The client project has `npm:@base44/sdk@0.8.23`, `npm:@base44/sdk@0.8.25`, and `npm:@base44/sdk@0.8.25` in three different functions. Different SDK versions = different behaviors = future debugging tax.
 
 ### Proposed rule
 
@@ -365,7 +365,7 @@ Path-based skip is fine for a first cut. The more sophisticated AST match is a f
 
 ### Problem
 
-Guardian's behavior layer (`STANDARDS.md`) implies decomposition. The audit doesn't enforce it. The Zion CMMS shipped `src/pages/AdminDashboard.jsx` at 708 lines and `src/components/workorders/WorkOrderPanel.jsx` at 486 lines. Quality issue, not security.
+Guardian's behavior layer (`STANDARDS.md`) implies decomposition. The audit doesn't enforce it. The client project shipped `src/pages/AdminDashboard.jsx` at 708 lines and `src/components/workorders/WorkOrderPanel.jsx` at 486 lines. Quality issue, not security.
 
 ### Proposed rule
 
@@ -434,7 +434,7 @@ CHANGELOG entry shape:
 
 ## Out of scope for this work
 
-- Changing the runtime guard (`security/01-injection-guard.js`, `security/injection_guard.py`). Nothing in the Zion CMMS audit run pointed at runtime guard issues.
+- Changing the runtime guard (`security/01-injection-guard.js`, `security/injection_guard.py`). Nothing in the client project's audit run pointed at runtime guard issues.
 - Changing the hooks (`.claude/hooks/`). Same.
 - Touching `02-code-security.js` or `04-sql-guard.js`. Same.
 - Adding new agent compatibility rows or hook integrations. Different scope, different release.

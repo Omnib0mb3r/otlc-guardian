@@ -3528,14 +3528,14 @@ describe("BUG-090: a finding's severity defaults to its rule's", () => {
 // BUG-002, AGT-001: a Base44 agent may write a high-risk entity
 // ---------------------------------------------------------------------------
 //
-// The Zion CMMS case: base44/agents/zion_ai_assistant.jsonc gave the model
+// The client project case: its base44/agents/ assistant config gave the model
 // create, update and delete on QuoteLineItem and update on Inventory, and
 // the only "gate" was a sentence in its instructions. Base44 documents no
 // approval field (docs.base44.com, agents config: allowed_operations is the
 // only write control), so the audit cannot see a gate and none is invented.
 
 const base44Agent = (toolConfigs, extra = "") => [
-  "// Zion assistant",
+  "// Ops assistant",
   "{",
   '  "name": "assistant",',
   '  "description": "Internal ops assistant",',
@@ -3547,8 +3547,8 @@ const base44Agent = (toolConfigs, extra = "") => [
 ].join("\n");
 
 describe("BUG-002: AGT-001, a Base44 agent may create, update or delete a high-risk entity", () => {
-  test("fires on the Zion shape, once per entity, on the entity's line, naming the operations", () => {
-    const hits = agtFindings({ "base44/agents/zion.jsonc": base44Agent([
+  test("fires on the client project's shape, once per entity, on the entity's line, naming the operations", () => {
+    const hits = agtFindings({ "base44/agents/ops.jsonc": base44Agent([
       { entity_name: "Case", allowed_operations: ["read", "create", "update"] },
       { entity_name: "QuoteLineItem", allowed_operations: ["read", "create", "update", "delete"] },
       { entity_name: "Inventory", allowed_operations: ["read", "update"] },
