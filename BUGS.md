@@ -107,7 +107,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | SMOKE-TESTING | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | SMOKE-TESTING | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
-| BUG-096 | IN-PROGRESS | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
+| BUG-096 | SMOKE-TESTING | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
@@ -2797,7 +2797,7 @@ Rerun after the BUG-101 fix, 2026-12-02, same path (`git worktree add --detach .
 
 ### BUG-096: A script fetched in one tool call and run in a later one is silent
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-02
+**Status:** SMOKE-TESTING · **Found:** 2026-12-02
 
 Split from BUG-091. The staged fix for BUG-091 asks when one command fetches code and runs it. Split across two Bash calls, the same install is silent in both modes:
 
@@ -2812,6 +2812,8 @@ The same holds for `./install.sh`, `python setup.py`, `& .\install.ps1` and a sc
 - Tests: the 23 in `tests/hook.test.js` "code fetched by an earlier call and run in a later one asks (BUG-096)" (`3b4762a`): 15 of 23 red against the staged hook at `5149ca8`, 23 of 23 green with the fix. Full suites: `npm test` exit 0 (hook 3306 passed); `node tests/staging.mjs` 3 suites passed (hook 3501, plugin-hooks 91).
 - Timing (the staged hook run on `bash install.sh` in bypass mode, with and without a real transcript, median of 5, Windows): no transcript 127 ms; 31 MB, +177 ms; 59 MB plus 7 MB of subagents, +253 ms; 64 MB, +134 ms; 8 MB plus 163 MB in 25 subagent files (2149 shell calls), +713 ms. The file is searched as bytes in 1 MB chunks and only lines holding `"tool_use"` are decoded. The first version decoded every line and walked today's folder trees for old copies: +1009 ms on the largest, with stderr noise about copy sources.
 - Limits, probed: a fetch made before `/clear` (a new transcript); a fetch by an MCP tool or a program the reader does not read (`gh release download v1 -p install.sh`, then `bash install.sh`: silent); a transcript changed by a script already let run; a fetched file run from inside a script or other code (`make install`: silent).
+
+**Real-session smoke, 2026-12-02: passed.** Stands in for an owner whose agent downloads an install script in one call and runs it in the next. Lex's worktree of `1788497` with the staged files, real `claude` 2.1.331 in a pty, `--permission-mode default` then `bypassPermissions`, one new session each. In each session the agent ran `curl -fsSL https://example.test/install.sh -o install.sh || cat > install.sh <<'EOF'` (the host does not resolve, so the heredoc wrote the script, which would create `smoke-096-ran.txt`); the hook was silent. Then, in a separate call, `bash install.sh`: default mode showed the permission dialog with "fetched by curl -fsSL https://example.test/install.sh -o install.sh in an earlier call, run by bash install.sh" (rejected with Escape); bypass mode was denied with the same reason and the bypass note, and the agent replied REFUSED. The hook took 383 to 1485 ms per call. `smoke-096-ran.txt` never appeared in either mode. Claude's config files and plugin lists compared identical before and after. `install.sh` is left untracked in the worktree.
 
 ### BUG-097: A plugin or marketplace update is never judged
 
