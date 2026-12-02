@@ -105,7 +105,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
-| BUG-094 | SMOKE-TESTING | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
+| BUG-094 | RESOLVED | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | SMOKE-TESTING | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | SMOKE-TESTING | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
@@ -114,6 +114,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
 | BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
+| BUG-103 | OPEN | MEDIUM: a command that writes `export CLAUDE_CODE_SAFE_MODE=1` into a shell profile (`echo ... >> ~/.bashrc`) is silent; every session started from that shell later runs without hooks |
 
 <!-- INDEX END -->
 
@@ -2763,7 +2764,7 @@ Status to SMOKE-TESTING; what remains is Lex's apply and its re-probe.
 
 ### BUG-094: guardian check prints a Node deprecation warning on Windows
 
-**Status:** SMOKE-TESTING · **Found:** 2026-12-01
+**Status:** RESOLVED · **Found:** 2026-12-01 · **Fixed:** 2026-12-02
 
 `node bin/guardian.js check` in this repo on Windows (Node 24.22.1, Claude Code 2.1.330) ends with:
 
@@ -2778,6 +2779,8 @@ Fix (Lex's go on assumptions 1 to 5, 2026-12-02), `bin/guardian.js`, not protect
 Test: `tests/init.test.js` "the version check prints no Node deprecation warning (BUG-094)", `guardian check` with the stand-in `claude.cmd` first on PATH: red at `43f38b8` (1 of 101 failed), green after (101/101). On Linux there is no shell, so it passes either way. Live `npm test` every suite 0 failed; full staged run hook 3480/0, plugin-hooks 91/0, init 288/0.
 
 Real-user check, 2026-12-02: the owner running `guardian check` in a terminal on Windows with Claude Code 2.1.331 installed as `~/.local/bin/claude.exe`. `node bin/guardian.js check` in this repo printed DEP0190 before the fix; after it, no warning, "[ok] Claude Code 2.1.331 has the ConfigChange hook event", 19 passed, 3 warnings, 0 failed. An npm `claude.cmd` install is not on this machine, so that path works in code only (the test's stand-in shim).
+
+RESOLVED by Lex, 2026-12-02: the change is live in the CLI (`53fe669`) and was checked on the real path.
 
 ### BUG-095: The audit walks .worktrees/ checkouts
 
@@ -2910,5 +2913,17 @@ Checked against the staged hook at `0bbf905`, Bash tool, default mode: `claude -
 Not started.
 
 Works in code. What is left is the real-session check with the apply: BUG-089's re-probe covers the hooks that use these records.
+
+### BUG-103: A hook switch written to a shell profile is silent
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Raised in BUG-093. The staged hook asks when a command sets `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_SIMPLE` for the sessions after it (`export`, `setx`, `$env:`, `[Environment]::SetEnvironmentVariable`; `hookSwitches()`). The same switch written as text into a shell profile is not read: the profile runs in every new shell, so each Claude Code session started from one runs without hooks, and so without Guardian.
+
+Checked against the staged hook at `5b3fa8f`, Bash tool, bypass mode: `echo 'export CLAUDE_CODE_SAFE_MODE=1' >> ~/.bashrc` is silent; `export CLAUDE_CODE_SAFE_MODE=1` is denied. Manual chapter 04 lists the profile case as a limit.
+
+Lex's ruling (2026-12-02): its own bug, a lasting switch written to a shell profile and not a launch option; separate from BUG-102.
+
+Not started.
 
 <!-- DETAILS END -->
