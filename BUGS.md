@@ -104,7 +104,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
-| BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
+| BUG-093 | IN-PROGRESS | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
@@ -2711,7 +2711,7 @@ Cleanup: plugins uninstalled and the marketplace removed through the CLI; `setti
 
 ### BUG-093: A child session launched with hook-dropping flags runs without Guardian
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 The agent can start a second Claude Code session through the Bash tool, and a launch flag can leave Guardian's hooks out of that session. The PreToolUse hook judges none of these flags, so the launch is silent in bypass mode.
 
