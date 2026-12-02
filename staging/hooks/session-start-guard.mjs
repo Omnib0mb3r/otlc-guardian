@@ -86,7 +86,7 @@ function main(data, notes) {
     if (folders.length === 0) return kind === "plugin" ? "not installed for this project" : "not fetched";
     let digest;
     try {
-      digest = digests.foldersDigest(folders);
+      digest = digests.foldersDigest(folders, kind);
     } catch (error) {
       return `its folder cannot be read (${printable(error.code ?? error.message, 60)})`;
     }

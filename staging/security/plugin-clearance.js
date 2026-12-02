@@ -29,10 +29,16 @@
  *   the verdict the owner overruled. An entry with no `by` is Guardian's.
  *   baselines.json: { "<settings file>": { plugins, marketplaces } }, what
  *   each settings file held when it was last judged
- *   digests.json: { "<folder>": { listing, digest } }, the SessionStart
- *   hook's record of each folder's digest at its listing (treeListing),
- *   so an unchanged folder is not read again at the next start
+ *   digests.json: { "<folder>": { listing, digest, pluginFolder } }, the
+ *   SessionStart hook's record of each folder's digest at its listing
+ *   (treeListing), so an unchanged folder is not read again at the next
+ *   start
  * Each is written whole to a temporary file and renamed into place.
+ *
+ * A plugin's folder is listed, digested and checked without the
+ * `.in_use` session markers Claude Code keeps in it, as long as they
+ * have the markers' shape (security/inbound, `pluginFolder`); otherwise
+ * every session start would change every plugin's digest.
  * ============================================================
  */
 
@@ -157,9 +163,19 @@ function combine(digests) {
   return createHash("sha256").update([...digests].sort().join("\n")).digest("hex");
 }
 
-/** One digest over a plugin's folders. */
-export function foldersDigest(folders) {
-  return combine(folders.map((f) => treeDigest(f)));
+/**
+ * How a folder is read. Claude Code keeps a `.in_use` folder of session
+ * markers in each installed plugin's folder (never in a marketplace's),
+ * so a plugin's folder is read with `pluginFolder` (security/inbound).
+ */
+function treeOptions(kind) {
+  return { pluginFolder: kind === "plugin" };
+}
+
+/** One digest over a plugin's or a marketplace's folders. */
+export function foldersDigest(folders, kind) {
+  const tree = treeOptions(kind);
+  return combine(folders.map((f) => treeDigest(f, tree)));
 }
 
 function digestCacheFile(env) {
@@ -187,21 +203,26 @@ export function openDigestCache(env = process.env) {
     recorded = {};
   }
   const seen = {};
-  const digestOf = (folder) => {
+  const digestOf = (folder, tree) => {
     const key = pathKey(folder);
-    if (!seen[key]) {
-      const listing = treeListing(folder);
+    if (seen[key]?.pluginFolder !== tree.pluginFolder) {
+      const listing = treeListing(folder, tree);
       const old = recorded[key];
-      const reuse = isObject(old) && old.listing === listing && typeof old.digest === "string";
-      seen[key] = { listing, digest: reuse ? old.digest : treeDigest(folder) };
+      const reuse = isObject(old) && old.pluginFolder === tree.pluginFolder && old.listing === listing &&
+        typeof old.digest === "string";
+      seen[key] = { listing, digest: reuse ? old.digest : treeDigest(folder, tree), pluginFolder: tree.pluginFolder };
     }
     return seen[key].digest;
   };
   return {
-    foldersDigest: (folders) => combine(folders.map(digestOf)),
+    foldersDigest(folders, kind) {
+      const tree = treeOptions(kind);
+      return combine(folders.map((f) => digestOf(f, tree)));
+    },
     save() {
       const same = Object.keys(seen).length === Object.keys(recorded).length &&
-        Object.entries(seen).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest);
+        Object.entries(seen).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest &&
+          recorded[k]?.pluginFolder === v.pluginFolder);
       if (!same) writeJsonAtomic(file, seen);
     },
   };
@@ -274,13 +295,13 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
   if (folders.length === 0) return { verdict: "missing", digest: null, cleared: false, reasons: [missingReason(kind)] };
   let digest;
   try {
-    digest = foldersDigest(folders);
+    digest = foldersDigest(folders, kind);
   } catch (error) {
     return { verdict: "hold", digest: null, cleared: false, reasons: [`cannot read its folder: ${printable(error.code ?? error.message)}`] };
   }
   if (isCleared(readCleared(env), kind, key, digest)) return { verdict: "clean", digest, reasons: [], cleared: true };
 
-  const { verdict, reasons } = checkFolders(folders, digest, options);
+  const { verdict, reasons } = checkFolders(kind, folders, digest, options);
   if (verdict === "clean") recordCleared(kind, key, digest, "clean", "guardian", env);
   return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false };
 }
@@ -295,30 +316,30 @@ function missingReason(kind) {
  * clean verdict on files that changed while they were checked holds.
  * @returns {{ verdict: "clean"|"hold"|"block", reasons: { severity: string, code: string, path?: string, detail: string }[] }}
  */
-function checkFolders(folders, digest, options) {
+function checkFolders(kind, folders, digest, options) {
   let verdict = "clean";
   const reasons = [];
   const rank = { clean: 0, hold: 1, block: 2 };
   for (const folder of folders) {
     let result;
     try {
-      result = checkInboundTree(folder, {}, options);
+      result = checkInboundTree(folder, {}, { ...options, ...treeOptions(kind) });
     } catch (error) {
       result = { verdict: "hold", reasons: [{ severity: "hold", code: "tree-unreadable", detail: error.message }] };
     }
     if (rank[result.verdict] > rank[verdict]) verdict = result.verdict;
     reasons.push(...result.reasons);
   }
-  if (verdict === "clean" && changedSince(folders, digest)) {
+  if (verdict === "clean" && changedSince(kind, folders, digest)) {
     verdict = "hold";
     reasons.push({ severity: "hold", code: "tree-changed", detail: "the files changed while they were checked" });
   }
   return { verdict, reasons };
 }
 
-function changedSince(folders, digest) {
+function changedSince(kind, folders, digest) {
   try {
-    return foldersDigest(folders) !== digest;
+    return foldersDigest(folders, kind) !== digest;
   } catch {
     return true;
   }
@@ -364,11 +385,11 @@ export async function ownerClear(target, projectRoot, { env = process.env, optio
   if (folders.length === 0) return refused(`${kind} ${printable(key)} is ${missingReason(kind)}`);
   let digest;
   try {
-    digest = foldersDigest(folders);
+    digest = foldersDigest(folders, kind);
   } catch (error) {
     return refused(`cannot read the folder of ${kind} ${printable(key)}: ${printable(error.code ?? error.message)}`);
   }
-  const { verdict, reasons } = checkFolders(folders, digest, options);
+  const { verdict, reasons } = checkFolders(kind, folders, digest, options);
   const report = { kind, key, folders, digest, verdict, reasons: reasons.map(reasonLine) };
   show(report);
 
@@ -381,7 +402,7 @@ export async function ownerClear(target, projectRoot, { env = process.env, optio
     return refused("the files changed while they were checked; run the command again", report);
   }
   if (!(await confirm(report))) return { outcome: "declined", report };
-  if (changedSince(folders, digest)) {
+  if (changedSince(kind, folders, digest)) {
     return refused("the files changed after they were checked, so what was confirmed is not what is on disk; " +
       "run the command again", report);
   }

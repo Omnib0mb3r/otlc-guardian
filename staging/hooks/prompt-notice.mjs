@@ -102,7 +102,7 @@ function show(dir) {
 }
 
 function lines(notice) {
-  const where = notice?.file ? ` (${printable(notice.file, 200)})` : "";
+  const where = notice?.file ? ` ${printable(notice.file, 200)}` : "";
   if (Array.isArray(notice?.refused)) {
     return notice.refused.map((r) =>
       `${r?.kind === "marketplace" ? "marketplace" : "plugin"} ${printable(r?.key, 80)}: ${printable(r?.verdict, 20)}, ` +
