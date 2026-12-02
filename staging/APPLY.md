@@ -695,6 +695,7 @@ Behavior a user will notice after the apply:
 | BUG-106 | (this fix) | hook | `shellOperands()`: a shell's `-o`, `+o`, `-O` and `+O` (also ending a cluster, `-euo pipefail`) take a value, so `bash -o pipefail x.sh` runs `x.sh`; the file `--rcfile` or `--init-file` names is a run file too |
 | BUG-107 | (this fix) | hook | `interpreterOperands()`: option values (`python -W ignore x.py`), `python -m x` (`x.py` or `x/__main__.py`), and preloads that run before inline code (`node -r`, `--require`, `--import`, `--loader`, `bun --preload`, `ruby -r`) |
 | BUG-108 | (this fix) | hook | the BUG-096 check counts a run file this command writes before running it (`cp dl.txt run.sh && bash run.sh` after an earlier `curl -o dl.txt`); with the transcript unreadable, such a file is judged by the files on disk it is made from |
+| BUG-109 | (this fix) | hook | `/dev/stdin` and `/dev/fd/0` as a script are stdin (`curl URL \| bash /dev/stdin`, `\| source /dev/stdin`); `xargs ... bash -c` with no command text runs xargs' input; a substitution's output is judged as fetched when the step runs it, after the stages before it fetched (`curl -so x.sh URL && bash -c "$(cat x.sh)"`), and a file it reads is checked against earlier calls |
 
 Order: the three `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:

@@ -5029,12 +5029,14 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
   const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, history: Boolean(found.history), launches: found.launches, switches: found.switches, printedFetched: false };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
   // What a substitution prints is kept: `sh -c "$(curl URL)"` runs it.
-  ctx.printedFetched = subs.flatMap((sub) => outputOf(sub, cwd)).some(fetchedIn);
+  // Whether that is fetched is judged when a step runs it, after the
+  // stages before it have marked what they fetch (BUG-109).
+  ctx.substituted = subs.flatMap((sub) => outputOf(sub, cwd));
   const inboundBefore = found.inbound.size;
   if (dialect === "powershell") {
     // [IO.File]::WriteAllText('CLAUDE.md', ...): the path is an argument
@@ -5289,6 +5291,8 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
   if (to.length > 0) ctx.carry(words, to);
 }
 
+const STDIN_PATH = /^\/dev\/(?:stdin|fd\/0)$/;
+
 /**
  * Whether a step runs code this command downloads, clones or unpacks
  * (BUG-091): a file of that content run as a program (./install.sh,
@@ -5300,18 +5304,28 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
  *   came from: a fetched file, or fetched content on stdin or printed by
  *   a substitution
  */
-function runsFetched(name, words, args, operands, dir, ctx, stdin) {
+function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = false } = {}) {
   const { dialect } = ctx;
-  // A file this command did not fetch is noted, for what an earlier call fetched (BUG-096).
+  const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
+  // A file this command did not fetch is noted, for what an earlier call
+  // fetched (BUG-096). /dev/stdin and /dev/fd/0 are stdin.
   const fetchedFile = (p) => {
     if (!p) return null;
+    if (dialect === "bash" && STDIN_PATH.test(p)) return fed;
     const file = ctx.abs(dir, p);
     if (ctx.marked(file)) return { file };
     ctx.localRuns.push({ file, ran: words.join(" ") });
     return null;
   };
-  const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
-  const printed = ctx.printedFetched ? { stdin: true } : null;
+  // What the command's substitutions print, run by `bash -c "$(...)"` or
+  // eval: a fetched file they read is named, and a file on disk is noted
+  // for what an earlier call fetched.
+  const printed = () => {
+    const from = ctx.substituted.find(ctx.fetchedIn);
+    if (from) return path.isAbsolute(from) ? { file: from } : { stdin: true };
+    for (const s of ctx.substituted) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
+    return null;
+  };
   const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
   if (dialect === "cmd" || /[\\/]/.test(program ?? "")) {
     const run = fetchedFile(program);
@@ -5323,7 +5337,9 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin) {
       const run = fetchedFile(file);
       if (run) return run;
     }
-    if (command !== undefined) return UNSPELLED.bash.test(command) ? printed : null;
+    // xargs hands its input to `bash -c` as the command text.
+    if (command === "" && xargs) return fed;
+    if (command !== undefined) return UNSPELLED.bash.test(command) ? printed() : null;
     return script ? fetchedFile(script) : fed;
   }
   if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : fed;
@@ -5349,7 +5365,7 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin) {
     return bare ? fetchedFile(bare) : null;
   }
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) return fed;
-  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed : null;
+  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
 }
 
 /**
@@ -5503,7 +5519,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
   const child = childLaunch(name, args, dir, ctx);
   if (child) ctx.launches.push({ command: words.join(" "), ...child });
-  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin);
+  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs });
   if (ranFrom) ctx.runs.push({ ran: words.join(" "), from: ctx.fetchedBy(ranFrom) });
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
