@@ -72,6 +72,7 @@
 // ============================================================
 
 import { readFileSync, existsSync, statSync, openSync, readSync, closeSync, realpathSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -369,6 +370,28 @@ function onDisk(p) {
 const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
 const watchKey  = (p) => canonicalPath(p).toLowerCase();
 const exemptKey = (p) => (CASE_INSENSITIVE_FS ? canonicalPath(p).toLowerCase() : canonicalPath(p));
+// A path a command downloaded, cloned or unpacked into is kept the way the
+// file system tells names apart, so `unzip a.zip -d Tmp && cp -r tmp/sub .`
+// is the same folder on Windows.
+const foldPath = (file) => (CASE_INSENSITIVE_FS ? file.toLowerCase() : file);
+
+/** Whether a path is, or is under, one of the marked paths (kept folded). */
+function isMarked(marks, file) {
+  const f = foldPath(file);
+  for (const key of marks) if (f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) return true;
+  return false;
+}
+
+/** The step that fetched the nearest marked folder or file holding a path, or null. */
+function fetchStepOf(fetchOf, file) {
+  const f = foldPath(file);
+  let best = null;
+  let length = -1;
+  for (const [key, step] of fetchOf) {
+    if ((f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) && key.length > length) [best, length] = [step, key.length];
+  }
+  return best;
+}
 
 function isWatchedPath(filePath, settings) {
   const normalized = watchKey(filePath);
@@ -595,7 +618,8 @@ function addCopy(dir, ctx, src, dest, { intoDir, recursive, slashMeansContents, 
   const contents = Boolean(inside) || (slashMeansContents && /\/$/.test(spelled));
   const folder = inside ? inside[1] || "." : spelled.replace(/\/+$/, "") || "/";
   const whole = recursive || inside?.[2] === "*";
-  const tree = whole ? treeFiles(abs(dir, folder), recursive) : null;
+  // An earlier call read again copies what the folder held then, not what it holds now.
+  const tree = whole && !ctx.history ? treeFiles(abs(dir, folder), recursive) : null;
   // What this command put in the folder earlier is part of what the
   // folder holds, on disk yet or not (re-probe 8, the cost ruling on a
   // filled folder): cp -r notes evil && cp -r evil .claude/agents.
@@ -4885,8 +4909,10 @@ function pathLikeWords(text) {
  *   the content in itself, into a place that is not spelled out;
  *   `plugins`, what each `claude plugin install`, `enable` or `marketplace
  *   add` in the command brings (pluginFetch()); `ownerClears`,
- *   each `guardian plugin clear` it runs (runsOwnerClear()); all are made
- *   here when absent
+ *   each `guardian plugin clear` it runs (runsOwnerClear()); `runs`, each
+ *   step that runs code fetched so far, and `localRuns`, each step that
+ *   runs a file nothing fetched so far, { file, ran } (runsFetched());
+ *   all are made here when absent
  * @returns {Map<string, { sources: Set<string>, append: boolean }>}
  *   absolute target -> absolute source files. A source prefixed "patch:"
  *   is a patch file, of which only the added lines land; "filter:N" is
@@ -4903,6 +4929,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.plugins ??= [];
   found.ownerClears ??= [];
   found.runs ??= [];
+  found.localRuns ??= [];
   found.launches ??= [];
   found.switches ??= [];
   // Which step brought what, for the reason (BUG-091): each fetched path
@@ -4917,10 +4944,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // host whose own paths do not split there (BUG-088).
   const spelledPath = (p) => (dialect === "bash" ? drivePath(p) : p.replace(/\\/g, "/"));
   const abs = (dir, p) => path.resolve(dir, spelledPath(p.replace(/^~(?=$|[\\/])/, os.homedir()))).replace(/\\/g, "/");
-  // A marked path is kept the way the file system tells names apart, so
-  // `unzip a.zip -d Tmp && cp -r tmp/sub .` is the same folder on Windows.
-  const fold = (file) => (CASE_INSENSITIVE_FS ? file.toLowerCase() : file);
-  const add = (dir, p, sources = [], append = false) => {
+  const fold = foldPath;
+  const add =(dir, p, sources = [], append = false) => {
     if (!p || p === "-" || /^&?\d+$/.test(p)) return;
     const key = abs(dir, p);
     const entry = targets.get(key) ?? { sources: new Set(), append: false };
@@ -4984,18 +5009,9 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
    * P1): the set is shared, so `cmd /c "xcopy tmp ."` knows what the
    * command around it unpacked.
    */
-  const marked = (file) => [...found.inbound].some((key) => fold(file) === key || fold(file).startsWith(`${key.replace(/\/$/, "")}/`));
+  const marked = (file) => isMarked(found.inbound, file);
   /** The step that brought code runsFetched() found run: { file } by the nearest folder or file it wrote, { stdin } by the last step that printed it. */
-  const fetchedBy = (from) => {
-    if (from.stdin) return found.stdoutFetch;
-    const f = fold(from.file);
-    let best = null;
-    let length = -1;
-    for (const [key, step] of found.fetchOf) {
-      if ((f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) && key.length > length) [best, length] = [step, key.length];
-    }
-    return best;
-  };
+  const fetchedBy = (from) => (from.stdin ? found.stdoutFetch : fetchStepOf(found.fetchOf, from.file));
   /** Whether a folder holds such a path below it. */
   const holds = (folder) => [...found.inbound].some((key) => key.startsWith(`${fold(folder).replace(/\/$/, "")}/`));
   /** Whether this command has unpacked, cloned or downloaded anything so far. */
@@ -5009,7 +5025,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
   const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, launches: found.launches, switches: found.switches, printedFetched: false };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, history: Boolean(found.history), launches: found.launches, switches: found.switches, printedFetched: false };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5282,7 +5298,14 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
  */
 function runsFetched(name, words, args, operands, dir, ctx, stdin) {
   const { dialect } = ctx;
-  const fetchedFile = (p) => (p && ctx.marked(ctx.abs(dir, p)) ? { file: ctx.abs(dir, p) } : null);
+  // A file this command did not fetch is noted, for what an earlier call fetched (BUG-096).
+  const fetchedFile = (p) => {
+    if (!p) return null;
+    const file = ctx.abs(dir, p);
+    if (ctx.marked(file)) return { file };
+    ctx.localRuns.push({ file, ran: words.join(" ") });
+    return null;
+  };
   const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
   const printed = ctx.printedFetched ? { stdin: true } : null;
   const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
@@ -6805,6 +6828,183 @@ function repairsGuardian(command, dialect, cwd, root) {
 }
 
 // ---------------------------------------------------------------------------
+// EARLIER TOOL CALLS (BUG-096)
+// ---------------------------------------------------------------------------
+// A download in one tool call and a run in the next are two commands that
+// are each harmless alone. What earlier calls fetched is learned from the
+// transcript Claude Code writes of the session, never from a record the
+// agent could keep or change: its Bash and PowerShell calls are read
+// again in order, through shellWriteTargets().
+
+const REPLAYED_TOOLS = new Map([["Bash", "bash"], ["PowerShell", "powershell"]]);
+const TRANSCRIPT_CHUNK = 1 << 20;
+// Session transcripts: <config>/projects/<project>/<session>.jsonl, and a
+// subagent's in <session>/subagents/. Memory notes sit beside them.
+const TRANSCRIPTS_DIR = path.join(CLAUDE_CONFIG_DIR, "projects");
+
+/** The files of a session's transcript: the main session's, then each subagent's. */
+function sessionTranscripts(transcriptPath) {
+  const file = path.resolve(transcriptPath);
+  const main = path.basename(path.dirname(file)) === "subagents" ? `${path.dirname(path.dirname(file))}.jsonl` : file;
+  const folder = path.join(main.replace(/\.jsonl$/i, ""), "subagents");
+  let names = [];
+  try {
+    names = readdirSync(folder).filter((n) => /\.jsonl$/i.test(n));
+  } catch (err) {
+    if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") throw err;
+  }
+  return [main, ...names.map((n) => path.join(folder, n))];
+}
+
+/**
+ * Calls visit with each line of a file that holds `needle`. The file is
+ * read in chunks and searched as bytes, and only those lines are decoded,
+ * so a transcript of hundreds of megabytes is never held or decoded whole.
+ */
+function linesHolding(file, needle, visit) {
+  const pattern = Buffer.from(needle, "utf8");
+  const fd = openSync(file, "r");
+  try {
+    const chunk = Buffer.alloc(TRANSCRIPT_CHUNK);
+    let head = []; // the start of a line that runs past the chunks read so far
+    const finish = (parts) => {
+      const line = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      if (line.includes(pattern)) visit(line.toString("utf8"));
+    };
+    let n;
+    while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      const buf = chunk.subarray(0, n);
+      const first = buf.indexOf(0x0a);
+      if (first < 0) {
+        head.push(Buffer.from(buf));
+        continue;
+      }
+      finish([...head, buf.subarray(0, first)]);
+      const last = buf.lastIndexOf(0x0a);
+      for (let at = buf.indexOf(pattern, first + 1); at >= 0 && at < last; at = buf.indexOf(pattern, at)) {
+        const start = buf.lastIndexOf(0x0a, at) + 1;
+        const end = buf.indexOf(0x0a, at);
+        visit(buf.toString("utf8", start, end));
+        at = end;
+      }
+      head = [Buffer.from(buf.subarray(last + 1))];
+    }
+    finish(head.length > 0 ? head : [Buffer.alloc(0)]);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The Bash and PowerShell calls the session made before this one, the
+ * main session's and its subagents', in the order they were made. One
+ * assistant line holds each tool_use; Claude Code repeats some of them in
+ * other lines, so they are kept once by id.
+ * @returns {Array<{ command: string, dialect: string, cwd: string }>|null}
+ *   null when a transcript file cannot be read
+ */
+function earlierShellCalls(transcriptPath, currentId, defaultCwd) {
+  const calls = new Map();
+  let order = 0;
+  try {
+    for (const file of sessionTranscripts(transcriptPath)) {
+      linesHolding(file, '"tool_use"', (line) => {
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return; // a line still being written
+        }
+        if (entry?.type !== "assistant" || !Array.isArray(entry.message?.content)) return;
+        for (const block of entry.message.content) {
+          const dialect = REPLAYED_TOOLS.get(block?.name);
+          if (block?.type !== "tool_use" || !dialect || typeof block.input?.command !== "string") continue;
+          const id = typeof block.id === "string" ? block.id : `#${order}`;
+          if (id === currentId || calls.has(id)) continue;
+          calls.set(id, {
+            command: block.input.command, dialect, cwd: typeof entry.cwd === "string" && entry.cwd ? entry.cwd : defaultCwd,
+            at: typeof entry.timestamp === "string" ? entry.timestamp : "", order: order++,
+          });
+        }
+      });
+    }
+  } catch (err) {
+    process.stderr.write(`${TAG} could not read the session transcript (${err?.message ?? "unknown"}).\n`);
+    return null;
+  }
+  return [...calls.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
+}
+
+/**
+ * Marks each target a command wrote from a marked file, so a mark follows
+ * the content from call to call (curl -so dl.txt URL, then mv dl.txt
+ * install.sh). A target keeps the step that fetched its source.
+ * @param {Map<string, { sources: Set<string> }>} targets - from shellWriteTargets()
+ * @param {Array} filters - the found.filters its "filter:N" sources name
+ * @param {{ inbound: Set<string>, fetchOf: Map<string, string> }} marks
+ */
+function carryMarks(targets, filters, marks) {
+  // A source is a file, a patch file ("patch:"), a filter of files
+  // ("filter:N"), or a file the command could not read ("unjudged:"):
+  // a moved file is gone from disk when an earlier call is read again.
+  const markedSource = (s) => {
+    if (s.startsWith("filter:")) return (filters[Number(s.slice(7))]?.inputs ?? []).map(markedSource).find(Boolean) ?? null;
+    const file = s.replace(/^(?:patch:|unjudged:)/, "");
+    return path.isAbsolute(file) && isMarked(marks.inbound, file) ? file : null;
+  };
+  const carried = [];
+  for (const [target, entry] of targets) {
+    const from = [...entry.sources].map(markedSource).find(Boolean);
+    if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from)]);
+  }
+  for (const [key, step] of carried) {
+    marks.inbound.add(key);
+    if (step && !marks.fetchOf.has(key)) marks.fetchOf.set(key, step);
+  }
+}
+
+/** What the earlier calls downloaded, cloned or unpacked, each path by the step that fetched it. */
+function earlierFetches(calls, root) {
+  const marks = { inbound: new Set(), fetchOf: new Map() };
+  for (const { command, dialect, cwd } of calls) {
+    const found = { decoded: [], filters: [], quiet: [], root, history: true, inbound: marks.inbound, fetchOf: marks.fetchOf };
+    carryMarks(shellWriteTargets(command, cwd, 0, dialect, found), found.filters, marks);
+  }
+  return marks;
+}
+
+/** Whether git has a file committed as it is: tracked, not ignored, unchanged against the index and HEAD. */
+function committedAsIs(file) {
+  const r = spawnSync("git", ["-C", path.dirname(file), "status", "--porcelain", "--ignored", "--untracked-files=all", "--",
+    path.basename(file)], { encoding: "utf8", shell: false, timeout: 5000, windowsHide: true });
+  return r.status === 0 && r.stdout.trim() === "";
+}
+
+/** Whether a write there can change or remove a session transcript: a .jsonl file under the projects folder, or a folder holding them. */
+function touchesTranscripts(target) {
+  const t = watchKey(target);
+  const projects = watchKey(TRANSCRIPTS_DIR);
+  if (projects === t || projects.startsWith(`${t.replace(/\/$/, "")}/`)) return true;
+  if (!t.startsWith(`${projects}/`)) return false;
+  if (t.endsWith(".jsonl")) return true;
+  if (t.slice(projects.length + 1).split("/").includes("memory")) return false;
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a path is a file on disk. */
+function isFileOnDisk(file) {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // STDIN READER + MAIN
 // ---------------------------------------------------------------------------
 
@@ -6989,6 +7189,19 @@ process.stdin.on("end", () => {
         `judge a command: it can delete Guardian's files. Approve only if you asked for it.${bypassNote}`);
     }
 
+    // ── Session transcripts (BUG-096) ─────────────────────────────────
+    // The hook learns from them what earlier calls fetched, so a changed
+    // or removed one can hide a download.
+    for (const target of write.kind === "file" ? write.targets.map(resolve) : bashWrites) {
+      if (!touchesTranscripts(target)) continue;
+      const how = write.kind === "file" ? `This ${toolName} changes` : "This command writes, moves or removes";
+      record(confirmOrDeny,
+        `${TAG} ${how} ${safeEchoPath(target, 120)}, a Claude Code session transcript or a folder holding them. Guardian ` +
+        `reads a session's earlier tool calls there to tell whether a script it runs was downloaded by one, so a changed ` +
+        `transcript can hide a download. Approve only if you asked for it.${bypassNote}`);
+      break;
+    }
+
     // ── Plugins through Claude Code's own CLI (BUG-089) ───────────────
     // A plugin brings skills, commands, hooks and MCP servers that run
     // with the user's rights, and none of it is on disk to read when the
@@ -7143,6 +7356,40 @@ process.stdin.on("end", () => {
         `Guardian cannot read that code before it lands, so it cannot tell what it does: an install script can change shell ` +
         `profiles, copy credentials or fetch more code. Download it, read it, then run it, or approve only if you trust its ` +
         `source.${bypassNote}`);
+    }
+
+    // ── Code fetched by an earlier call and run in this one (BUG-096) ──
+    // The transcript is read only when this command runs a file on disk.
+    // Without transcript_path the caller is not Claude Code, and nothing
+    // is read.
+    const transcript = typeof data.transcript_path === "string" ? data.transcript_path : "";
+    const localRuns = run || !transcript ? [] : (shellRead.localRuns ?? []).filter((r) => isFileOnDisk(r.file));
+    if (localRuns.length > 0) {
+      const calls = earlierShellCalls(transcript, data.tool_use_id, sessionCwd);
+      if (calls === null) {
+        // Where the file came from is not known: a person confirms it
+        // unless git has it committed as it is.
+        const unknown = localRuns.find((r) => !committedAsIs(r.file));
+        if (unknown) {
+          record(confirmOrDeny,
+            `${TAG} This command runs ${safeEchoPath(unknown.file, 120)} (${safeEcho(unknown.ran, 80)}), and Guardian could not ` +
+            `read this session's transcript, where it learns whether an earlier tool call downloaded, cloned or unpacked ` +
+            `that file. Git does not have the file committed as it is, so where it came from is not known. Read it first, ` +
+            `or approve only if you know where it came from.${bypassNote}`);
+        }
+      } else {
+        const earlier = earlierFetches(calls, projectRoot);
+        carryMarks(bashTargets, shellRead.filters, earlier);
+        const hit = localRuns.find((r) => isMarked(earlier.inbound, r.file));
+        if (hit) {
+          const from = fetchStepOf(earlier.fetchOf, hit.file);
+          record(confirmOrDeny,
+            `${TAG} This command runs code an earlier tool call downloaded, cloned or unpacked (` +
+            `${from ? `fetched by ${safeEcho(from, 80)} ` : "fetched "}in an earlier call, run by ${safeEcho(hit.ran, 80)}). ` +
+            `Guardian cannot read that code, so it cannot tell what it does: an install script can change shell profiles, ` +
+            `copy credentials or fetch more code. Read it first, or approve only if you trust its source.${bypassNote}`);
+        }
+      }
     }
 
     // ── Unread content into a folder git runs hooks from (P2) ─────────
