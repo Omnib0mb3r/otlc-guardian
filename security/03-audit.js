@@ -2184,6 +2184,28 @@ const SKIP_DIRS = new Set([
 const isClaudeWorktrees = (parentDir, name) =>
   name === "worktrees" && path.basename(parentDir) === ".claude";
 
+// A linked git worktree (`git worktree add <dir>`) is a second checkout of
+// a repository, not the project's code, wherever it is kept (BUG-095). Its
+// .git is a file, "gitdir: <repo>/.git/worktrees/<name>", and that folder
+// holds a commondir file. Git refuses to track a .git path, so no cloned
+// repository carries one; only a local write makes it. A submodule's .git
+// file names .git/modules/<name> and is read. A worktree given as the
+// target is audited, because the walk starts inside it.
+function isLinkedWorktree(dir) {
+  let text;
+  try {
+    const marker = path.join(dir, ".git");
+    if (!fs.lstatSync(marker).isFile()) return false;
+    text = fs.readFileSync(marker, "utf8");
+  } catch {
+    return false;
+  }
+  const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+  if (!gitdir) return false;
+  const admin = path.resolve(dir, gitdir);
+  return path.basename(path.dirname(admin)) === "worktrees" && fs.existsSync(path.join(admin, "commondir"));
+}
+
 // (TEST_FILE_EXCLUDES is defined at the top of this file, before
 // AUDIT_RULES, because the rules reference it. See the block there.)
 
@@ -2237,7 +2259,7 @@ function collectFiles(rootDir, extensions, byPath = () => false) {
 
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        walk(fullPath);
+        if (!isLinkedWorktree(fullPath)) walk(fullPath);
       } else if (entry.isFile() && wanted(fullPath)) {
         results.push(fullPath);
       }

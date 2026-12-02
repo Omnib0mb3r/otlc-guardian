@@ -3731,6 +3731,89 @@ describe("BUG-081: checkouts under .claude/worktrees/ are not audited", () => {
 });
 
 // ---------------------------------------------------------------------------
+// BUG-095: a linked git worktree inside the project is not the project's code
+// ---------------------------------------------------------------------------
+//
+// `git worktree add .worktrees/w` leaves a second checkout whose .git is a
+// file naming <repo>/.git/worktrees/w. The audit skips such a folder
+// wherever it is; a folder only named .worktrees, a submodule and a .git
+// file that names no real worktree are still read.
+
+describe("BUG-095: linked git worktrees inside the project are not audited", () => {
+  const leak = `const config = { password: "${"hunter" + "2secret"}" };\n`;
+  const filesOf = (dir, report) =>
+    findingsFor(report, "SEC-005").map((f) => path.relative(dir, f.file).replace(/\\/g, "/")).sort();
+  const gitOk = (dir, ...args) => {
+    const r = git(dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "protocol.file.allow=always", ...args);
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  };
+  const repo = (files, fn) => withTempProject(files, (dir) => {
+    gitOk(dir, "init", "-q");
+    gitOk(dir, "add", "-A");
+    gitOk(dir, "commit", "-q", "-m", "init");
+    return fn(dir);
+  });
+
+  if (!HAS_GIT) {
+    console.log("  (git not on PATH: the BUG-095 cases are skipped)");
+    return;
+  }
+
+  test("a finding only inside a worktree under .worktrees/ is not reported, and --fail-on-error passes", () => {
+    repo({ "package.json": "{}", "src/db.js": "export {};\n", ".gitignore": ".worktrees/\n" }, (dir) => {
+      gitOk(dir, "worktree", "add", "-q", "--detach", path.join(dir, ".worktrees", "w"));
+      writeFileSync(path.join(dir, ".worktrees", "w", "src", "db.js"), leak);
+      assert.deepEqual(filesOf(dir, runAuditOn(dir)), []);
+      const r = runAuditArgs(dir, "--fail-on-error");
+      assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-400));
+    });
+  });
+
+  test("a worktree kept anywhere below the root is skipped, and the project's own finding still reported", () => {
+    repo({ "package.json": "{}", "src/db.js": leak }, (dir) => {
+      gitOk(dir, "worktree", "add", "-q", "--detach", path.join(dir, "deploy", "copy"));
+      assert.deepEqual(filesOf(dir, runAuditOn(dir)), ["src/db.js"]);
+    });
+  });
+
+  test("a worktree given as the target is audited", () => {
+    repo({ "package.json": "{}", "src/db.js": "export {};\n" }, (dir) => {
+      const tree = path.join(dir, ".worktrees", "w");
+      gitOk(dir, "worktree", "add", "-q", "--detach", tree);
+      writeFileSync(path.join(tree, "src", "db.js"), leak);
+      assert.deepEqual(filesOf(tree, runAuditOn(tree)), ["src/db.js"]);
+    });
+  });
+
+  test("a folder only named .worktrees is audited", () => {
+    repo({ "package.json": "{}", ".worktrees/x/db.js": leak }, (dir) => {
+      assert.deepEqual(filesOf(dir, runAuditOn(dir)), [".worktrees/x/db.js"]);
+    });
+  });
+
+  test("a .git file that names no real worktree is audited", () => {
+    repo({ "package.json": "{}" }, (dir) => {
+      mkdirSync(path.join(dir, "hidden"));
+      writeFileSync(path.join(dir, "hidden", ".git"), `gitdir: ${path.join(dir, ".git", "worktrees", "nowhere")}\n`);
+      writeFileSync(path.join(dir, "hidden", "db.js"), leak);
+      assert.deepEqual(filesOf(dir, runAuditOn(dir)), ["hidden/db.js"]);
+    });
+  });
+
+  test("a submodule is audited", () => {
+    withTempProject({ "db.js": leak }, (lib) => {
+      gitOk(lib, "init", "-q");
+      gitOk(lib, "add", "-A");
+      gitOk(lib, "commit", "-q", "-m", "lib");
+      repo({ "package.json": "{}" }, (dir) => {
+        gitOk(dir, "submodule", "add", "-q", lib, "lib");
+        assert.deepEqual(filesOf(dir, runAuditOn(dir)), ["lib/db.js"]);
+      });
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Gate plan step 0: every rule has a firing test and a silent test
 // ---------------------------------------------------------------------------
 //

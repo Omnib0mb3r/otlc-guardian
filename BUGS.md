@@ -106,13 +106,13 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | SMOKE-TESTING | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
-| BUG-095 | IN-PROGRESS | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
+| BUG-095 | SMOKE-TESTING | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
 | BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
-| BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
+| BUG-101 | IN-PROGRESS | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 
 <!-- INDEX END -->
@@ -2781,13 +2781,17 @@ Real-user check, 2026-12-02: the owner running `guardian check` in a terminal on
 
 ### BUG-095: The audit walks .worktrees/ checkouts
 
-**Status:** IN-PROGRESS · **Found:** 2026-12-02
+**Status:** SMOKE-TESTING · **Found:** 2026-12-02
 
 `node security/03-audit.js . --fail-on-error` in this repo exited 1 while `.worktrees/smoke` (a detached worktree of `679f185`, gitignored by `.gitignore:99`) existed. Every finding was under `.worktrees/smoke/`: the test fixtures in `tests/audit.test.js`, the rule descriptions in `security/03-audit.js` and the logger in `bin/guardian.js`, all of which the allowlist exempts at their paths from the repo root but not inside the worktree. The repo's tracked files, copied out and audited alone, gave exit 0 with no issues.
 
 Cause: `collectFiles()` skips `SKIP_DIRS` and Claude Code's `.claude/worktrees/` (`isClaudeWorktrees()`, BUG-081), but not a `.worktrees/` folder at the project root, and it does not skip gitignored folders in general. A project that keeps its worktrees and deploy copies in `.worktrees/` fails its audit, and has every finding reported once more per worktree, whenever one exists.
 
-Not started.
+Fix (Lex's go on assumptions 1 to 6, 2026-12-02), `security/03-audit.js`, not protected: `collectFiles()` does not enter a folder below the target for which `isLinkedWorktree()` is true: its `.git` is a regular file whose `gitdir:` resolves to a folder whose parent is named `worktrees` and which holds a `commondir` file, as git writes for `git worktree add`. The name of the folder does not matter. Git refuses to track a `.git` path (probed: `git update-index --add` on `sub/.git` gives "error: Invalid path 'sub/.git'"), so no cloned repository carries one; only a local write creates it, and what it hides is untracked. Still read: a folder only named `.worktrees`, a submodule (`gitdir: .git/modules/...`), a nested repository (a `.git` folder), a `.git` file naming no real worktree, and a worktree given as the target. `isClaudeWorktrees()` (BUG-081) is left as it is (Lex). Manual chapters 02 and 06 describe the rule and that a local `.git` file naming a linked worktree hides its folder.
+
+Tests: `tests/audit.test.js` "BUG-095: linked git worktrees inside the project are not audited", six, each in a temporary repository made with git (skipped, and said, without git on PATH): a finding only inside `.worktrees/w` (made by `git worktree add`) is not reported and `--fail-on-error` exits 0; a worktree under `deploy/copy` is skipped while the project's own finding is still reported; the worktree as the target is audited; a plain `.worktrees/x` folder is audited; a `.git` file naming no real worktree is audited; a submodule made by `git submodule add` is audited. Red before the fix: the first two (2 of 422); green after, 422/422. Live `npm test` every suite 0 failed; full staged run hook 3480/0, plugin-hooks 91/0, init 288/0.
+
+Real-user check, 2026-12-02: the owner running `node security/03-audit.js . --fail-on-error` in this repo while a worktree exists (`git worktree add --detach .worktrees/smoke-095 HEAD`, removed with `git worktree remove` after). 89 files scanned; no finding under `.worktrees/`. The audit still exited 1, on one finding outside the worktree: AUTHZ-004 on the BUG-101 lock compare in `staging/security/plugin-clearance.js:151` (BUG-101 reopened for it). So this smoke shows the worktree skipped; a clean exit 0 waits on that fix.
 
 ### BUG-096: A script fetched in one tool call and run in a later one is silent
 
@@ -2850,7 +2854,7 @@ Not started.
 
 ### BUG-101: Guardian's shared plugin records are rewritten with no lock
 
-**Status:** SMOKE-TESTING · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Raised in BUG-089. The staged `tests/plugin-hooks.test.js` failed 2 of 84 once at `763fcdd` ("two refusals at once in one session are both shown": the notice did not name `evil-market`; "two sessions refusing the same change at once each show it": the notice did not name the plugin for one session). Both hooks had exited 2. Rerun alone: 84/84.
 
@@ -2881,6 +2885,8 @@ Tests:
 - `tests/hook.test.js` (staged), 18 new: for each lock, a Write asks and is denied in bypass mode, and `rm -f` and a `node -e` `rmSync` ask and are denied in bypass mode. 10 of them red against the staged files at `ac33bd1`.
 - Full staged run (`node tests/staging.mjs`): hook 3479/0, plugin-hooks 91/0, init 288/0. Live `npm test`: every suite 0 failed (hook 3300 passed, 179 staged-only skipped).
 - The reproduction that failed on its third run before the fix (the staged plugin-hooks suite in a loop with the staged hook suite looping beside it): 10 runs, 91/91 each.
+
+Back to IN-PROGRESS, 2026-12-02: the fix fails this repo's own audit. `node security/03-audit.js . --fail-on-error` (the CI `security-audit` job) exits 1 on AUTHZ-004, "Secret compared with ===", at `staging/security/plugin-clearance.js:151`, `releaseLock()`'s `.token === token`. The value is a random lock owner id that anyone can read in the lock file, not a secret, but CI has failed on it since `8a3f559`. Fix pending Lex's go.
 
 ### BUG-102: A child session's --mcp-config and --agents are never read
 
