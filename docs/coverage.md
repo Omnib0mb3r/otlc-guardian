@@ -38,7 +38,7 @@ project.
 | Data and config | `.env .json .yaml .yml` | SEC (all secret rules, not on a bare `.env`). A bare `.env` is collected by name for DEP-002 only (BUG-039) |
 | nginx config | read by the project check | WEB-002 (no Content-Security-Policy anywhere in the project) |
 | Agent instruction files | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` in any folder, `.md` under `.claude/agents/` and `.claude/commands/`, any `SKILL.md`; chosen by path, any case | AGT-002 (CRITICAL findings of the runtime scanner). No other rule reads Markdown |
-| Claude Code settings | `.claude/settings.json`; `.claude/settings.local.json` unless git keeps it out | AGT-003 (project check); the SEC rules read them as `.json` |
+| Claude Code settings | `.claude/settings.json`; `.claude/settings.local.json` unless git keeps it out | AGT-003 (project check; `enabledPlugins` and `extraKnownMarketplaces` are judged in a gitignored `settings.local.json` too); the SEC rules read them as `.json` |
 | Base44 agent configs | `base44/agents/<agent>.jsonc` or `.json`, by path | AGT-001. The SEC rules read the `.json` form only: a secret in a `.jsonc` config is not seen |
 | Any project | project checks | DEP-001 (no health route, only when the project looks like an HTTP server), DEP-002, WEB-002, AGT-003 |
 | Any text, at runtime | not file based | Runtime guard `GUARD-INJ-*` and `GUARD-SEC-*` on AI model input and output; the PreToolUse hook on agent writes to watched paths |
@@ -110,7 +110,7 @@ memory safety weaknesses in languages Guardian does not scan.
 | Prompt injection into an AI model (CWE-1427; OWASP LLM01) | partial | Runtime guard, 28 `GUARD-INJ-*` patterns, normalization and decode passes (chapter 03 of the manual); pattern based, so reworded instructions pass |
 | Indirect injection through files agents load (CLAUDE.md, memory, plans) | partial | PreToolUse hook, deny on CRITICAL additions to watched paths; routes it cannot see are listed in `SECURITY.md`. AGT-002 reads the committed instruction files (CRITICAL patterns only; HIGH role phrases are what subagent files hold) |
 | Excessive agency (OWASP LLM06:2025) | partial | AGT-001: a Base44 agent's create, update or delete on a money, identity, access or stock entity. No rule for other frameworks, or for Claude Code subagents without `tools:` (their calls pass Claude Code's permissions and the hook) |
-| Guardian switched off by committed settings | partial | AGT-003: invalid or wrong-typed settings, `disableAllHooks: true`, Guardian's hooks installed and not registered. Keys Claude Code adds after the 2026-11-10 schema, enum values and number ranges are not checked |
+| Guardian switched off by committed settings | partial | AGT-003: invalid or wrong-typed settings, `disableAllHooks: true`, Guardian's hooks installed and not registered, a plugin enabled in `enabledPlugins` (MEDIUM) and a marketplace source in `extraKnownMarketplaces` (HIGH). Keys Claude Code adds after the 2026-11-10 schema, enum values and number ranges are not checked |
 | Indirect injection through web content | partial | PostToolUse web content guard; warns only |
 | Hardcoded credentials (CWE-798) | partial | SEC-001 to SEC-014 in the audit; `GUARD-SEC-*` at runtime (BUG-026 for formats added in 1.5.0; BUG-054 brought the audit to the same set) |
 | AV reputation of shipped static sites | partial | REP-001 to REP-005 |
@@ -179,4 +179,4 @@ added or removed changes this table in the same commit; the test in
 | REP-005 | AV reputation |
 | AGT-001 | excessive agency (section 4) |
 | AGT-002 | indirect injection through files agents load (section 4) |
-| AGT-003 | Guardian switched off by committed settings (section 4) |
+| AGT-003 | Guardian switched off, or plugins brought in, by committed settings (section 4) |

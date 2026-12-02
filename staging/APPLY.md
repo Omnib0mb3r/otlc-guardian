@@ -670,7 +670,7 @@ Behavior a user will notice after the apply:
 
 | Staged file | Live file | Change |
 |---|---|---|
-| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install` and `claude plugin marketplace add` (ask; deny in bypass mode); denies `guardian plugin clear` and writes to `cleared.json` and `digests.json`; asks on a write or delete under `notices/`; guards the three new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder; reads a UserPromptSubmit registration with any matcher as unchanged |
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install`, `enable` and `marketplace add` (ask; deny in bypass mode); asks on a settings write that enables a plugin or adds a marketplace (BUG-090); denies `guardian plugin clear` and writes to `cleared.json` and `digests.json`; asks on a write or delete under `notices/`; guards the three new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder; reads a UserPromptSubmit registration with any matcher as unchanged |
 | `staging/security/claude-settings.js` | `security/claude-settings.js` | `REQUIRED_HOOK_REGISTRATIONS` gains ConfigChange (`user_settings`, `project_settings`, `local_settings`), SessionStart (`startup`) and UserPromptSubmit (any matcher) |
 | `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` | new |
 | `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` | new |
@@ -686,6 +686,7 @@ Behavior a user will notice after the apply:
 | BUG-089 | fe0a4f6 | hook, SessionStart hook, clearance | SessionStart reuses a folder's recorded digest while its listing (`treeListing()`, not protected) is unchanged, in `digests.json`; the hook denies writes to `digests.json` |
 | BUG-089 | cdbdd74 | hook, ConfigChange hook, new prompt hook, settings reader | each ConfigChange refusal left as a notice under `notices/<session_id>/` and shown by `prompt-notice.mjs` at the session's next prompt; UserPromptSubmit registered with no matcher; writes and deletes under `notices/` ask |
 | BUG-089 | 679f185 | SessionStart hook, prompt hook, clearance | a plugin's folders are listed, digested and checked with `pluginFolder` (`security/inbound`, not protected, in `95ed5b7`), leaving Claude Code's `.in_use/<pid>` session markers out; another `.in_use` shape holds as `plugin-in-use-unexpected`; marketplace folders unchanged; the notice names the settings file without parentheses |
+| BUG-090 | f624701 | hook | `settingsWeakening()` asks (deny in bypass mode) when a Write, Edit or MultiEdit turns a plugin on in `enabledPlugins` or adds or changes an `extraKnownMarketplaces` entry (`pluginPosture()`); `pluginFetch()` reads `claude plugin enable` with the same ask. The AGT-003 side and per-finding severity are in `security/03-audit.js` (not protected, live) |
 
 Order: the three `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:

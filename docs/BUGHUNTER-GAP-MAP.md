@@ -34,7 +34,7 @@
 | Route | What Guardian sees | Bug |
 |---|---|---|
 | `/plugin marketplace add`, `/plugin install` | Nothing: slash commands are not tool calls, so the PreToolUse hook never fires | BUG-089 |
-| `enabledPlugins`, `extraKnownMarketplaces` in committed `.claude/settings*.json` | Parsed as known keys (`security/claude-settings.js:93`), judged by neither the hook nor AGT-003 | BUG-090 |
+| `enabledPlugins`, `extraKnownMarketplaces` in committed `.claude/settings*.json` | AGT-003 reports each enabled plugin (MEDIUM) and each marketplace source (HIGH); the staged hook asks on a write that adds one, and on `claude plugin enable` | BUG-090 |
 | `curl ... -o install.sh && chmod +x install.sh && bash install.sh` | Silent in bypass mode (`tests/hook.test.js:7538`); the script body is never read | BUG-091 |
 | Plugin or marketplace fetch | Never sent through `guardian inbound-check` | BUG-092 |
 

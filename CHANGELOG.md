@@ -323,6 +323,20 @@ project (each project picks it up when `guardian update` is run there).
   - A `/plugin install` or `/plugin marketplace add` typed in a session
     still reaches no hook; the SessionStart hook lists what it added at
     the next start.
+- **Plugins enabled in settings (BUG-090).** AGT-003 now reports each
+  `enabledPlugins` entry that is not `false` as a MEDIUM warning and each
+  `extraKnownMarketplaces` entry with a `source` as HIGH, which fails
+  `--fail-on-error`. Both keys count in a `settings.local.json` the audit
+  reads even when git keeps it out; AGT-003's other checks still skip
+  that file. The staged PreToolUse hook asks (deny in bypass mode) on a
+  Write, Edit or MultiEdit that turns a plugin on or adds or changes a
+  marketplace, and on `claude plugin enable`, every `--scope` form
+  included.
+- **A finding carries its own severity.** Each audit finding has a
+  `severity` field, its rule's unless a project check gives its own. The
+  report, the JSON output and `--fail-on-error` read it, so one rule can
+  report findings under two severities. JSON consumers should read
+  `findings[].severity`; `findings[].rule.severity` is unchanged.
 - **`guardian plugin clear <plugin@marketplace | marketplace>`.** The
   owner checks a plugin or marketplace refused by the plugin hooks, reads
   the full report and, by typing its name at a terminal, records it as

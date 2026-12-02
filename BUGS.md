@@ -101,7 +101,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
 | BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
-| BUG-090 | OPEN | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
+| BUG-090 | IN-PROGRESS | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | OPEN | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
@@ -2594,7 +2594,7 @@ Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 0
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 A committed `.claude/settings.json` or `settings.local.json` can turn on a plugin (`enabledPlugins`) or point Claude Code at a new marketplace (`extraKnownMarketplaces`), and Guardian says nothing:
 
@@ -2605,7 +2605,16 @@ A committed `.claude/settings.json` or `settings.local.json` can turn on a plugi
 
 A cloned repo that ships these keys enables a third-party plugin, its skills, commands and MCP servers included, once the user trusts the folder.
 
-Not started.
+Lex's answers (2026-12-01), in force: (1) a Write, Edit or Bash that adds an `enabledPlugins` entry set on, or an `extraKnownMarketplaces` entry, to `.claude/settings*.json` asks, deny in bypass mode; (2) AGT-003 warns on `enabledPlugins` and errors on an `extraKnownMarketplaces` source; (3) `settings.local.json` counts for AGT-003 when present in the audited tree. Rulings (2026-12-02): per-finding severity defaulting to the rule's; answer 3 for these two keys only; `claude plugin enable` joins `pluginFetch()`.
+
+Fix, `f624701`:
+
+- Staged hook: `pluginPosture()` merges the two settings files as Claude Code does (`settings.local.json` overriding `settings.json` key by key); a plugin is on for any value but `false`, so an unexpected type is judged. `settingsWeakening()` asks, naming the item, when a plugin goes from off to on or a marketplace entry is added or changed. A shell write of a settings file already asked whatever it wrote (new tests prove it for both keys). `pluginFetch()` reads `claude plugin enable` (direct, `npx`, `bash -c`, PowerShell, every `--scope` form) with the install ask.
+- Audit (live): every finding carries `severity`, its rule's unless a project check gives its own; the text report, the JSON and `--fail-on-error` read it. AGT-003's `pluginSettingsFindings()` reports each plugin not set to `false` as MEDIUM on its key's line and each marketplace with a `source` as HIGH, naming the source, also in a gitignored `settings.local.json`; AGT-003's other checks still skip that file.
+- Tests first, red before the fix: audit 6 new (410/6 before, 416/0 after, among them an old check with no severity of its own behaving as before); staged hook 30 new (18 red; the two shell writes and the 10 silent cases already green; 3374/0 after).
+- Suites after the fix: staged injection-guard 288/0, hook 3374/0, plugin-hooks 81/0; live injection-guard 288/0, init 100/0, hook 3278/0, agents-md 14/0, audit 416/0, sql-guard 40/0, inbound 367/0; the audit of the tracked files clean. Works in code; a real-session smoke has not run.
+
+Not covered: a settings file that already holds these keys when the repo is cloned is reported by the audit, not stopped (no tool call writes it); `claude plugin update` and `marketplace update` are not read.
 
 ### BUG-091: A download-then-run installer is silent in bypass mode
 

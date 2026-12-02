@@ -344,7 +344,7 @@ Claude Code.
 - Reads what a project commits for its AI agents: a Base44 agent that may write
   money, identity or stock entities (`AGT-001`), an instruction file (`CLAUDE.md`,
   `AGENTS.md`, a subagent, a skill) carrying a prompt-injection pattern (`AGT-002`),
-  and Claude Code settings that switch hooks off (`AGT-003`)
+  and Claude Code settings that switch hooks off or bring plugins in (`AGT-003`)
 - JSON output mode for CI integration
 - Works on any project - Python, TypeScript, JavaScript, mixed
 
