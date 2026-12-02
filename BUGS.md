@@ -103,7 +103,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
-| BUG-092 | OPEN | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
+| BUG-092 | IN-PROGRESS | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | OPEN | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
@@ -2665,7 +2665,7 @@ Waits for the apply of the staged hook and a re-probe.
 
 ### BUG-092: No plugin or marketplace fetch goes through inbound-check
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 `guardian inbound-check` already blocks this kind of bundle: run by hand on the Claude-BugHunter tarball (commit `04abf74`) it returns `block`, for shebang scripts (`.githooks/pre-commit`, `cbh/cli.py`, `engine/*.py`) and GUARD-INJ hold hits (`cbh/data/skill_index.json`, `docs/verification/*`). Nothing on the plugin path calls it, so a marketplace add or plugin install never gets that verdict.
 
