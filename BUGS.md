@@ -100,7 +100,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-086 | SMOKE-TESTING | Nothing checks a file that arrives in Lex's mailbox before DevNeural ingests it: `guardian inbound-check` (contract v1, eight checks) does not exist yet |
 | BUG-087 | RESOLVED | Live hook (after the 1.5.0 apply): false denies in bypass mode on shell commands that never spell a guarded name (`VAR=... npm run test:staging | grep`, a `sed -i` on CHANGELOG.md with a `for` loop, a Python heredoc) |
 | BUG-088 | RESOLVED | CI on Linux (run 43353978682, `15d9b14`): `tests/hook.test.js` fails 3 of 3131 that pass on Windows (`npx rimraf -t~` and `wget -P~ URL` silent, a PowerShell `cmd /c mklink /J` asks where a deny is expected) |
-| BUG-089 | SMOKE-TESTING | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
+| BUG-089 | IN-PROGRESS | HIGH (install route): `/plugin marketplace add` and `/plugin install` never reach the PreToolUse hook, so a plugin with skills, commands and a stdio MCP server installs with no Guardian check |
 | BUG-090 | SMOKE-TESTING | HIGH (install route): `enabledPlugins` and `extraKnownMarketplaces` in committed `.claude/settings*.json` are judged by neither the hook nor AGT-003 |
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
@@ -112,6 +112,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
 | BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
+| BUG-101 | IN-PROGRESS | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 
 <!-- INDEX END -->
 
@@ -2473,7 +2474,7 @@ The guesses written before the causes were proven, kept for the record:
 
 ### BUG-089: Plugin installs never reach the PreToolUse hook
 
-**Status:** SMOKE-TESTING · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 `/plugin marketplace add <repo>` and `/plugin install <name>` are slash commands typed by the user, not tool calls, so the PreToolUse hook never sees them. Whatever the plugin carries lands with no Guardian check.
 
@@ -2596,6 +2597,8 @@ Real-session smoke of `679f185`, 2026-12-02, Claude Code 2.1.331 on Windows. Sam
 - Cleanup: plugin and marketplace removed through the CLI; the orphaned `cache/bughunter-market` and `<config>/otlc-guardian` deleted. `settings.json`, `known_marketplaces.json` and `installed_plugins.json` are byte-identical to the backups, and so is the cache folder list. The marketplace folder list gained `claude-plugins-official.staging`, created at 00:36:00Z, after the backups (00:32Z) and before the smoke's first session (00:47Z), so by another session on the machine; left in place. The worktree's `.claude/settings.json` shows as modified after the install and uninstall, as in the last smoke; left for Lex, who owns the worktree.
 
 Still open on this bug: the typed `/plugin` route, which no hook sees (chapter 04 recommends Claude Code's managed marketplace policy since `7b061ae`; the owner decides whether to set it); the apply and its re-probe. The manual's known limit is reworded to this boundary, not removed.
+
+Back to IN-PROGRESS, 2026-12-02: two ConfigChange hooks refusing at the same moment can leave a notice that names no plugin (BUG-101, cause found in the shared records, not in the notice). Back to SMOKE-TESTING once BUG-101 is fixed.
 
 ### BUG-090: enabledPlugins and extraKnownMarketplaces are never judged
 
@@ -2815,5 +2818,28 @@ Nothing is applied yet (the plugin hooks are staged), so no real `cleared.json` 
 The fix should record the rules a verdict came from (the inbound ruleset plus the plugin-mode rules) and judge a Guardian-cleared entry again when they change. An owner clearance is a different question for Lex: whether it survives a rule change or is asked again.
 
 Not started.
+
+### BUG-101: Guardian's shared plugin records are rewritten with no lock
+
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
+
+Raised in BUG-089. The staged `tests/plugin-hooks.test.js` failed 2 of 84 once at `763fcdd` ("two refusals at once in one session are both shown": the notice did not name `evil-market`; "two sessions refusing the same change at once each show it": the notice did not name the plugin for one session). Both hooks had exited 2. Rerun alone: 84/84.
+
+Reproduced 2026-12-02 on Windows, after the two tests were changed to print each hook's stderr and the shown notice on failure: the staged plugin-hooks suite run in a loop with the staged hook suite looping beside it as load failed on its third run. The notice was written and shown; what it said was:
+
+```
+a change to <project>\.claude\settings.json: Guardian could not judge the change (EPERM: operation not permitted,
+rename '<config>\otlc-guardian\baselines.json.145992.<uuid>.tmp' - '...').
+```
+
+Cause. `staging/security/plugin-clearance.js` keeps three records that several hook processes read, change and write back: `baselines.json` (`writeBaseline()`, from every ConfigChange and SessionStart run), `cleared.json` (`recordCleared()`, from `judge()` and `guardian plugin clear`) and `digests.json` (`openDigestCache().save()`, from SessionStart). `writeJsonAtomic()` writes a temporary file and renames it over the record. Nothing serialises the read, the change and the rename:
+
+- On Windows, a rename onto a file that another process is renaming at the same moment fails with EPERM. `writeBaseline()` throws, `main()` in `config-change-guard.mjs` catches it and refuses with "could not judge". The change is still kept out (exit 2), but the notice names no plugin and no `guardian plugin clear` command, and a change that was clean is refused.
+- Two writers that read the record before either writes each write back what they read plus their own entry, so the later rename drops the earlier writer's entry. A lost baseline or clean verdict is judged again later; a lost owner clearance is silently undone.
+- `readBaselines()` and `readCleared()` turn every read error into an empty record. A read that fails for a moment (a file being replaced) followed by a write saves a record holding only the writer's entry, which drops every other file's baseline or every other clearance.
+
+The notice write itself (`leaveNotice()`) is not at fault: each notice has its own name.
+
+Not yet fixed. The fix and its failing test wait on Lex's go.
 
 <!-- DETAILS END -->

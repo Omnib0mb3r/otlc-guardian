@@ -620,17 +620,22 @@ await describe("UserPromptSubmit - refusals made at the same moment are all show
       configChangeAsync(w, "project_settings", w.projectSettings, SESSION),
       configChangeAsync(w, "user_settings", w.userSettings, SESSION),
     ]);
-    assert.deepEqual(runs.map((r) => r.status), [2, 2]);
+    const said = runs.map((r) => r.stderr).join("\n");
+    assert.deepEqual(runs.map((r) => r.status), [2, 2], said);
     const message = noticeOutput(promptNotice(w, SESSION)) ?? "";
-    assert.match(message, /bughunter@probe-market/);
-    assert.match(message, /evil-market/);
+    assert.match(message, /bughunter@probe-market/, `${message}\n${said}`);
+    assert.match(message, /evil-market/, `${message}\n${said}`);
   }));
 
   await testAsync("two sessions refusing the same change at once each show it", () => withWorldAsync(async (w) => {
     install(w, "bughunter@probe-market", "bundle");
     enable(w.projectSettings, "bughunter@probe-market");
-    await Promise.all([SESSION, OTHER].map((id) => configChangeAsync(w, "project_settings", w.projectSettings, id)));
-    for (const id of [SESSION, OTHER]) assert.match(noticeOutput(promptNotice(w, id)) ?? "", /bughunter@probe-market/, id);
+    const runs = await Promise.all([SESSION, OTHER].map((id) => configChangeAsync(w, "project_settings", w.projectSettings, id)));
+    const said = runs.map((r) => r.stderr).join("\n");
+    for (const id of [SESSION, OTHER]) {
+      const message = noticeOutput(promptNotice(w, id)) ?? "";
+      assert.match(message, /bughunter@probe-market/, `${id}\n${message}\n${said}`);
+    }
   }));
 });
 
