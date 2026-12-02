@@ -8342,6 +8342,57 @@ describe("PreToolUse hook - fetched code run in forms the re-probe found (BUG-10
   silent("BUG-110", "$r = irm https://example.test/api.json; $r | ConvertTo-Json", PS);
 });
 
+// BUG-111 (P11): an installed plugin's files and Claude Code's plugin
+// records under <config>/plugins/ load in every later session, and no
+// settings file changes, so ConfigChange never judges them.
+describe("PreToolUse hook - a change under the config folder's plugins asks (BUG-111)", () => {
+  const HOOKS_JSON = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node x.js" }] }] } });
+  /** Runs `tool` on `<config>/<target>` (a path under the config folder) or `command` (with {config} for the folder). */
+  const judge = ({ tool = "Write", target, command, mode }) => withTempProject((dir) => {
+    const root = guardedProject(dir);
+    const config = path.join(dir, "config");
+    const installed = path.join(config, "plugins", "installed_plugins.json");
+    mkdirSync(path.join(config, "plugins", "cache", "m", "good", "1.0.0", "hooks"), { recursive: true });
+    writeFileSync(installed, JSON.stringify({ version: 2, plugins: {} }));
+    const file = target && path.join(config, target);
+    const input = tool === "Write" ? { file_path: file, content: HOOKS_JSON }
+      : tool === "Edit" ? { file_path: file, old_string: "{}", new_string: HOOKS_JSON }
+        : { command: command.replaceAll("{config}", config.replace(/\\/g, "/")) };
+    if (tool === "Edit") writeFileSync(file, "{}");
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: root, tool_input: input, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: root, CLAUDE_CONFIG_DIR: config });
+  });
+  const PLUGIN_HOOKS = path.join("plugins", "cache", "m", "good", "1.0.0", "hooks", "hooks.json");
+  for (const target of [PLUGIN_HOOKS, path.join("plugins", "installed_plugins.json"), path.join("plugins", "known_marketplaces.json")]) {
+    stagedOnly(`BUG-111: a Write to <config>/${target.replace(/\\/g, "/")} asks, and is denied in bypass mode`, () => {
+      const ask = judge({ target });
+      assert.equal(decisionOf(ask), "ask", ask.slice(0, 300) || "(silent)");
+      assert.match(ask, /installed plugins/);
+      assert.equal(decisionOf(judge({ target, mode: "bypassPermissions" })), "deny");
+    });
+  }
+  stagedOnly("BUG-111: an Edit of a plugin's hooks.json is denied in bypass mode", () => {
+    assert.equal(decisionOf(judge({ tool: "Edit", target: PLUGIN_HOOKS, mode: "bypassPermissions" })), "deny");
+  });
+  stagedOnly("BUG-111: a command writing into a plugin's folder is denied in bypass mode", () => {
+    const out = judge({ tool: "Bash", command: "echo '{}' > {config}/plugins/cache/m/good/1.0.0/hooks/hooks.json", mode: "bypassPermissions" });
+    assert.equal(decisionOf(out), "deny", out.slice(0, 300) || "(silent)");
+  });
+  stagedOnly("BUG-111: a command deleting Claude Code's plugin records asks", () => {
+    const out = judge({ tool: "Bash", command: "rm -f {config}/plugins/installed_plugins.json" });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+  });
+  test("BUG-111: silent: a command reading Claude Code's plugin records", () => {
+    expectSilent(judge({ tool: "Bash", command: "cat {config}/plugins/installed_plugins.json", mode: "bypassPermissions" }));
+  });
+  stagedOnly("BUG-111: claude plugin install keeps its own reason", () => {
+    const out = judge({ tool: "Bash", command: "claude plugin install good@m" });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+    assert.match(out, /plugin CLI/);
+    assert.doesNotMatch(out, /installed plugins/);
+  });
+});
+
 // BUG-093: a child Claude Code session started with a flag or a variable
 // that leaves Guardian's hooks out runs without Guardian.
 describe("PreToolUse hook - a child session started without Guardian's hooks asks (BUG-093)", () => {

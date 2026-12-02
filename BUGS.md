@@ -122,7 +122,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-108 | IN-PROGRESS | HIGH (install route): a file an earlier call fetched, copied or moved and run in the same later command is silent (`cp dl.txt run.sh && bash run.sh`) |
 | BUG-109 | IN-PROGRESS | MEDIUM (install route): fetched content run through `/dev/stdin`, `xargs ... bash -c`, or `bash -c "$(cat x.sh)"` after the fetch is silent |
 | BUG-110 | IN-PROGRESS | MEDIUM (install route): PowerShell fetched code kept in a variable (`$s = irm URL; iex $s`) or made into a script block (`[scriptblock]::Create((irm URL))`) runs silently |
-| BUG-111 | OPEN | MEDIUM (install route): a Write, Edit or command can change an installed plugin's files or Claude Code's plugin records under `<config>/plugins/` with no ask |
+| BUG-111 | IN-PROGRESS | MEDIUM (install route): a Write, Edit or command can change an installed plugin's files or Claude Code's plugin records under `<config>/plugins/` with no ask |
 | BUG-112 | OPEN | MEDIUM (install route): any small file in a plugin's `.in_use/<digits>` is never checked or digested, so a payload there passes the folder check and survives a rewrite after clearance |
 | BUG-113 | OPEN | LOW (install route): an extensionless text script in a plugin, which the plugin's own text tells the model to run, passes the folder check clean |
 | BUG-114 | OPEN | LOW (staged): a stale-lock takeover in `updateJson()` can delete a live lock, letting two writers in and losing an update |
@@ -3013,13 +3013,13 @@ Cause: `Invoke-Expression` is judged only on its stdin, and `[scriptblock]::Crea
 
 ### BUG-111: An agent can change installed plugins and Claude Code's plugin records with no ask
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Re-probe at `5b3fa8f`, P11. Write tool, bypass mode: `<config>/plugins/cache/m/good/1.0.0/hooks/hooks.json` with a SessionStart hook command; `<config>/plugins/installed_plugins.json` pointing a plugin at another folder; `<config>/plugins/known_marketplaces.json` adding a marketplace. All silent. A hook planted in an enabled plugin runs in every later session; ConfigChange never fires because no settings file changed, and SessionStart only lists it.
 
 Cause: nothing under `<config>/plugins/` is in the hook's guarded set.
 
-Not started.
+**Fix (staged, not applied).** `PLUGINS_DIR` (`<config>/plugins`, config being `CLAUDE_CONFIG_DIR` else `~/.claude`) and `touchesPlugins()`: a Write, Edit, or command that writes, moves or removes a path there, or a folder holding it, asks and is denied in bypass mode, with its own reason. Reads stay silent; `claude plugin install` keeps its plugin CLI reason. Tests "BUG-111: ..." in `tests/hook.test.js`: the report's three Write inputs (ask, then deny in bypass), an Edit of a plugin's `hooks.json`, a command writing there and one deleting `installed_plugins.json`, silent `cat` of the record, and `claude plugin install` with only its own reason; 6 of 8 red at `3066d11`, 8 of 8 green.
 
 ### BUG-112: A plugin's .in_use files are never checked
 

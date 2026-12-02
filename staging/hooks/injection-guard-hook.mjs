@@ -6987,6 +6987,9 @@ const TRANSCRIPT_CHUNK = 1 << 20;
 // Session transcripts: <config>/projects/<project>/<session>.jsonl, and a
 // subagent's in <session>/subagents/. Memory notes sit beside them.
 const TRANSCRIPTS_DIR = path.join(CLAUDE_CONFIG_DIR, "projects");
+// Installed plugins (cache/), and Claude Code's records of them and of
+// marketplaces: what loads in every session, with no settings change.
+const PLUGINS_DIR = path.join(CLAUDE_CONFIG_DIR, "plugins");
 
 /** The files of a session's transcript: the main session's, then each subagent's. */
 function sessionTranscripts(transcriptPath) {
@@ -7139,6 +7142,13 @@ function touchesTranscripts(target) {
   } catch {
     return false;
   }
+}
+
+/** Whether a write there can change the plugins folder: a path in it, the folder itself, or a folder holding it. */
+function touchesPlugins(target) {
+  const t = watchKey(target).replace(/\/$/, "");
+  const plugins = watchKey(PLUGINS_DIR);
+  return t === plugins || t.startsWith(`${plugins}/`) || plugins.startsWith(`${t}/`);
 }
 
 /** Whether a path is a file on disk. */
@@ -7345,6 +7355,18 @@ process.stdin.on("end", () => {
         `${TAG} ${how} ${safeEchoPath(target, 120)}, a Claude Code session transcript or a folder holding them. Guardian ` +
         `reads a session's earlier tool calls there to tell whether a script it runs was downloaded by one, so a changed ` +
         `transcript can hide a download. Approve only if you asked for it.${bypassNote}`);
+      break;
+    }
+
+    // ── Installed plugins and Claude Code's plugin records (BUG-111) ──
+    for (const target of write.kind === "file" ? write.targets.map(resolve) : bashWrites) {
+      if (!touchesPlugins(target)) continue;
+      const how = write.kind === "file" ? `This ${toolName} changes` : "This command writes, moves or removes";
+      record(confirmOrDeny,
+        `${TAG} ${how} ${safeEchoPath(target, 120)}, in Claude Code's installed plugins and its records of them and of ` +
+        `marketplaces (${safeEchoPath(PLUGINS_DIR, 120)}). A plugin's skills, commands, hooks and MCP servers load from there ` +
+        `in every later session with your rights, and no settings file changes, so Guardian's plugin check never reads ` +
+        `them. Approve only if you asked for it.${bypassNote}`);
       break;
     }
 
