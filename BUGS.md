@@ -107,7 +107,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
 | BUG-094 | SMOKE-TESTING | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | SMOKE-TESTING | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
-| BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
+| BUG-096 | IN-PROGRESS | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
@@ -2793,11 +2793,11 @@ Tests: `tests/audit.test.js` "BUG-095: linked git worktrees inside the project a
 
 Real-user check, 2026-12-02: the owner running `node security/03-audit.js . --fail-on-error` in this repo while a worktree exists (`git worktree add --detach .worktrees/smoke-095 HEAD`, removed with `git worktree remove` after). 89 files scanned; no finding under `.worktrees/`. The audit still exited 1, on one finding outside the worktree: AUTHZ-004 on the BUG-101 lock compare in `staging/security/plugin-clearance.js:151` (BUG-101 reopened for it). So this smoke shows the worktree skipped; a clean exit 0 waits on that fix.
 
-Rerun after the BUG-101 fix, 2026-12-02, same path (`git worktree add --detach .worktrees/smoke-095 HEAD` at `ec41638`): 89 files scanned, "No issues found", exit 0. `git worktree remove` then failed with "failed to delete '.../.worktrees/smoke-095': Permission denied" after unregistering the worktree, leaving a plain folder of 100 files with no `.git`. The audit walks such a folder, as it should, and reports 105 findings in those copies (exit 1) while it is there. Left for Lex to remove.
+Rerun after the BUG-101 fix, 2026-12-02, same path (`git worktree add --detach .worktrees/smoke-095 HEAD` at `ec41638`): 89 files scanned, "No issues found", exit 0. `git worktree remove` then failed with "failed to delete '.../.worktrees/smoke-095': Permission denied" after unregistering the worktree, leaving a plain folder of 100 files with no `.git`. The audit walks such a folder, as it should, and reports 105 findings in those copies (exit 1) while it is there. So `git worktree remove` left the folder behind. Deleted on Lex's instruction with PowerShell `Remove-Item -Recurse -Force` on its full path (`Test-Path` then False); `git worktree list` shows only the main checkout, and the audit in this checkout exits 0 (89 files, no issues).
 
 ### BUG-096: A script fetched in one tool call and run in a later one is silent
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Split from BUG-091. The staged fix for BUG-091 asks when one command fetches code and runs it. Split across two Bash calls, the same install is silent in both modes:
 
