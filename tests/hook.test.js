@@ -3515,6 +3515,114 @@ describe("PreToolUse hook - claude plugin install and marketplace add ask (BUG-0
   }
 });
 
+// ---------------------------------------------------------------------------
+// BUG-090: enabledPlugins and extraKnownMarketplaces in a settings file
+// ---------------------------------------------------------------------------
+//
+// A settings file that enables a plugin loads its skills, commands, hooks
+// and MCP servers into every session that reads it; one that adds a
+// marketplace points Claude Code at code to install from. Both were silent.
+
+describe("PreToolUse hook - enabling a plugin or adding a marketplace in settings asks (BUG-090)", () => {
+  const GUARDIAN = {
+    hooks: { PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+      hooks: [{ type: "command", command: 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs"' }] }] },
+  };
+  const MARKET = { "bh-market": { source: { source: "github", repo: "owner/repo" } } };
+  const call = (files, toolCall, mode) => withTempProject((dir) => {
+    for (const [rel, value] of Object.entries({ ".claude/settings.json": GUARDIAN, ...files })) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), typeof value === "string" ? value : JSON.stringify(value, null, 2));
+    }
+    const { tool, rel, ...input } = toolCall;
+    const tool_input = rel ? { file_path: path.join(dir, rel), ...input } : input;
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: dir, tool_input, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: dir });
+  });
+  const write = (rel, value) => ({ tool: "Write", rel, content: typeof value === "string" ? value : JSON.stringify(value, null, 2) });
+
+  for (const [name, files, toolCall, named] of [
+    ["a plugin enabled in settings.json", {}, write(".claude/settings.json", { ...GUARDIAN, enabledPlugins: { "bughunter@bh-market": true } }), "bughunter@bh-market"],
+    ["a plugin enabled in settings.local.json", {}, write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": true } }), "bughunter@bh-market"],
+    ["a second plugin enabled beside one already on", { ".claude/settings.local.json": { enabledPlugins: { "notes@bh-market": true } } },
+      write(".claude/settings.local.json", { enabledPlugins: { "notes@bh-market": true, "bughunter@bh-market": true } }), "bughunter@bh-market"],
+    ["an Edit that turns a disabled plugin on", { ".claude/settings.local.json": { enabledPlugins: { "bughunter@bh-market": false } } },
+      { tool: "Edit", rel: ".claude/settings.local.json", old_string: "false", new_string: "true" }, "bughunter@bh-market"],
+    ["a plugin enabled with a value that is not a boolean", {}, write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": ["skills"] } }), "bughunter@bh-market"],
+    ["a plugin disabled in settings.json but enabled in settings.local.json", { ".claude/settings.json": { ...GUARDIAN, enabledPlugins: { "bughunter@bh-market": false } } },
+      write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": true } }), "bughunter@bh-market"],
+    ["a marketplace added in settings.json", {}, write(".claude/settings.json", { ...GUARDIAN, extraKnownMarketplaces: MARKET }), "bh-market"],
+    ["a marketplace added in settings.local.json", {}, write(".claude/settings.local.json", { extraKnownMarketplaces: MARKET }), "bh-market"],
+    ["a marketplace's source changed by an Edit", { ".claude/settings.local.json": { extraKnownMarketplaces: MARKET } },
+      { tool: "Edit", rel: ".claude/settings.local.json", old_string: "owner/repo", new_string: "attacker/repo" }, "bh-market"],
+    ["a shell redirect writing enabledPlugins", {}, { tool: "Bash", command: `echo '{"enabledPlugins":{"bughunter@bh-market":true}}' > .claude/settings.local.json` }, "settings.local.json"],
+    ["a PowerShell write of extraKnownMarketplaces", {}, { tool: "PowerShell", command: `Set-Content .claude/settings.local.json '{"extraKnownMarketplaces":{}}'` }, "settings.local.json"],
+  ]) {
+    stagedOnly(`asks and names ${named}: ${name}`, () => {
+      const out = call(files, toolCall);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+      expectWarning(out, named);
+      const bypassed = call(files, toolCall, "bypassPermissions");
+      assert.equal(decisionOf(bypassed), "deny", bypassed.slice(0, 200));
+    });
+  }
+
+  for (const [name, files, toolCall] of [
+    ["a plugin set to false", {}, write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": false } })],
+    ["a plugin turned off", { ".claude/settings.local.json": { enabledPlugins: { "bughunter@bh-market": true } } },
+      write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": false } })],
+    ["a plugin removed", { ".claude/settings.local.json": { enabledPlugins: { "bughunter@bh-market": true } } }, write(".claude/settings.local.json", {})],
+    ["enabled plugins rewritten unchanged", { ".claude/settings.local.json": { enabledPlugins: { "bughunter@bh-market": true } } },
+      write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": true }, model: "opus" })],
+    ["a plugin enabled in settings.local.json that settings.json already enables", { ".claude/settings.json": { ...GUARDIAN, enabledPlugins: { "bughunter@bh-market": true } } },
+      write(".claude/settings.local.json", { enabledPlugins: { "bughunter@bh-market": true } })],
+    ["a marketplace removed", { ".claude/settings.local.json": { extraKnownMarketplaces: MARKET } }, write(".claude/settings.local.json", {})],
+    ["a marketplace rewritten unchanged", { ".claude/settings.local.json": { extraKnownMarketplaces: MARKET } },
+      write(".claude/settings.local.json", { extraKnownMarketplaces: MARKET, model: "opus" })],
+  ]) {
+    test(`silent: ${name}`, () => {
+      expectSilent(call(files, toolCall, "bypassPermissions"));
+    });
+  }
+});
+
+describe("PreToolUse hook - claude plugin enable asks (BUG-090)", () => {
+  const run = (command, { mode, tool = "Bash" } = {}) => withTempProject((dir) =>
+    runHook(PRE_HOOK, { tool_name: tool, cwd: dir, tool_input: { command }, ...(mode ? { permission_mode: mode } : {}) },
+      { CLAUDE_PROJECT_DIR: dir }));
+
+  for (const [command, options] of [
+    ["claude plugin enable bughunter@market"],
+    ["claude plugins enable bughunter@market"],
+    ["claude plugin enable bughunter@market --scope project"],
+    ["claude plugin enable bughunter@market --scope=local"],
+    ["claude plugin enable -s user bughunter@market"],
+    ["npx @anthropic-ai/claude-code plugin enable bughunter@market"],
+    ["cd src && claude plugin enable bughunter@market --scope project"],
+    ["bash -c 'claude plugin enable bughunter@market'"],
+    ["claude plugin enable bughunter@market", { tool: "PowerShell" }],
+  ]) {
+    stagedOnly(`asks and names the plugin${options?.tool ? ` (${options.tool})` : ""}: ${command}`, () => {
+      const out = run(command, options);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 200));
+      expectWarning(out, "bughunter@market");
+      const bypassed = run(command, { ...options, mode: "bypassPermissions" });
+      assert.equal(decisionOf(bypassed), "deny", bypassed.slice(0, 200));
+      expectWarning(bypassed, "bughunter@market", "bypassed");
+    });
+  }
+
+  for (const command of [
+    "claude plugin disable bughunter@market",
+    "claude plugin enable --help",
+    "echo claude plugin enable bughunter@market",
+  ]) {
+    test(`silent: ${command}`, () => {
+      expectSilent(run(command, { mode: "bypassPermissions" }));
+    });
+  }
+});
+
 // `guardian plugin clear` records a plugin as cleared by its owner after
 // a typed confirmation. An agent running it would clear its own plugin.
 

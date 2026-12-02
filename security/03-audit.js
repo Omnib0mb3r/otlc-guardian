@@ -907,6 +907,28 @@ function settingsLine(text, problem) {
   return at + 1 || 1;
 }
 
+/**
+ * A plugin the settings enable (any value but false) is a MEDIUM finding:
+ * its skills, commands, hooks and MCP servers load in every session. A
+ * marketplace with a source is HIGH: Claude Code installs from it.
+ */
+function pluginSettingsFindings(settings, file, text, label) {
+  const entries = (value) => (value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : []);
+  const findings = [];
+  for (const [key, value] of entries(settings.enabledPlugins)) {
+    if (value === false) continue;
+    findings.push({ file, line: settingsLine(text, `"${key}"`), severity: "MEDIUM",
+      content: `${label}: enabledPlugins turns on "${key}"; its skills, commands, hooks and MCP servers load in every session that reads this file` });
+  }
+  for (const [name, entry] of entries(settings.extraKnownMarketplaces)) {
+    if (!entry || typeof entry !== "object" || entry.source === undefined) continue;
+    const source = JSON.stringify(entry.source).slice(0, 160);
+    findings.push({ file, line: settingsLine(text, `"${name}"`), severity: "HIGH",
+      content: `${label}: extraKnownMarketplaces adds "${name}" from ${source}; Claude Code offers and installs plugins from it` });
+  }
+  return findings;
+}
+
 function committedSettingsProblems(files, projectRoot) {
   const scanned = new Set(files);
   const dirs = new Set();
@@ -921,7 +943,9 @@ function committedSettingsProblems(files, projectRoot) {
     for (const name of CLAUDE_SETTINGS_NAMES) {
       const file = path.join(dir, name);
       if (!scanned.has(file)) continue;
-      if (name === "settings.local.json" && keptOutOfGit(file)) continue;
+      // A local file git keeps out is not the project's, but Claude Code
+      // loads it on this machine, so the plugins it enables still count.
+      const committed = !(name === "settings.local.json" && keptOutOfGit(file));
       let text;
       try {
         text = fs.readFileSync(file, "utf8");
@@ -929,9 +953,11 @@ function committedSettingsProblems(files, projectRoot) {
         console.warn(`⚠️  [OTLC GUARDIAN] AGT-003 could not read ${path.relative(projectRoot, file).replace(/\\/g, "/")}: ${err.message}`);
         continue;
       }
-      read.push({ file, text });
       const label = path.relative(projectRoot, file).replace(/\\/g, "/");
       const { settings, problems } = loadSettingsText(text, label);
+      if (settings) findings.push(...pluginSettingsFindings(settings, file, text, label));
+      if (!committed) continue;
+      read.push({ file, text });
       for (const p of problems) findings.push({ file, line: settingsLine(text, p), content: p });
       if (!settings) continue;
       if (settings.disableAllHooks === true) {
@@ -955,12 +981,15 @@ function committedSettingsProblems(files, projectRoot) {
   return findings;
 }
 
+const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+
 // ---------------------------------------------------------------------------
 // AUDIT RULES
 // Each rule is one of three kinds:
 //   { id, category, severity, description, pattern, fileTypes }      regex
 //   { id, ..., checkFn(files, projectRoot) -> boolean }              project
-//       or -> [{ file, line, content }]: one finding per entry (AGT-003).
+//       or -> [{ file, line, content, severity? }]: one finding per entry
+//       (AGT-003); severity, one of SEVERITIES, overrides the rule's.
 //       evidence: "project" when the check proves an absence across the
 //       project; it then sees the project root's files on a partial scan.
 //   { id, ..., fileCheckFn(content, filePath) -> [{line, content}] } per-file
@@ -2094,7 +2123,7 @@ const AUDIT_RULES = [
   },
   {
     id: "AGT-003", category: "AI Agent", severity: "HIGH",
-    description: "Committed Claude Code settings switch hooks off: disableAllHooks, a file Claude Code will not load, or Guardian installed without its registration",
+    description: "Committed Claude Code settings switch hooks off (disableAllHooks, a file Claude Code will not load, Guardian installed without its registration) or bring plugins in (enabledPlugins, MEDIUM; an extraKnownMarketplaces source)",
     pattern: null,
     fileTypes: [],
     checkFn: committedSettingsProblems,
@@ -2765,12 +2794,21 @@ function runAudit(targetDir, options = {}) {
         : files.filter((f) => !collectedByPath(f));
     const result = rule.checkFn(evidence, projectRoot);
     if (Array.isArray(result)) {
-      // A check that can name the file and line reports each finding.
-      for (const hit of result) allFindings.push({ file: hit.file, line: hit.line ?? null, content: hit.content ?? null, rule });
+      // A check that can name the file and line reports each finding, and
+      // may give one its own severity.
+      for (const hit of result) {
+        const finding = { file: hit.file, line: hit.line ?? null, content: hit.content ?? null, rule };
+        if (SEVERITIES.includes(hit.severity)) finding.severity = hit.severity;
+        allFindings.push(finding);
+      }
     } else if (result) {
       allFindings.push({ file: wholeProject ? projectRoot : targetDir, line: null, content: null, rule });
     }
   }
+
+  // A finding's severity is its rule's unless its check gave its own; the
+  // report, the JSON and --fail-on-error all read it here.
+  for (const f of allFindings) f.severity ??= f.rule.severity;
 
   // ---------------------------------------------------------------------------
   // REPORT OUTPUT
@@ -2789,12 +2827,7 @@ function runAudit(targetDir, options = {}) {
       },
     }, null, 2));
   } else {
-    const bySeverity = {
-      CRITICAL: allFindings.filter((f) => f.rule.severity === "CRITICAL"),
-      HIGH:     allFindings.filter((f) => f.rule.severity === "HIGH"),
-      MEDIUM:   allFindings.filter((f) => f.rule.severity === "MEDIUM"),
-      LOW:      allFindings.filter((f) => f.rule.severity === "LOW"),
-    };
+    const bySeverity = Object.fromEntries(SEVERITIES.map((s) => [s, allFindings.filter((f) => f.severity === s)]));
 
     if (allFindings.length === 0) {
       console.info(`✅ [OTLC GUARDIAN] AUDIT COMPLETE - No issues found.\n`);
@@ -2892,7 +2925,7 @@ function runAudit(targetDir, options = {}) {
     }
   }
 
-  if (failOnError && allFindings.some((f) => ["CRITICAL", "HIGH"].includes(f.rule.severity))) {
+  if (failOnError && allFindings.some((f) => ["CRITICAL", "HIGH"].includes(f.severity))) {
     process.exit(1);
   }
 

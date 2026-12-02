@@ -1060,16 +1060,18 @@ function writesProjectMcp(name, args) {
   return own.some((a, k) => /^(?:-s=?|--scope=)project$/i.test(a) || (/^(?:-s|--scope)$/.test(a) && own[k + 1]?.toLowerCase() === "project"));
 }
 
-// Options of `claude plugin install` and `claude plugin marketplace add`
-// that take the next word as their value.
+// Options of `claude plugin install`, `enable` and `marketplace add` that
+// take the next word as their value.
 const PLUGIN_VALUED_OPTIONS = new Set(["--accept-command", "--config", "--marketplace", "-s", "--scope"]);
 
 /**
- * What a `claude plugin install|i <plugin>` or `claude plugin marketplace
- * add <source>` brings in, run directly or through npx, pnpx or bunx:
- * { kind: "plugin"|"marketplace", plugin, source }, or null for any other
- * command and for -h or --help. `install --marketplace <source>` adds
- * that marketplace first. --sparse takes every word up to the next option.
+ * What a `claude plugin install|i <plugin>`, `claude plugin enable
+ * <plugin>` or `claude plugin marketplace add <source>` brings in, run
+ * directly or through npx, pnpx or bunx: { kind: "plugin"|"enable"|
+ * "marketplace", plugin, source }, or null for any other command and for
+ * -h or --help. `enable` writes enabledPlugins in a settings file (BUG-090).
+ * `install --marketplace <source>` adds that marketplace first. --sparse
+ * takes every word up to the next option.
  */
 function pluginFetch(name, args) {
   let rest = args;
@@ -1080,8 +1082,9 @@ function pluginFetch(name, args) {
   } else if (name !== "claude") return null;
   if (rest[0] !== "plugin" && rest[0] !== "plugins") return null;
   const install = rest[1] === "install" || rest[1] === "i";
-  if (!install && !(rest[1] === "marketplace" && rest[2] === "add")) return null;
-  const own = rest.slice(install ? 2 : 3);
+  const enable = rest[1] === "enable";
+  if (!install && !enable && !(rest[1] === "marketplace" && rest[2] === "add")) return null;
+  const own = rest.slice(install || enable ? 2 : 3);
   if (own.some((a) => a === "-h" || a === "--help")) return null;
   const operands = [];
   let source = null;
@@ -1096,6 +1099,7 @@ function pluginFetch(name, args) {
       k++;
     } else if (!a.startsWith("-")) operands.push(a);
   }
+  if (enable) return { kind: "enable", plugin: operands[0] ?? null, source: null };
   return install
     ? { kind: "plugin", plugin: operands[0] ?? null, source }
     : { kind: "marketplace", plugin: null, source: operands[0] ?? null };
@@ -4723,8 +4727,8 @@ function pathLikeWords(text) {
  *   with `to` the paths the step names or null when one is not spelled
  *   out (Lex decision P1), and with `own` set for the step that brings
  *   the content in itself, into a place that is not spelled out;
- *   `plugins`, what each `claude plugin install` or `claude plugin
- *   marketplace add` in the command brings (pluginFetch()); `ownerClears`,
+ *   `plugins`, what each `claude plugin install`, `enable` or `marketplace
+ *   add` in the command brings (pluginFetch()); `ownerClears`,
  *   each `guardian plugin clear` it runs (runsOwnerClear()); all are made
  *   here when absent
  * @returns {Map<string, { sources: Set<string>, append: boolean }>}
@@ -6278,6 +6282,25 @@ function mcpPosture(...layers) {
   return posture;
 }
 
+/**
+ * The plugins the settings enable and the marketplaces they add (BUG-090),
+ * settings.local.json overriding settings.json key by key as Claude Code
+ * layers them. A plugin counts as enabled for any value but false, so a
+ * value of an unexpected type is judged, not skipped.
+ * @returns {{ plugins: Set<string>, marketplaces: Map<string, string> }} marketplaces: name -> canonical entry
+ */
+function pluginPosture(...layers) {
+  const enabled = new Map();
+  const marketplaces = new Map();
+  const entries = (value) => (value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : []);
+  for (const settings of layers) {
+    if (!settings) continue;
+    for (const [key, value] of entries(settings.enabledPlugins)) enabled.set(key, value !== false);
+    for (const [name, entry] of entries(settings.extraKnownMarketplaces)) marketplaces.set(name, canonicalJson(entry));
+  }
+  return { plugins: new Set([...enabled].filter(([, on]) => on).map(([key]) => key)), marketplaces };
+}
+
 /** Guardian's standing across settings.json and settings.local.json together. */
 function guardianPosture(projectText, localText, root, tools) {
   const project = parseSettings(projectText);
@@ -6297,6 +6320,7 @@ function guardianPosture(projectText, localText, root, tools) {
     coverage,
     commands:        settingsCommands(local, root, settingsCommands(project, root, new Map())),
     mcp:             mcpPosture(project, local),
+    plugins:         pluginPosture(project, local),
     disableAllHooks: project?.disableAllHooks === true || local?.disableAllHooks === true,
     // Claude Code passes env to every hook it runs: NODE_OPTIONS can preload
     // a script that exits 0, CLAUDE_PROJECT_DIR moves the root. Guardian
@@ -6388,6 +6412,15 @@ function settingsWeakening(absPath, after) {
   }
   for (const [key, name] of now.mcp.servers) {
     if (!was.mcp.servers.has(key)) reasons.push(`mcpServers "${safeEcho(name, 40)}" is added or changed: a server is a command Claude Code runs, which Guardian cannot judge`);
+  }
+  const plugins = [...now.plugins.plugins].filter((key) => !was.plugins.plugins.has(key));
+  if (plugins.length > 0) {
+    reasons.push(`enabledPlugins turns on ${plugins.map((k) => `"${safeEcho(k, 60)}"`).join(", ")}: a plugin's skills, commands, hooks and MCP servers then load in every session that reads this file, and Guardian has not checked them`);
+  }
+  for (const [name, entry] of now.plugins.marketplaces) {
+    if (was.plugins.marketplaces.get(name) !== entry) {
+      reasons.push(`extraKnownMarketplaces "${safeEcho(name, 40)}" is added or its source changed: Claude Code then offers and installs plugins from it, code Guardian has not checked`);
+    }
   }
   if (now.env !== was.env) reasons.push("the env block changes, and every hook Claude Code runs gets those variables (NODE_OPTIONS can preload code into the hook)");
   for (const key of guarded) {
@@ -6717,7 +6750,9 @@ process.stdin.on("end", () => {
       const what = kind === "plugin"
         ? `installs the plugin ${safeEcho(plugin ?? "(not named)", 80)}` +
           (source ? ` from the marketplace at ${safeEcho(source, 120)}, which it adds first,` : "")
-        : `adds the plugin marketplace at ${safeEcho(source ?? "(not named)", 120)}`;
+        : kind === "enable"
+          ? `enables the plugin ${safeEcho(plugin ?? "(not named)", 80)} in a settings file`
+          : `adds the plugin marketplace at ${safeEcho(source ?? "(not named)", 120)}`;
       record(confirmOrDeny,
         `${TAG} This command ${what} through Claude Code's plugin CLI. A plugin brings skills, commands, hooks and MCP ` +
         `servers that run with your rights, and Guardian cannot read them before they land. Approve only if you know ` +

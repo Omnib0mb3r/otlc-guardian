@@ -3394,6 +3394,137 @@ describe("BUG-002: AGT-003, committed settings switch Guardian's hooks off", () 
 });
 
 // ---------------------------------------------------------------------------
+// BUG-090, AGT-003: committed settings enable a plugin or add a marketplace
+// ---------------------------------------------------------------------------
+
+const MARKET_SOURCE = { source: "github", repo: "owner/repo" };
+
+/** The audit run as CI runs it: text report and exit code with --fail-on-error, plus the JSON findings. */
+function auditRun(dir) {
+  const text = spawnSync("node", [AUDIT_SCRIPT, dir, "--fail-on-error"], { encoding: "utf8", shell: false });
+  return { status: text.status, report: `${text.stdout}${text.stderr}`, json: runAuditOn(dir) };
+}
+
+describe("BUG-090: AGT-003, committed settings enable a plugin or add a marketplace", () => {
+  test("a plugin enabled in settings.json is a MEDIUM finding on its line, and --fail-on-error passes", () => {
+    const dir = makeProject({ ".claude/settings.json": json({ model: "opus", enabledPlugins: { "bughunter@bh-market": true } }) });
+    try {
+      const { status, report, json: out } = auditRun(dir);
+      const hits = findingsFor(out, "AGT-003");
+      assert.equal(hits.length, 1, JSON.stringify(hits));
+      assert.equal(hits[0].severity, "MEDIUM");
+      assert.equal(hits[0].line, 4);
+      assert.match(hits[0].content, /bughunter@bh-market/);
+      assert.equal(status, 0, report);
+      assert.match(report, /MEDIUM \(1\)[\s\S]*\[AGT-003\][\s\S]*bughunter@bh-market/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a marketplace source in settings.json is a HIGH finding on its line, and --fail-on-error fails", () => {
+    const dir = makeProject({ ".claude/settings.json": json({ extraKnownMarketplaces: { "bh-market": { source: MARKET_SOURCE } } }) });
+    try {
+      const { status, report, json: out } = auditRun(dir);
+      const hits = findingsFor(out, "AGT-003");
+      assert.equal(hits.length, 1, JSON.stringify(hits));
+      assert.equal(hits[0].severity, "HIGH");
+      assert.equal(hits[0].line, 3);
+      assert.match(hits[0].content, /bh-market/);
+      assert.match(hits[0].content, /owner\/repo/);
+      assert.equal(status, 1, report);
+      assert.match(report, /HIGH \(1\)[\s\S]*\[AGT-003\][\s\S]*bh-market/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("both in one file: each under its own severity", () => {
+    const dir = makeProject({ ".claude/settings.json": json({
+      enabledPlugins: { "bughunter@bh-market": true, "notes@bh-market": false },
+      extraKnownMarketplaces: { "bh-market": { source: MARKET_SOURCE } },
+    }) });
+    try {
+      const { status, json: out } = auditRun(dir);
+      const hits = findingsFor(out, "AGT-003").map((h) => `${h.severity} ${/bughunter|notes|bh-market/.exec(h.content)?.[0]}`).sort();
+      assert.deepEqual(hits, ["HIGH bh-market", "MEDIUM bughunter"]);
+      assert.equal(status, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const [name, settings] of [
+    ["a plugin set to false", { enabledPlugins: { "bughunter@bh-market": false } }],
+    ["an empty enabledPlugins", { enabledPlugins: {} }],
+    ["a marketplace entry with no source", { extraKnownMarketplaces: { "bh-market": {} } }],
+  ]) {
+    test(`silent: ${name}`, () => {
+      assert.deepEqual(agtFindings({ ".claude/settings.json": json(settings) }, "AGT-003"), []);
+    });
+  }
+
+  // These two keys are judged in a settings.local.json the audit reads
+  // even when git keeps it out: Claude Code loads it on that machine.
+  const inGitRepo = (files) => {
+    const dir = makeProject(files);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    spawnSync("git", ["add", "-A"], { cwd: dir });
+    return dir;
+  };
+  test("a gitignored settings.local.json: its plugin and marketplace count, its disableAllHooks does not", () => {
+    const dir = inGitRepo({ ".gitignore": ".claude/settings.local.json\n", ".claude/settings.json": json({ model: "opus" }) });
+    try {
+      writeFileSync(path.join(dir, ".claude", "settings.local.json"), json({
+        disableAllHooks: true,
+        enabledPlugins: { "bughunter@bh-market": true },
+        extraKnownMarketplaces: { "bh-market": { source: MARKET_SOURCE } },
+      }));
+      const hits = findingsFor(runAuditOn(dir), "AGT-003");
+      assert.ok(hits.every((h) => h.file.replace(/\\/g, "/").endsWith(".claude/settings.local.json")), JSON.stringify(hits));
+      assert.deepEqual(hits.map((h) => h.severity).sort(), ["HIGH", "MEDIUM"], JSON.stringify(hits));
+      assert.ok(!hits.some((h) => /disableAllHooks/.test(h.content)), JSON.stringify(hits));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// A finding's severity is its rule's unless the check that made it says
+// otherwise; every finding carries it, and the report and the exit code
+// read it there.
+describe("BUG-090: a finding's severity defaults to its rule's", () => {
+  test("every finding of a mixed project carries its rule's severity", () => {
+    const dir = makeProject({
+      ".claude/settings.json": json({ disableAllHooks: true }),
+      "src/config.js": "export const API = 'http://localhost:3000';\n",
+      "src/app.js": "try { run(); } catch (e) {}\nconsole.log('x');\n",
+    });
+    try {
+      const { json: out } = auditRun(dir);
+      assert.ok(out.findings.length >= 3, JSON.stringify(out.findings.map((f) => f.rule.id)));
+      for (const f of out.findings) assert.equal(f.severity, f.rule.severity, `${f.rule.id} at ${f.file}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a checkFn finding with no severity of its own (disableAllHooks) is HIGH and fails --fail-on-error as before", () => {
+    const dir = makeProject({ ".claude/settings.json": json({ disableAllHooks: true }) });
+    try {
+      const { status, report, json: out } = auditRun(dir);
+      const hits = findingsFor(out, "AGT-003");
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].severity, "HIGH");
+      assert.equal(status, 1, report);
+      assert.match(report, /0 CRITICAL · 1 HIGH · 0 MEDIUM · 0 LOW/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // BUG-002, AGT-001: a Base44 agent may write a high-risk entity
 // ---------------------------------------------------------------------------
 //
