@@ -8141,6 +8141,7 @@ describe("PreToolUse hook - a child session started without Guardian's hooks ask
     ["$env:CLAUDE_CODE_SAFE_MODE = \"1\"; claude -p hi", "PowerShell"],
     ["$env:CLAUDE_CODE_SIMPLE=\"1\"", "PowerShell"],
     ["[Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')", "PowerShell"],
+    ["Set-Item env:CLAUDE_CODE_SAFE_MODE -Value 1; claude -p hi", "PowerShell"],
   ]) {
     asks(`a hook switch set, asks${tool ? ` (${tool})` : ""}: ${command}`, command, [WITHOUT, "CLAUDE_CODE_"], { tool });
   }

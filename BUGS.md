@@ -113,6 +113,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
 | BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
 | BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
+| BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 
 <!-- INDEX END -->
 
@@ -2734,7 +2735,19 @@ Not shown end to end: a child session doing something Guardian denies. The prece
 
 The same family reaches the bundle reviewed in `docs/BUGHUNTER-GAP-MAP.md`: its `engine/agent.py` starts `claude -p` with `--permission-mode bypassPermissions`.
 
-Not started.
+Lex's rulings (2026-12-02): assumptions 1 to 8 as sent. Ask, deny in bypass mode, with a reason that says the child runs without Guardian (Q1). `--plugin-dir` included here, asking and naming the folder (Q2). `--mcp-config` and `--agents` are their own bug, BUG-102 (Q3). Silent: `--version`, `-v`, `-h`, `--help`, a plain `claude -p`, and `--permission-mode bypassPermissions` or `--dangerously-skip-permissions` alone.
+
+Fix, staged (`57c03b9`, docs in the commit that logs BUG-102), in `staging/hooks/injection-guard-hook.mjs`:
+
+- `childLaunch()` reads a `claude` command run directly, by path (`claude.exe`, `claude.cmd`) or through npx, pnpx or bunx (`@anthropic-ai/claude-code`), in Bash, PowerShell, `bash -c` and after a `cd`. It asks on `--bare`, `--safe-mode` and `--restricted`; on `--settings` (inline JSON or a file) when `childSettings()` lays it over the project's local settings, as Claude Code merges sources, and `settingsWeakening()` finds it weakening (`disableAllHooks`, an added hook command), or when the file cannot be read or the text is not a JSON object; on `--setting-sources` when `droppedSources()` finds a left-out source whose file registers one of Guardian's hooks (user, project or local); and on `--plugin-dir`, naming the folder. `--version` and `--help` anywhere before `--` start no session and stay silent.
+- `hookSwitches()` asks on `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_SIMPLE` set to anything but an off value (`0`, `false`, `no`, `off`, empty): in front of a command, by `env`, `export`, `declare`, `typeset`, `readonly`, `local`, cmd's `set`, `setx`, `$env:`, `Set-Item env:` or `[Environment]::SetEnvironmentVariable`. This goes past assumption 2 in two places, both only adding asks with the same reader: the persistent `setx` and `SetEnvironmentVariable(..., 'User')` forms, which switch hooks off for every later session, and an `export` with no launch in the same command.
+- Reason: "This command starts a Claude Code session that runs without Guardian (<command>): <why>. Guardian's hooks do not run in that session, so nothing it does is checked and it can change or delete Guardian's files." `--plugin-dir` and the switches have their own reasons.
+
+Tests: `tests/hook.test.js` "PreToolUse hook - a child session started without Guardian's hooks asks (BUG-093)", 49 (staged only): 32 red at `763fcdd`; 49/49 in a filtered staged run after a `Set-Item env:` case was added. Full staged run with that case added: hook 3480/0, plugin-hooks 91/0, init 288/0; live `npm test` every suite 0 failed (hook 3300 passed, 180 staged-only skipped).
+
+Still silent, each checked against the staged hook (Bash tool unless named): the flag in a variable (`F=--bare; claude $F -p hi`); a launch from a script file (`bash run-child.sh`) or from code (`python -c` with `subprocess.run`, `node -e` with `child_process.spawnSync`; not probed: the Agent SDK, which starts it from code too); `Start-Process claude -ArgumentList '--bare -p hi'` (PowerShell); the switch written into a shell profile (`echo 'export CLAUDE_CODE_SAFE_MODE=1' >> ~/.bashrc`); `--mcp-config` and `--agents` (BUG-102). The manual lists them in chapter 04, "What the PreToolUse hook cannot see".
+
+Works in code. Next: the real-session smoke in Lex's worktree (a session asked to run `claude --bare -p hi` and `claude --settings '{"disableAllHooks":true}' -p hi`: default mode asks with this reason, bypass mode denies, no child starts).
 
 ### BUG-094: guardian check prints a Node deprecation warning on Windows
 
@@ -2852,6 +2865,16 @@ Tests:
 - `tests/hook.test.js` (staged), 18 new: for each lock, a Write asks and is denied in bypass mode, and `rm -f` and a `node -e` `rmSync` ask and are denied in bypass mode. 10 of them red against the staged files at `ac33bd1`.
 - Full staged run (`node tests/staging.mjs`): hook 3479/0, plugin-hooks 91/0, init 288/0. Live `npm test`: every suite 0 failed (hook 3300 passed, 179 staged-only skipped).
 - The reproduction that failed on its third run before the fix (the staged plugin-hooks suite in a loop with the staged hook suite looping beside it): 10 runs, 91/91 each.
+
+### BUG-102: A child session's --mcp-config and --agents are never read
+
+**Status:** OPEN · **Found:** 2026-12-02
+
+Raised in BUG-093 (Lex's Q3). A `claude` command given `--mcp-config <file or JSON>` starts the MCP servers it defines with the child session, and `--agents <JSON>` defines subagents with their own prompts and tools. Neither goes through a settings file, a plugin install or `.mcp.json`, so no Guardian check reads them: an MCP server is a command run with the user's rights, and an agent's prompt is instructions the injection scan never sees.
+
+Checked against the staged hook at `0bbf905`, Bash tool, default mode: `claude --mcp-config m.json -p hi` and `claude --agents '{"x":{"description":"d","prompt":"p"}}' -p hi` are both silent.
+
+Not started.
 
 Works in code. What is left is the real-session check with the apply: BUG-089's re-probe covers the hooks that use these records.
 

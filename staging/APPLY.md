@@ -669,7 +669,7 @@ Behavior a user will notice after the apply:
 
 | Staged file | Live file | Change |
 |---|---|---|
-| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install`, `enable` and `marketplace add` (ask; deny in bypass mode); asks on a settings write that enables a plugin or adds a marketplace (BUG-090); asks on a command that runs code it downloads, clones or unpacks, naming the step that fetched it and the step that runs it (BUG-091); denies `guardian plugin clear` and writes to `cleared.json` and `digests.json`; asks on a write or delete under `notices/` and of each record's lock (`baselines.json.lock`, `cleared.json.lock`, `digests.json.lock`; BUG-101); guards the three new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder; reads a UserPromptSubmit registration with any matcher as unchanged |
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads `claude plugin install`, `enable` and `marketplace add` (ask; deny in bypass mode); asks on a settings write that enables a plugin or adds a marketplace (BUG-090); asks on a command that runs code it downloads, clones or unpacks, naming the step that fetched it and the step that runs it (BUG-091); asks on a `claude` launch that runs without Guardian's hooks or with `--plugin-dir`, and on a command that sets `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_SIMPLE` (BUG-093); denies `guardian plugin clear` and writes to `cleared.json` and `digests.json`; asks on a write or delete under `notices/` and of each record's lock (`baselines.json.lock`, `cleared.json.lock`, `digests.json.lock`; BUG-101); guards the three new hooks, `security/plugin-clearance.js` and the `otlc-guardian` folder in Claude Code's config folder; reads a UserPromptSubmit registration with any matcher as unchanged |
 | `staging/security/claude-settings.js` | `security/claude-settings.js` | `REQUIRED_HOOK_REGISTRATIONS` gains ConfigChange (`user_settings`, `project_settings`, `local_settings`), SessionStart (`startup`) and UserPromptSubmit (any matcher) |
 | `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` | new |
 | `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` | new |
@@ -687,6 +687,7 @@ Behavior a user will notice after the apply:
 | BUG-089 | 679f185 | SessionStart hook, prompt hook, clearance | a plugin's folders are listed, digested and checked with `pluginFolder` (`security/inbound`, not protected, in `95ed5b7`), leaving Claude Code's `.in_use/<pid>` session markers out; another `.in_use` shape holds as `plugin-in-use-unexpected`; marketplace folders unchanged; the notice names the settings file without parentheses |
 | BUG-090 | f624701 | hook | `settingsWeakening()` asks (deny in bypass mode) when a Write, Edit or MultiEdit turns a plugin on in `enabledPlugins` or adds or changes an `extraKnownMarketplaces` entry (`pluginPosture()`); `pluginFetch()` reads `claude plugin enable` with the same ask. The AGT-003 side and per-finding severity are in `security/03-audit.js` (not protected, live) |
 | BUG-091 | 4f5262a | hook | `runsFetched()` asks (deny in bypass mode) when a step runs a file the same command downloads, clones or unpacks (as a program, or through a shell, an interpreter, `source`, `powershell -File` or `cmd /c`), or hands that content to a shell, an interpreter or `Invoke-Expression` on stdin, through `<( )` or in a substitution (`curl URL \| bash`, `iwr URL \| iex`, `sh -c "$(curl URL)"`) |
+| BUG-093 | 57c03b9 | hook | `childLaunch()` asks (deny in bypass mode) on a `claude` command, direct, by path or through npx, pnpx or bunx, with `--bare`, `--safe-mode`, `--restricted`, a `--settings` file or JSON that `settingsWeakening()` finds weakening over the project's local settings (or that cannot be read), a `--setting-sources` list leaving out a source that registers Guardian, or `--plugin-dir` (named); `hookSwitches()` asks on `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_SIMPLE` set by prefix, `env`, `export` and its like, `setx`, `$env:`, `Set-Item env:` or `[Environment]::SetEnvironmentVariable`. `--version`, `--help` and a plain `claude -p` stay silent |
 | BUG-101 | 8a3f559 | clearance, SessionStart hook, hook | `updateJson()` changes `baselines.json`, `cleared.json` and `digests.json` under the record's lock (`<record>.lock`, created exclusively; taken over after 10 s as left by a dead process; a wait past 15 s throws, naming the lock); a record that cannot be read throws instead of being overwritten; the rename is retried on EPERM, EACCES and EBUSY. SessionStart turns a baseline it cannot write into a note and still lists. The hook asks (deny in bypass mode) on a write or delete of a lock |
 
 Order: the three `security/` files first, then the hooks, so no hook
@@ -760,6 +761,12 @@ after `guardian update`:
   download into a shell or `iex`, asks first, and is denied in bypass
   mode. Downloading the script, reading it and running it in a later
   command is not asked about.
+- An agent starting a second Claude Code session with `--bare`,
+  `--safe-mode`, `--restricted`, a `--settings` that turns hooks off, a
+  `--setting-sources` list without Guardian's source, or `--plugin-dir`,
+  or setting `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_SIMPLE`, is asked
+  about, saying the session runs without Guardian, and denied in bypass
+  mode. A plain `claude -p` is not asked about.
 
 ## Before
 
