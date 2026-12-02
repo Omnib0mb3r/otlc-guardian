@@ -4934,6 +4934,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.ownerClears ??= [];
   found.runs ??= [];
   found.localRuns ??= [];
+  // PowerShell variables a fetch filled ($s = irm URL), by name, each with that step (BUG-110).
+  found.fetchedVars ??= new Map();
   found.launches ??= [];
   found.switches ??= [];
   // Which step brought what, for the reason (BUG-091): each fetched path
@@ -5015,7 +5017,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
    */
   const marked = (file) => isMarked(found.inbound, file);
   /** The step that brought code runsFetched() found run: { file } by the nearest folder or file it wrote, { stdin } by the last step that printed it. */
-  const fetchedBy = (from) => (from.stdin ? found.stdoutFetch : fetchStepOf(found.fetchOf, from.file));
+  const fetchedBy = (from) => from.step ?? (from.stdin ? found.stdoutFetch : fetchStepOf(found.fetchOf, from.file));
   /** Whether a folder holds such a path below it. */
   const holds = (folder) => [...found.inbound].some((key) => key.startsWith(`${fold(folder).replace(/\/$/, "")}/`));
   /** Whether this command has unpacked, cloned or downloaded anything so far. */
@@ -5029,7 +5031,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
   const fetchedIn = (source) => fetched(source) || inbound(source);
   const ctx = { add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5038,6 +5040,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // stages before it have marked what they fetch (BUG-109).
   ctx.substituted = subs.flatMap((sub) => outputOf(sub, cwd));
   const inboundBefore = found.inbound.size;
+  const scriptsFromStrings = []; // [scriptblock]::Create(X) and its like, X not spelled out
   if (dialect === "powershell") {
     // [IO.File]::WriteAllText('CLAUDE.md', ...): the path is an argument
     // of a .NET call, so every path-like word in the call counts.
@@ -5071,10 +5074,16 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // .InvokeScript('...') make or run a script from a string, as
     // Invoke-Expression does (re-probe 8, J8). A string that is not
     // spelled out cannot be read, and the command is then uncertain.
+    // A string that is fetched, or a variable a fetch filled, is code
+    // nobody read (BUG-110): judged after the stages, which fill them.
     for (const m of command.matchAll(PS_SCRIPT_FROM_STRING)) {
-      const literal = /^(['"])([\s\S]*)\1$/.exec(callArguments(command, m.index + m[0].length)?.[0] ?? "");
+      const argument = (callArguments(command, m.index + m[0].length)?.[0] ?? "").trim();
+      const literal = /^(['"])([\s\S]*)\1$/.exec(argument);
       if (literal) recurse(literal[2], cwd, "powershell");
-      else found.uncertain = true;
+      else {
+        found.uncertain = true;
+        scriptsFromStrings.push({ ran: `${m[0]}${argument})`, argument });
+      }
     }
   }
 
@@ -5195,6 +5204,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
   }
   finish(null);
+  for (const { ran, argument } of scriptsFromStrings) {
+    const variable = psVariable(argument);
+    if (variable !== null && found.fetchedVars.has(variable)) found.runs.push({ ran, from: found.fetchedVars.get(variable) });
+    else if (variable === null && outputOf(argument, cwd).some(fetchedIn)) found.runs.push({ ran, from: found.stdoutFetch });
+  }
   // A substitution is read before the stages around it, so what they
   // unpack is not marked yet when it is: it is read once more when they
   // marked something, for what it carries on (Lex decision P1).
@@ -5293,6 +5307,12 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
 
 const STDIN_PATH = /^\/dev\/(?:stdin|fd\/0)$/;
 
+/** A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null when the word is not one bare variable. */
+function psVariable(word) {
+  const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(word.trim());
+  return m ? (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "").toLowerCase() : null;
+}
+
 /**
  * Whether a step runs code this command downloads, clones or unpacks
  * (BUG-091): a file of that content run as a program (./install.sh,
@@ -5364,7 +5384,11 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
     const bare = name === "pwsh" ? powershellScript(args)?.positional : undefined;
     return bare ? fetchedFile(bare) : null;
   }
-  if (dialect === "powershell" && PS_EVALUATORS.has(name)) return fed;
+  if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
+    // iex $s, where a fetch filled $s earlier in the command (BUG-110).
+    const filled = args.map(psVariable).find((v) => v !== null && ctx.fetchedVars.has(v));
+    return filled ? { step: ctx.fetchedVars.get(filled) } : fed;
+  }
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
 }
 
@@ -5459,6 +5483,14 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const stdin = [...input.pipeIn, ...input.reads];
   const scripts = input.scripts ?? [];
   let words = allWords.filter((w) => w !== "");
+  // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
+  // in $s; a variable a fetch filled is remembered (BUG-110).
+  const psAssigned = ctx.dialect === "powershell" && words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
+  if (psAssigned !== null) {
+    const result = commandWrites(words.slice(2), dir, ctx, input);
+    if (result.out.some(ctx.fetchedIn)) ctx.fetchedVars.set(psAssigned, words.join(" "));
+    return result;
+  }
   // A PowerShell script block is code the stage runs: each is read as a
   // command of its own, with the stage's stdin (cost (c)).
   if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w))) {
