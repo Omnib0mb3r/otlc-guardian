@@ -105,7 +105,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-091 | SMOKE-TESTING | HIGH (install route): a download-then-run installer (`curl ... -o install.sh && bash install.sh`) is silent in bypass mode; the hook never reads the script it runs |
 | BUG-092 | SMOKE-TESTING | MEDIUM (install route): no plugin or marketplace fetch goes through `guardian inbound-check`, which already blocks the BugHunter bundle when run by hand |
 | BUG-093 | SMOKE-TESTING | HIGH: a child `claude` started with `--settings '{"disableAllHooks":true}'` (or a file holding it), `--setting-sources` without `project`, `--bare` or `--safe-mode` runs without Guardian's hooks, and the hook says nothing about the launch |
-| BUG-094 | OPEN | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
+| BUG-094 | IN-PROGRESS | LOW: `guardian check` on Windows prints Node's DEP0190 deprecation warning, from the Claude Code version check spawning `claude` with an argument array and `shell: true` |
 | BUG-095 | OPEN | MEDIUM: the audit walks gitignored `.worktrees/<name>/` checkouts, so a project that keeps its worktrees there fails `--fail-on-error` while one exists, on findings that are copies of its own files |
 | BUG-096 | OPEN | HIGH (install route): a script fetched in one tool call and run in a later one (`curl -o install.sh URL`, then `bash install.sh`) is silent; the hook never reads a local script it is about to run |
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
@@ -2763,7 +2763,7 @@ Status to SMOKE-TESTING; what remains is Lex's apply and its re-probe.
 
 ### BUG-094: guardian check prints a Node deprecation warning on Windows
 
-**Status:** OPEN · **Found:** 2026-12-01
+**Status:** IN-PROGRESS · **Found:** 2026-12-01
 
 `node bin/guardian.js check` in this repo on Windows (Node 24.22.1, Claude Code 2.1.330) ends with:
 
