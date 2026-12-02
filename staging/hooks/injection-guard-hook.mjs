@@ -1339,28 +1339,57 @@ function runWrapped(words) {
   const first = known >= 0 ? known : rest.findIndex((w) => !w.startsWith("-"));
   return first >= 0 ? rest.slice(first) : null;
 }
-// The options that hand an interpreter its program as text: -c (python),
-// -e (node, perl, ruby), -E (perl), -p (node), -r (php), --eval and
-// --print. A short one is read alone, at the end of a cluster (python
-// -Bc, perl -ne) and with the code stuck to it (python -c"code"); a long
-// one with the code after "=" as well (re-probe 6, G7).
-const INLINE_CODE_SHORT = /^-[A-Za-z]*?[cEepr]/;
+// The short options that hand an interpreter its program as text, by
+// interpreter: -c (python), -e (node, bun, perl, ruby), -E (perl), -p
+// (node, bun), -r (php); and --eval and --print. A short one is read
+// alone, at the end of a cluster (python -Bc, perl -ne) and with the code
+// stuck to it (python -c"code"); a long one with the code after "=" as
+// well (re-probe 6, G7).
+const INLINE_CODE_LETTERS = { python: "c", node: "ep", bun: "ep", perl: "eE", ruby: "e", php: "r" };
 const INLINE_CODE_LONG  = /^--(?:eval|print)(?:=|$)/;
+// Short options that take a value, the rest of the word or the next one
+// (python -W ignore, -Wignore; perl -Mstrict; ruby -r./x), so a letter
+// after them is no option (BUG-121). Perl's -l and -0 take digits only.
+const VALUE_LETTERS = { python: "WXQ", node: "rC", bun: "r", perl: "MmIxdDFi", ruby: "rICEFWx", php: "cdfzt" };
+const DIGIT_LETTERS = { perl: "l0" };
 
 /**
  * The inline code an interpreter is given, or null when it is given none:
  * what is stuck to the first inline-code option and every word after it.
- * Which letters of a cluster are options and which are the value of one
- * differs by interpreter, so the reading is the wide one: `ruby
- * -rfileutils -e CODE` gives "fileutils -e CODE", which holds the code.
- * `deno eval CODE` names its code by a subcommand.
+ * Options are read letter by letter for that interpreter, up to the
+ * script, a module (python -m) or "--". `deno eval CODE` names its code
+ * by a subcommand.
  */
 function inlineCode(name, args) {
-  if (name === "deno" && args[0] === "eval") return args.slice(1).join(" ");
-  const k = args.findIndex((a) => INLINE_CODE_SHORT.test(a) || INLINE_CODE_LONG.test(a));
-  if (k < 0) return null;
-  const stuck = args[k].startsWith("--") ? args[k].split("=").slice(1).join("=") : args[k].replace(INLINE_CODE_SHORT, "");
-  return [stuck, ...args.slice(k + 1)].join(" ");
+  const family = INTERPRETER_FAMILY[name] ?? name;
+  if (family === "deno" && args[0] === "eval") return args.slice(1).join(" ");
+  const inline = INLINE_CODE_LETTERS[family] ?? "";
+  const valued = VALUE_LETTERS[family] ?? "";
+  const digits = DIGIT_LETTERS[family] ?? "";
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--" || a === "-" || !a.startsWith("-")) return null;
+    if (INLINE_CODE_LONG.test(a)) return [a.split("=").slice(1).join("="), ...args.slice(k + 1)].join(" ");
+    if (a.startsWith("--")) {
+      const option = a.split("=")[0];
+      if (!a.includes("=") && (INTERPRETER_PRELOADS[family]?.test(option) || INTERPRETER_VALUES[family]?.test(option))) k++;
+      continue;
+    }
+    for (let j = 1; j < a.length; j++) {
+      const letter = a[j];
+      if (inline.includes(letter)) return [a.slice(j + 1), ...args.slice(k + 1)].join(" ");
+      if (family === "python" && letter === "m") return null;
+      if (digits.includes(letter)) {
+        while (/\d/.test(a[j + 1] ?? "")) j++;
+        continue;
+      }
+      if (valued.includes(letter)) {
+        if (j === a.length - 1) k++;
+        break;
+      }
+    }
+  }
+  return null;
 }
 const POWERSHELLS       = new Set(["powershell", "pwsh"]);
 
@@ -5393,8 +5422,11 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
   if (INTERPRETERS.has(name)) {
     const { preloads, script, module } = interpreterOperands(name, args);
     for (const file of preloads) {
-      const run = /[\\/]/.test(file) ? fetchedFile(file) : null;
-      if (run) return run;
+      // ruby -r./x loads ./x.rb.
+      for (const candidate of name === "ruby" && !path.extname(file) ? [file, `${file}.rb`] : [file]) {
+        const run = /[\\/]/.test(candidate) ? fetchedFile(candidate) : null;
+        if (run) return run;
+      }
     }
     if (inlineCode(name, args) !== null) return null;
     if (module) {
@@ -5483,6 +5515,8 @@ const INTERPRETER_FAMILY = { python3: "python", py: "python" };
  */
 function interpreterOperands(name, args) {
   const family = INTERPRETER_FAMILY[name] ?? name;
+  // deno run x.js, bun run x.js: the subcommand comes before the script (BUG-121).
+  if ((family === "deno" || family === "bun") && args[0] === "run") return interpreterOperands(name, args.slice(1));
   const preloads = [];
   for (let k = 0; k < args.length; k++) {
     const a = args[k];

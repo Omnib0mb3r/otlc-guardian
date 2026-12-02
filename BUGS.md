@@ -132,7 +132,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-118 | OPEN | LOW (install route): a fetched file run by its bare name through `PATH` (`PATH=.:$PATH x.sh`) is silent |
 | BUG-119 | IN-PROGRESS | HIGH (install route): a file an earlier call fetched, fed to a shell or interpreter on stdin in a later call, is silent (`sh < install.sh`, `cat install.sh | bash`, `Get-Content dl.txt -Raw | iex`) |
 | BUG-120 | OPEN | MEDIUM (install route): close spellings of PowerShell fetched code in a variable are silent (`$s=irm URL;iex $s`, `$s = (irm URL)`, `$s | iex`, `iex ($s)`, `iex $(irm URL)`, `.DownloadString()`, `(iwr URL).Content`) |
-| BUG-121 | OPEN | MEDIUM (install route): interpreter options read as inline code hide the fetched script (`python -Wignore x.py`, `python -Xdev`, `python -E -s`, `perl -Mstrict x.pl`); `deno run x.js` and `bun run x.js` are silent |
+| BUG-121 | IN-PROGRESS | MEDIUM (install route): interpreter options read as inline code hide the fetched script (`python -Wignore x.py`, `python -Xdev`, `python -E -s`, `perl -Mstrict x.pl`); `deno run x.js` and `bun run x.js` are silent |
 | BUG-122 | IN-PROGRESS | MEDIUM (install route): more stdin forms of fetched content are silent (`| xargs -0 -I{} bash -c {}`, `| bash /proc/self/fd/0`, `| pwsh -`, `| powershell -Command -`) |
 | BUG-123 | OPEN | MEDIUM (install route): a write under `<config>/plugins/` spelled with `$HOME`, `$USERPROFILE`, `$env:USERPROFILE` or `$env:CLAUDE_CONFIG_DIR` is silent |
 | BUG-124 | OPEN | LOW: the transcripts folder removed through `$HOME` or `$env:USERPROFILE` is silent (`rm -rf $HOME/.claude/projects`) |
@@ -3162,7 +3162,7 @@ Not started.
 
 ### BUG-121: Interpreter options read as inline code hide the fetched script
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** IN-PROGRESS · **Found:** 2026-12-02
 
 Second re-probe at `d159242`, Q3. Bash, bypass, after `curl -so <file> URL` in the same command: `python -Wignore x.py`, `python -Xdev x.py`, `python -E -s x.py`, `perl -Mstrict x.pl`, `deno run x.js`, `deno run -A x.js`, `bun run x.js`, `ruby -r./x -e 1`. All silent; `python -W ignore x.py` denies.
 
@@ -3170,7 +3170,7 @@ Cause: `INLINE_CODE_SHORT` (`/^-[A-Za-z]*?[cEepr]/`) reads any short option hold
 
 Lex's triage (2026-12-02): fix.
 
-Not started.
+**Fix (staged, not applied).** `INLINE_CODE_SHORT` is replaced by a reading per interpreter in `inlineCode()`: `INLINE_CODE_LETTERS` (python `c`, node and bun `ep`, perl `eE`, ruby `e`, php `r`), `VALUE_LETTERS` that take the rest of the word or the next word, perl's `-l` and `-0` taking digits only, python `-m` ending the options, and the reading stops at the script or `--`. `interpreterOperands()` skips `deno run` and `bun run`; a ruby preload with no extension is checked as `<file>.rb` too. Tests "BUG-121: ...": the report's eight inputs, and silent `python -Wignore -c ...`, `perl -Mstrict -e ...`, `perl -lane ... data.txt`, `ruby -rjson -e ...`, `bun run build` and `python -c ... x.py` after fetching `x.py`; 8 of 14 red at `3099c9d`, 14 of 14 green. Full staged hook suite 3593 passed, 0 failed.
 
 ### BUG-122: More stdin forms of fetched content are silent
 
