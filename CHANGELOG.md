@@ -307,6 +307,14 @@ project (each project picks it up when `guardian update` is run there).
     only when its listing (file names, sizes, mtimes and ctimes, from the
     new `treeListing()` in `security/inbound`) changed since the last
     start, keeping the digests in `digests.json`.
+  - A plugin's folder is listed, digested and checked without the
+    `.in_use/<pid>` files Claude Code writes there for each running
+    session (the `pluginFolder` option of `treeListing()`, `treeDigest()`
+    and `checkInboundTree()`), which changed every plugin's digest at
+    every session start. Only a top-level `.in_use` folder of small
+    digit-named files is left out; any other shape counts in full and
+    holds as `plugin-in-use-unexpected`. Marketplace folders and
+    `guardian inbound-check` are unchanged.
   - The staged PreToolUse hook asks on `claude plugin install` and
     `claude plugin marketplace add` (deny in bypass mode), denies an agent
     running `guardian plugin clear` and denies writes to Guardian's

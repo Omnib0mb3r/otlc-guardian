@@ -685,6 +685,7 @@ Behavior a user will notice after the apply:
 | BUG-089 | 8aa8ef6 | not protected | `bin/guardian.js` registers, checks and lists the plugin hooks when they are installed; AGT-003 reads them |
 | BUG-089 | fe0a4f6 | hook, SessionStart hook, clearance | SessionStart reuses a folder's recorded digest while its listing (`treeListing()`, not protected) is unchanged, in `digests.json`; the hook denies writes to `digests.json` |
 | BUG-089 | cdbdd74 | hook, ConfigChange hook, new prompt hook, settings reader | each ConfigChange refusal left as a notice under `notices/<session_id>/` and shown by `prompt-notice.mjs` at the session's next prompt; UserPromptSubmit registered with no matcher; writes and deletes under `notices/` ask |
+| BUG-089 | 324c39d | SessionStart hook, prompt hook, clearance | a plugin's folders are listed, digested and checked with `pluginFolder` (`security/inbound`, not protected, in `95ed5b7`), leaving Claude Code's `.in_use/<pid>` session markers out; another `.in_use` shape holds as `plugin-in-use-unexpected`; marketplace folders unchanged; the notice names the settings file without parentheses |
 
 Order: the three `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:
