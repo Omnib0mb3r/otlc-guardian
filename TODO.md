@@ -91,3 +91,7 @@ DevNeural runs the weekly cycle as a scheduled job and files results; this repo 
 ## Chatbot build section for the OTLC-Design skill
 
 After the owner's Chatbot Security Stack Spec review: send Design System's brainstorm a short chatbot build section for the OTLC-Design skill (architecture pattern, refusal and confirm UX) that links to Guardian's spec (https://claude.ai/artifact/AeuM8oXCjiZb1Kae1cs6Dw) rather than copying it. Blocked on that review.
+
+## Audit rule: unguarded state transitions (the owner agreed 2026-11-10)
+
+First new rule after 1.5.0. Flag a status, role or paid field written from request data with no check of its current value. Ships with firing and silent tests, a `docs/coverage.md` row, a ch-audit entry, and a field guide on safe transitions (one allowed-transition table, checked server side).
