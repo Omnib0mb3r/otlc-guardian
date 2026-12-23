@@ -22,11 +22,13 @@
  *   plugins/known_marketplaces.json: { "<m>": { source, installLocation } }
  *
  * Guardian's own, under <config>/otlc-guardian/:
- *   cleared.json: { plugins: { "<p>@<m>": { digest, verdict, by, at } },
- *   marketplaces: { "<m>": ... } }, the folder digest a plugin or
+ *   cleared.json: { plugins: { "<p>@<m>": { digest, verdict, by, rules,
+ *   at } }, marketplaces: { "<m>": ... } }, the folder digest a plugin or
  *   marketplace was cleared at: by "guardian" on a clean verdict, or by
  *   "owner" through `guardian plugin clear` (ownerClear()), which keeps
  *   the verdict the owner overruled. An entry with no `by` is Guardian's.
+ *   `rules` is clearanceRules() when it was recorded: Guardian's verdict
+ *   stands only under the same rules, the owner's under any.
  *   baselines.json: { "<settings file>": { plugins, marketplaces } }, what
  *   each settings file held when it was last judged
  *   digests.json: { "<folder>": { listing, digest, pluginFolder } }, the
@@ -45,11 +47,12 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { checkInboundTree, treeDigest, treeListing } from "./inbound/index.js";
+import { RULESET_VERSION, checkInboundTree, treeDigest, treeListing } from "./inbound/index.js";
 
 const CASE_INSENSITIVE = process.platform === "win32" || process.platform === "darwin";
 
@@ -326,6 +329,36 @@ export function openDigestCache(env = process.env) {
   };
 }
 
+const RULE_SOURCE = /\.(?:m?js|ps1)$/;
+
+function ruleSources(dir) {
+  return readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .flatMap((e) => (e.isDirectory() ? ruleSources(path.join(dir, e.name)) : RULE_SOURCE.test(e.name) ? [path.join(dir, e.name)] : []));
+}
+
+/**
+ * The rules a folder check runs under, for the security folder at `dir`:
+ * the inbound ruleset and a digest of the source of every module the
+ * check loads (security/inbound and the scanner it reuses). Any change to
+ * what can produce a verdict gives a new value, with no version to bump.
+ */
+export function rulesOf(dir) {
+  const hash = createHash("sha256");
+  for (const file of [path.join(dir, "01-injection-guard.js"), ...ruleSources(path.join(dir, "inbound"))]) {
+    hash.update(path.relative(dir, file).split(path.sep).join("/")).update("\n").update(readFileSync(file)).update("\n");
+  }
+  return `${RULESET_VERSION}+${hash.digest("hex").slice(0, 16)}`;
+}
+
+let currentRules = null;
+
+/** The rules of the folder check this module runs. */
+export function clearanceRules() {
+  currentRules ??= rulesOf(path.dirname(fileURLToPath(import.meta.url)));
+  return currentRules;
+}
+
 function clearedFile(env) {
   return path.join(clearanceDir(env), "cleared.json");
 }
@@ -343,10 +376,25 @@ export function readCleared(env = process.env) {
   }
 }
 
-/** Whether a plugin or marketplace was cleared at this digest, by Guardian or by its owner. */
-export function isCleared(store, kind, key, digest) {
+/**
+ * How a plugin or marketplace at this digest stands in the record:
+ * "cleared" (by its owner, or by Guardian under the current rules),
+ * "rules-changed" (Guardian cleared these files under other rules, or
+ * before rules were recorded), "changed" (cleared at other files) or
+ * "never".
+ */
+export function clearanceOf(store, kind, key, digest) {
   const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
-  return isObject(entry) && entry.digest === digest && (entry.verdict === "clean" || entry.by === "owner");
+  if (!isObject(entry)) return "never";
+  if (entry.digest !== digest) return "changed";
+  if (entry.by === "owner") return "cleared";
+  if (entry.verdict !== "clean") return "never";
+  return entry.rules === clearanceRules() ? "cleared" : "rules-changed";
+}
+
+/** Whether a plugin or marketplace was cleared at this digest: by its owner, or by Guardian under the current rules. */
+export function isCleared(store, kind, key, digest) {
+  return clearanceOf(store, kind, key, digest) === "cleared";
 }
 
 function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
@@ -355,7 +403,7 @@ function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
       plugins: isObject(store.plugins) ? store.plugins : {},
       marketplaces: isObject(store.marketplaces) ? store.marketplaces : {},
     };
-    next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, at: now.toISOString() };
+    next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, rules: clearanceRules(), at: now.toISOString() };
     return next;
   });
 }
@@ -408,6 +456,34 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
   const { verdict, reasons } = checkFolders(kind, folders, digest, options);
   if (verdict === "clean") recordCleared(kind, key, digest, "clean", "guardian", env);
   return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false };
+}
+
+/**
+ * Why the SessionStart hook lists a plugin or marketplace, or null when
+ * it is cleared. One Guardian cleared under other rules is judged again
+ * now, and cleared again when still clean, unless `deadline` (a time in
+ * ms) has passed: the folder check reads every file, so a start after a
+ * rule change judges what fits and lists the rest.
+ * @param {{ digestOf?: (folders: string[], kind: string) => string, deadline?: number, env?: object, options?: object }} how
+ * @returns {string|null}
+ */
+export function sessionState(store, kind, key, folders, { digestOf = foldersDigest, deadline = Infinity, env = process.env, options = {} } = {}) {
+  if (folders.length === 0) return kind === "plugin" ? "not installed for this project" : "not fetched";
+  let digest;
+  try {
+    digest = digestOf(folders, kind);
+  } catch (error) {
+    return `its folder cannot be read (${printable(error.code ?? error.message, 60)})`;
+  }
+  const state = clearanceOf(store, kind, key, digest);
+  if (state === "cleared") return null;
+  if (state === "changed") return "changed since it was cleared";
+  if (state === "never") return "not cleared";
+  if (Date.now() >= deadline) return "cleared under older Guardian rules; judged again at the next session start";
+  const result = judge(kind, key, folders, env, options);
+  if (result.verdict === "clean") return null;
+  return `cleared under older Guardian rules, and the current rules ${result.verdict} it` +
+    (result.reasons.length > 0 ? `: ${result.reasons.slice(0, 3).join("; ")}` : "");
 }
 
 function missingReason(kind) {
