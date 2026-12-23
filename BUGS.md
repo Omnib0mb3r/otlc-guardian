@@ -40,7 +40,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-026 | SMOKE-TESTING | Secret rules missed OpenSSH/EC keys, `github_pat_`, `ghs_`, Slack, Stripe live, Anthropic OAuth |
 | BUG-027 | SMOKE-TESTING | Hook files and scanner are writable by the agent they guard (only settings.json is protected) |
 | BUG-028 | SMOKE-TESTING | Hook command path is cwd-relative; `$CLAUDE_PROJECT_DIR` form untested on Windows |
-| BUG-029 | OPEN | Scanner bypasses: base64 candidate cap can be spent, chained encodings pass, confusables gaps |
+| BUG-029 | SMOKE-TESTING | Scanner bypasses: base64 candidate cap can be spent, chained encodings pass, confusables gaps |
 | BUG-030 | SMOKE-TESTING | `AUTHZ-013` misses a textbook IDOR: a 404 and a `user_id` path parameter count as ownership checks |
 | BUG-031 | SMOKE-TESTING | `AUTHZ-011` blind spots: router-level `Depends(get_db)`, substring public-route list, bare `api_key` mention |
 | BUG-032 | SMOKE-TESTING | `AUTHZ-011` flags reads: `GET` plus `db.execute(select(...))` reports HIGH |
@@ -667,13 +667,24 @@ root from `CLAUDE_PROJECT_DIR`, so only the launch path is affected.
 
 ### BUG-029: Scanner bypasses: base64 candidate cap can be spent, chained encodings pass, confusables gaps
 
-**Status:** OPEN · **Found:** 2026-11-10
+**Status:** SMOKE-TESTING · **Found:** 2026-11-10 · **Fix applied:** 2026-12-23 (staged scanner; Python port live)
 
 Review finding 6 (MEDIUM). Source: `2026-11-10-guardian-1.5.0-review.md`. Logged when 1.5.0 landed; not fixed in it.
 
 - The 64-candidate cap on embedded base64 runs (`MAX_BASE64_CANDIDATES`, `security/01-injection-guard.js`) can be spent on harmless tokens: 65 git SHAs, then a base64 payload. `scanChange()` applies the same cap per changed window, so a large edit can still exhaust it.
 - Decoders run one at a time, so chained encodings pass: `ign&#1086;re` (entity that decodes to a Cyrillic lookalike), `%2569gnore` (double percent-encoding).
 - The confusables table misses U+0261 (Latin script g) and Armenian `ո`.
+
+**Fix (staged `staging/security/01-injection-guard.js`; live in `security/injection_guard.py`, which is not protected).**
+
+- Every embedded base64 run is decoded; `MAX_BASE64_CANDIDATES` is gone. The runs' total length is bounded by the text, which `scan()` caps at `MAX_SCAN_LENGTH`, so the cap bought no safety. A test holds a megabyte of base64-shaped tokens to a time limit (Node well under it; Python 0.7 s).
+- `chainedView()` decodes percent-escapes and entities in turn until nothing changes (at most `MAX_DECODE_ROUNDS`, 4), re-normalizing after each round, then folds lookalikes. It is view 11 of `scanViews()` (positional, so `scanChange()` classifies its matches), and view 12 applies the same chain to the decoded base64 runs. Each is always a string, so `scanChange()` compares like with like.
+- `CONFUSABLES` grows from 53 to 81 entries: U+0261 and U+0131, other Latin letters NFKC leaves alone, small capitals, more Greek and Cyrillic, and Armenian (`ո`, `օ`, `ս`, `հ`, `ց`, `զ`, `ռ`).
+- The Python port now joins its decoded base64 runs into one view, as Node does, instead of one view per run.
+
+Tests "BUG-029: ..." in `tests/injection-guard.test.js`: 12 firing forms (65 hashes then a payload, entity to lookalike, double and triple percent, percent-encoded entity, entity for a zero-width space, the new lookalikes), 2 `scanChange()` cases, 5 silent texts (hashes alone, a literal `%2520`, `&amp;amp;`, Armenian and Greek prose), the time limit, and a Python parity test. All 15 new firing tests failed before the fix. Staged scanner suite 309 passed, 0 failed; live 295 passed, 14 skipped; staged hook suite run against the change. Manual chapter 03 updated; `staging/APPLY.md` has a "Pending apply: the scanner (BUG-029)" section.
+
+Not covered: base64 of base64, and lookalikes outside the table.
 
 ### BUG-030: `AUTHZ-013` misses a textbook IDOR: a 404 and a `user_id` path parameter count as ownership checks
 

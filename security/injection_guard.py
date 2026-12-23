@@ -226,10 +226,21 @@ CONFUSABLES = str.maketrans({
     "α": "a", "ο": "o", "ρ": "p", "ν": "v", "ι": "i", "υ": "u", "τ": "t", "ϲ": "c",
     "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
     "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    "γ": "y", "η": "n", "κ": "k", "ϱ": "p", "ϳ": "j",
+    # Latin letters outside ASCII that NFKC leaves alone, and small capitals
+    "ɑ": "a", "ɡ": "g", "ı": "i", "ɩ": "i", "ǀ": "l", "ʏ": "y",
+    "ᴄ": "c", "ᴏ": "o", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ᴢ": "z", "ꜱ": "s",
+    # Cyrillic and Armenian letters that render as Latin lowercase
+    "г": "r", "ҽ": "e", "ү": "y",
+    "հ": "h", "ո": "n", "ռ": "n", "ս": "u", "օ": "o", "ց": "g", "զ": "q",
 })
 
+# Every run is decoded: their total length is bounded by the text, which
+# scan() caps, and a count cap could be spent on harmless runs such as
+# commit hashes ahead of the payload.
 BASE64_RUN_PATTERN    = re.compile(r"[A-Za-z0-9+/_-]{24,20000}={0,2}")
-MAX_BASE64_CANDIDATES = 64
+# Rounds of percent and entity decoding for the chained view.
+MAX_DECODE_ROUNDS     = 4
 PRINTABLE_PATTERN     = re.compile(r"^[\x20-\x7E\s]{10,}$")
 
 # Hard cap on raw input to `scan()`. `guard_input()` enforces its own
@@ -341,6 +352,29 @@ def _decode_base64_printable(candidate: str) -> Optional[str]:
     return decoded if PRINTABLE_PATTERN.match(decoded) else None
 
 
+def _base_view(text: str) -> str:
+    import unicodedata
+    view = unicodedata.normalize("NFKC", text)
+    view = LINE_SEPARATORS.sub(" ", view)
+    view = INVISIBLE_STRIP_PATTERN.sub("", view)
+    view = CONTROL_PATTERN.sub("", view)
+    return EMPTY_HTML_COMMENT.sub(" ", view)
+
+
+def _chained_view(text: str) -> str:
+    """Percent-escapes and entities decoded in turn until nothing changes,
+    re-normalized after each round, then lookalikes folded: undoes layers
+    stacked on each other ("%2569", "ign&#1086;re", "%26%23105;")."""
+    import urllib.parse, html
+    view = text
+    for _ in range(MAX_DECODE_ROUNDS):
+        nxt = _base_view(html.unescape(urllib.parse.unquote(view)))
+        if nxt == view:
+            break
+        view = nxt
+    return view.translate(CONFUSABLES)
+
+
 def _distinct_views(text: str) -> list[str]:
     """
     The distinct views of the text, base first. Each is scanned on its
@@ -354,15 +388,15 @@ def _distinct_views(text: str) -> list[str]:
       4. Percent-decoded
       5. HTML entities decoded
       6. Markdown emphasis markers removed
-      7. Each embedded base64 run that decodes to printable text
+      7. The embedded base64 runs that decode to printable text
+      8. Invisible characters and controls read as spaces
+      9. HTML comments removed
+     10. Percent and entity decoding chained, then lookalikes folded
+     11. View 7 with the same chain applied
     """
     import unicodedata, urllib.parse, html
 
-    base = unicodedata.normalize("NFKC", text)
-    base = LINE_SEPARATORS.sub(" ", base)
-    base = INVISIBLE_STRIP_PATTERN.sub("", base)
-    base = CONTROL_PATTERN.sub("", base)
-    base = EMPTY_HTML_COMMENT.sub(" ", base)
+    base = _base_view(text)
     views = [base]
 
     def add_view(view: Optional[str]) -> None:
@@ -381,10 +415,8 @@ def _distinct_views(text: str) -> list[str]:
     compact = re.sub(r"\s", "", text)
     if len(compact) <= 20000 and re.match(r"^[A-Za-z0-9+/_-]{20,}={0,2}$", compact):
         add_view(_decode_base64_printable(compact))
-    for count, run in enumerate(BASE64_RUN_PATTERN.finditer(text)):
-        if count >= MAX_BASE64_CANDIDATES:
-            break
-        add_view(_decode_base64_printable(run.group(0)))
+    decoded_runs = [d for d in (_decode_base64_printable(run.group(0)) for run in BASE64_RUN_PATTERN.finditer(text)) if d]
+    add_view("\n".join(decoded_runs))
 
     # Re-probe 3, D7: invisibles and controls as a space (one used as the
     # gap between two words), and the text without HTML comments.
@@ -394,6 +426,9 @@ def _distinct_views(text: str) -> list[str]:
     spaced = CONTROL_PATTERN.sub(" ", spaced)
     add_view(EMPTY_HTML_COMMENT.sub(" ", spaced))
     add_view(_without_html_comments(base))
+    add_view(_chained_view(base))
+    if decoded_runs:
+        add_view(_chained_view("\n".join(decoded_runs)))
 
     return views
 

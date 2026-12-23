@@ -788,6 +788,26 @@ after `guardian update`:
   about, saying the session runs without Guardian, and denied in bypass
   mode. A plain `claude -p` is not asked about.
 
+## Pending apply: the scanner (BUG-029)
+
+| Bug | Commit | File | Change |
+|---|---|---|---|
+| BUG-029 | see `git log --grep BUG-029` | scanner | every embedded base64 run is decoded (`MAX_BASE64_CANDIDATES` removed), so 64 commit hashes ahead of a payload no longer hide it; `chainedView()` decodes percent-escapes and entities in turn until nothing changes (`MAX_DECODE_ROUNDS` 4), re-normalizing after each round, then folds lookalikes: views 11 and 12 of `scanViews()`, view 11 positional; `CONFUSABLES` grows from 53 to 81 entries (U+0261, U+0131, small capitals, Armenian, more Greek and Cyrillic). The Python port (`security/injection_guard.py`, not protected) has the same change live |
+
+The scanner is independent of the plugin hooks and can be applied on its
+own, before or with them:
+
+```bash
+cp staging/security/01-injection-guard.js security/01-injection-guard.js
+```
+
+Checks: `node tests/injection-guard.test.js` (the BUG-029 group now runs
+instead of skipping), `npm run test:staging`, and the hook suite, since
+`scanChange()` judges every write the hook sees. The rollback is
+`git checkout -- security/01-injection-guard.js`. A user notices nothing
+except a finding on text that hid a pattern behind two encodings or one
+of the new lookalikes.
+
 ## Before
 
 From the repo root:
