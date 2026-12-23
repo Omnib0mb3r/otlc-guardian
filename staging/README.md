@@ -26,7 +26,7 @@ The live hook watches every path containing `.claude/`, so `staging/.claude/hook
 ## Tests
 
 - `npm test` tests the live files, as before; `tests/plugin-hooks.test.js` is in it and reports itself skipped until the plugin hooks are applied.
-- `npm run test:staging` runs `tests/injection-guard.test.js`, `tests/hook.test.js` and `tests/plugin-hooks.test.js` against the staged files, through the `GUARDIAN_ENFORCEMENT_ROOT` environment variable. The install it builds also holds the live `bin/guardian.js`, `security/03-audit.js` and `security/inbound/`.
+- `npm run test:staging` runs `tests/injection-guard.test.js`, `tests/hook.test.js` and `tests/plugin-hooks.test.js` against the staged files, through the `GUARDIAN_ENFORCEMENT_ROOT` environment variable. Name suites after `--` to run only those (`npm run test:staging -- tests/injection-guard.test.js`); a name outside the three is refused. The install it builds also holds the live `bin/guardian.js`, `security/03-audit.js` and `security/inbound/`.
 
 A test for a fix that exists only in staging fails under `npm test` until the fix is applied live, so such tests are marked with `stagedOnly()` and skipped against the live files; see `tests/hook.test.js`.
 
