@@ -441,11 +441,98 @@ function hasJsOwnership(body) {
   return false;
 }
 
+// A `/` starts a regex literal, not a division, where an operand is
+// expected: at the start, after an operator or opening bracket, or after
+// a keyword that is followed by an expression. Not after `<` and not
+// before `>`: those are JSX and HTML tags (`</p>`, `<br />`).
+const REGEX_AFTER_CHAR = new Set([..."(,=:[!&|?{};+-*%>~^"]);
+const REGEX_AFTER_WORD = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await"]);
+
+function regexMayStart(content, slash) {
+  let i = slash - 1;
+  while (i >= 0 && /\s/.test(content[i])) i -= 1;
+  if (i < 0 || REGEX_AFTER_CHAR.has(content[i])) return true;
+  let start = i;
+  while (start > 0 && /[\w$]/.test(content[start - 1])) start -= 1;
+  return REGEX_AFTER_WORD.has(content.slice(start, i + 1));
+}
+
+/** Index just past the regex literal whose opening `/` is at `slash`, or -1 when it is no regex (a line ends first). */
+function regexEnd(content, slash, limit) {
+  let inClass = false;
+  for (let i = slash + 1; i < limit; i++) {
+    const ch = content[i];
+    if (ch === "\n") return -1;
+    if (ch === "\\") { i += 1; continue; }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+    } else if (ch === "/") {
+      let end = i + 1;
+      while (end < limit && /[a-z]/i.test(content[end])) end += 1;
+      return end;
+    }
+  }
+  return -1;
+}
+
+/**
+ * When a comment, string, template literal or regex literal starts at
+ * `i`, the index just past it (at most `limit`); otherwise -1. The block
+ * and argument readers skip these, so a brace, parenthesis, quote or `//`
+ * inside one is not read as code.
+ */
+function skipNonCode(content, i, limit) {
+  const ch = content[i];
+  const next = content[i + 1];
+  if (ch === "/" && next === "/") {
+    const nl = content.indexOf("\n", i);
+    return nl === -1 ? limit : nl + 1;
+  }
+  if (ch === "/" && next === "*") {
+    const close = content.indexOf("*/", i + 2);
+    return close === -1 ? limit : close + 2;
+  }
+  if (ch === '"' || ch === "'" || ch === "`") {
+    let j = i + 1;
+    while (j < limit) {
+      if (content[j] === "\\") { j += 2; continue; }
+      if (content[j] === ch) return j + 1;
+      j += 1;
+    }
+    return limit;
+  }
+  if (ch === "/" && next !== ">" && regexMayStart(content, i)) return regexEnd(content, i, limit);
+  return -1;
+}
+
+/**
+ * The index just past the bracket that closes the `{` or `(` at `open`,
+ * or -1 when it is not closed before `limit`. Comments, strings,
+ * template literals and regex literals are skipped.
+ */
+function closingBracket(content, open, limit) {
+  const opener = content[open];
+  const closer = opener === "{" ? "}" : ")";
+  let depth = 0;
+  for (let i = open; i < limit;) {
+    const skipped = skipNonCode(content, i, limit);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (content[i] === opener) depth += 1;
+    else if (content[i] === closer && --depth === 0) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+
 /**
  * Extract the body of the block whose opening `{` is at or after `from`.
- * String-, template-, and comment-aware so a brace inside `"}"`, a
- * template literal, or a comment cannot close the block early.
- *
  * Returns { body, start, end } or null if no balanced block was found
  * (truncated file, syntax error, or a signature that is not followed by
  * a block at all).
@@ -453,93 +540,18 @@ function hasJsOwnership(body) {
 function extractBlock(content, from) {
   const open = content.indexOf("{", from);
   if (open === -1) return null;
-
-  let depth = 0;
-  let i = open;
   // Cap the scan so a pathological or minified file cannot dominate a run.
-  const limit = Math.min(content.length, open + 40000);
-
-  while (i < limit) {
-    const ch = content[i];
-    const next = content[i + 1];
-
-    if (ch === "/" && next === "/") {
-      const nl = content.indexOf("\n", i);
-      i = nl === -1 ? limit : nl + 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const close = content.indexOf("*/", i + 2);
-      i = close === -1 ? limit : close + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      i += 1;
-      while (i < limit) {
-        if (content[i] === "\\") { i += 2; continue; }
-        if (content[i] === quote) { i += 1; break; }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return { body: content.slice(open, i + 1), start: open, end: i + 1 };
-    }
-    i += 1;
-  }
-
-  return null;
+  const end = closingBracket(content, open, Math.min(content.length, open + 40000));
+  return end === -1 ? null : { body: content.slice(open, end), start: open, end };
 }
 
 /**
  * Given the index of an opening `(`, return the index just past its
- * matching `)`. String- and comment-aware for the same reason
- * extractBlock is: a parenthesis inside a default-value string literal
- * must not be counted. Returns -1 if unbalanced within maxSpan characters.
+ * matching `)`, or -1 if unbalanced within maxSpan characters.
  */
 function skipParenGroup(content, openParen, maxSpan = 4000) {
   if (content[openParen] !== "(") return -1;
-
-  let depth = 0;
-  let i = openParen;
-  const limit = Math.min(content.length, openParen + maxSpan);
-
-  while (i < limit) {
-    const ch = content[i];
-    const next = content[i + 1];
-
-    if (ch === "/" && next === "/") {
-      const nl = content.indexOf("\n", i);
-      i = nl === -1 ? limit : nl + 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const close = content.indexOf("*/", i + 2);
-      i = close === -1 ? limit : close + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      i += 1;
-      while (i < limit) {
-        if (content[i] === "\\") { i += 2; continue; }
-        if (content[i] === quote) { i += 1; break; }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "(") depth += 1;
-    if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-    }
-    i += 1;
-  }
-
-  return -1;
+  return closingBracket(content, openParen, Math.min(content.length, openParen + maxSpan));
 }
 
 // The opening `{` of an inline function: `=> {` or `function name(...) {`.
