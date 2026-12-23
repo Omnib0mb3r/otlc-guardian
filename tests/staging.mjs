@@ -17,6 +17,7 @@
  * incomplete.
  *
  * Run: npm run test:staging
+ *      npm run test:staging -- tests/injection-guard.test.js   (one suite)
  * ============================================================
  */
 
@@ -40,7 +41,15 @@ const LAYOUT = [
   ["hooks/prompt-notice.mjs",        ".claude/hooks/prompt-notice.mjs"],
   ["security/plugin-clearance.js",   "security/plugin-clearance.js"],
 ];
-const SUITES = ["tests/injection-guard.test.js", "tests/hook.test.js", "tests/plugin-hooks.test.js"];
+const ALL_SUITES = ["tests/injection-guard.test.js", "tests/hook.test.js", "tests/plugin-hooks.test.js"];
+// Suites named on the command line run alone; with none, all of them run.
+const asked = process.argv.slice(2).map((s) => s.replace(/\\/g, "/").replace(/^\.\//, ""));
+const unknown = asked.filter((s) => !ALL_SUITES.includes(s));
+if (unknown.length > 0) {
+  process.stderr.write(`[OTLC GUARDIAN] not a staged suite: ${unknown.join(", ")} (choose from ${ALL_SUITES.join(", ")})\n`);
+  process.exit(1);
+}
+const SUITES = asked.length > 0 ? asked : ALL_SUITES;
 
 const missing = LAYOUT.map(([from]) => from).filter((f) => !existsSync(path.join(STAGING, f)));
 if (missing.length > 0) {
