@@ -144,6 +144,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-130 | OPEN | MEDIUM (install route): PowerShell fetched code kept in a variable and written to a file before it runs is silent (`$s = irm URL; Set-Content x.ps1 $s; .\x.ps1`) |
 | BUG-131 | IN-PROGRESS | HIGH (staged regression): a PowerShell WebClient kept in a variable loses its download (`$wc = New-Object Net.WebClient; $wc.DownloadString(URL) > CLAUDE.md` and `| iex` are silent; the live hook asks) |
 | BUG-132 | IN-PROGRESS | LOW (staged): text that only names `.claude/otlc-guardian` is denied with no way to approve (a commit message, `echo ... >> README.md`, `sed -i` on a doc, `git log --grep`) |
+| BUG-133 | SMOKE-TESTING | HIGH: the route-handler analyzers lose any JS/TS handler that holds a regex literal with `//` or a quote, so AUTHZ-001, AUTHZ-003 and VAL-001 are silent on it |
 
 <!-- INDEX END -->
 
@@ -3319,5 +3320,15 @@ Third re-probe at `6645f12`, R6. Bash, default mode: `git commit -m "docs: expla
 Cause: the clearance-name block in the main handler denies any command not on the read-only list whose text holds `CLEARED_RECORD_NAME`, wherever the name stands.
 
 Lex's triage (2026-12-02): must fix; a real write or delete into the folder stays denied.
+
+### BUG-133: A regex literal in a handler hides it from every route analyzer
+
+**Status:** SMOKE-TESTING · **Found:** 2026-12-23 · **Fix applied:** 2026-12-23
+
+Found while building a path traversal rule: a fixture handler holding `req.query.f.replace(/\.\.\//g, "")` produced no handler at all. `extractBlock()` and `skipParenGroup()` in `security/03-audit.js` skipped comments and strings but read regex literals as code. In `/\.\.\//g` the `//` opened a line comment that swallowed the rest of the line, its `)` included, so the call never balanced; in `/"/g` or `/'/g` the quote opened a string that ran to the next quote. The handler was dropped, and AUTHZ-001 (CRITICAL), AUTHZ-003 and VAL-001 reported nothing for it: an unauthenticated write that strips quotes from its input passed clean.
+
+**Fix.** One reader, `closingBracket()` with `skipNonCode()`, serves both functions and skips regex literals: a `/` where an operand is expected (start, after an operator, an opening bracket, `,`, `;`, `}` or `=>`, or after `return`, `typeof` and the like) runs to its closing `/` outside a character class; one that meets the end of its line is division. A `/` after `<` or before `>` is a JSX or HTML tag, never a regex. Stated limit: a regex after `)` (`if (x) /re/.test(y)`) is still read as division.
+
+Tests "BUG-133 - ..." in `tests/audit.test.js`: AUTHZ-001 through six regex shapes (`//`, a double quote, a single quote, braces and parentheses, an escaped slash in a class, a regex after `return`), VAL-001 through a quoted regex, division that must not open a regex, JSX closing tags, and an authenticated handler that stays silent. Five failed before the fix. Audit suite 432 passed, 0 failed. Manual chapter 02 updated.
 
 <!-- DETAILS END -->

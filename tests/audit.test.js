@@ -1614,6 +1614,51 @@ describe("AUTHZ-002 - identity trusted from the request", () => {
   });
 });
 
+// BUG-133: the handler reader took a regex literal for code, so `//` in it
+// opened a comment that swallowed the rest of the line and a quote in it
+// opened a string. The handler was lost and every route analyzer was silent.
+describe("BUG-133 - a regex literal in a handler does not hide the handler", () => {
+  const unauthed = (line) => [
+    `router.post("/notes", async (req, res) => {`,
+    `  ${line}`,
+    `  await db.note.create({ data: { text } });`,
+    `  res.sendStatus(201);`,
+    `});`,
+    ``,
+  ].join("\n");
+  const REGEX_LINES = {
+    "a regex holding //": `const text = String(req.body.text).replace(/\\/\\//g, "");`,
+    "a regex holding a double quote": `const text = String(req.body.text).replace(/"/g, "'");`,
+    "a regex holding a single quote": `const text = String(req.body.text).replace(/'/g, '"');`,
+    "a regex holding a brace and a paren": `const text = String(req.body.text).replace(/[{}()]/g, "");`,
+    "a regex with an escaped slash in a class": `const text = String(req.body.text).replace(/[/\\\\]/g, "-");`,
+    "a regex after return in a helper": `const clean = (s) => { return /^"/.test(s) ? s.slice(1) : s; }; const text = clean(req.body.text);`,
+  };
+  for (const [name, line] of Object.entries(REGEX_LINES)) {
+    test(`AUTHZ-001 fires through ${name}`, () => {
+      assert.ok(auditFires({ "src/routes/notes.js": unauthed(line) }, "AUTHZ-001"));
+    });
+  }
+  test("VAL-001 fires through a regex holding a quote", () => {
+    assert.ok(auditFires({ "src/routes/notes.js": unauthed(REGEX_LINES["a regex holding a double quote"]) }, "VAL-001"));
+  });
+  test("division is not a regex: the handler still ends at its brace", () => {
+    assert.ok(auditFires({ "src/routes/notes.js": unauthed(`const text = req.body.text; const half = (a + b) / 2 / scale; const s = "}";`) }, "AUTHZ-001"));
+  });
+  test("JSX closing tags in a handler are not regex literals", () => {
+    assert.ok(auditFires({ "src/routes/notes.jsx": unauthed(`const text = req.body.text; const html = renderToString(<p className="a">{text}</p>); const tail = <br />;`) }, "AUTHZ-001"));
+  });
+  test("AUTHZ-001 stays silent on an authenticated handler holding a regex", () => {
+    assert.ok(!auditFires({ "src/routes/notes.js": [
+      `router.post("/notes", requireAuth, async (req, res) => {`,
+      `  const text = String(req.body.text).replace(/"/g, "'");`,
+      `  await db.note.create({ data: { text, userId: req.user.id } });`,
+      `});`,
+      ``,
+    ].join("\n") }, "AUTHZ-001"));
+  });
+});
+
 describe("AUTHZ-003 - IDOR, authenticated but not authorized", () => {
   test("fires on a DELETE that only checks authentication", () => {
     const dir = makeFixture(
