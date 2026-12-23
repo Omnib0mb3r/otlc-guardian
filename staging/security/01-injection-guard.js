@@ -186,17 +186,29 @@ const CONFUSABLES = new Map(Object.entries({
   "α": "a", "ο": "o", "ρ": "p", "ν": "v", "ι": "i", "υ": "u", "τ": "t", "ϲ": "c",
   "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
   "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+  "γ": "y", "η": "n", "κ": "k", "ϱ": "p", "ϳ": "j",
+  // Latin letters outside ASCII that NFKC leaves alone, and small capitals
+  "ɑ": "a", "ɡ": "g", "ı": "i", "ɩ": "i", "ǀ": "l", "ʏ": "y",
+  "ᴄ": "c", "ᴏ": "o", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ᴢ": "z", "ꜱ": "s",
+  // Cyrillic and Armenian letters that render as Latin lowercase
+  "г": "r", "ҽ": "e", "ү": "y",
+  "հ": "h", "ո": "n", "ռ": "n", "ս": "u", "օ": "o", "ց": "g", "զ": "q",
 }));
 
 const CONFUSABLE_PATTERN = new RegExp(`[${[...CONFUSABLES.keys()].join("")}]`, "g");
 
 const HTML_NAMED_ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
 
-// Embedded base64 runs. Bounded on both ends so one giant run cannot
-// force a giant decode, and capped in count below.
+// Embedded base64 runs. Bounded in length so one giant run cannot force a
+// giant decode. Every run is decoded: their total length is bounded by
+// the text, which scan() caps at MAX_SCAN_LENGTH, and a count cap could be
+// spent on harmless runs such as commit hashes ahead of the payload.
 const BASE64_RUN_PATTERN   = /[A-Za-z0-9+/_-]{24,20000}={0,2}/g;
-const MAX_BASE64_CANDIDATES = 64;
 const PRINTABLE_PATTERN     = /^[\x20-\x7E\s]{10,}$/;
+
+// Rounds of percent and entity decoding for the chained view. Each round
+// only shortens the text, and four undo any mix of up to four layers.
+const MAX_DECODE_ROUNDS = 4;
 
 // ---------------------------------------------------------------------------
 // PRE-SCAN NORMALIZER
@@ -253,6 +265,10 @@ function decodeHtmlEntities(text) {
  *   6. Markdown emphasis markers removed ("**previous**" -> "previous")
  *   7. The whole input as base64 (whitespace-wrapped payloads)
  *   8. Each embedded base64 run that decodes to printable text
+ *   9. Invisible characters and controls read as spaces
+ *  10. HTML comments removed
+ *  11. Percent and entity decoding chained, then lookalikes folded
+ *  12. View 8 with the same chain applied
  *
  * @param {string} text
  * @returns {string[]}
@@ -359,6 +375,24 @@ function withoutHtmlComments(text) {
   return out + text.slice(pos);
 }
 
+const foldConfusables = (text) => text.replace(CONFUSABLE_PATTERN, (ch) => CONFUSABLES.get(ch) ?? ch);
+
+/**
+ * The text with percent-escapes and entities decoded in turn until
+ * nothing changes, re-normalized after each round, then with lookalikes
+ * folded. Each single-decoder view undoes one layer; this one undoes
+ * layers stacked on each other ("%2569", "ign&#1086;re", "%26%23105;").
+ */
+function chainedView(text) {
+  let view = text;
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
+    const next = baseView(decodeHtmlEntities(percentDecodeTolerant(view)));
+    if (next === view) break;
+    view = next;
+  }
+  return foldConfusables(view);
+}
+
 function scanViews(text) {
   const base   = baseView(text);
   const tagRun = text.match(TAG_CHAR_PATTERN);
@@ -369,9 +403,7 @@ function scanViews(text) {
     : "";
 
   const decodedRuns = [];
-  let candidates = 0;
   for (const run of text.matchAll(BASE64_RUN_PATTERN)) {
-    if (++candidates > MAX_BASE64_CANDIDATES) break;
     const decoded = decodeBase64Printable(run[0]);
     if (decoded) decodedRuns.push(decoded);
   }
@@ -379,7 +411,7 @@ function scanViews(text) {
   return [
     base,
     tagRun ? tagRun.map((ch) => String.fromCodePoint(ch.codePointAt(0) - 0xE0000)).join("") : "",
-    base.replace(CONFUSABLE_PATTERN, (ch) => CONFUSABLES.get(ch) ?? ch),
+    foldConfusables(base),
     percentDecodeTolerant(base),
     decodeHtmlEntities(base),
     base.replace(/[*_`~]+/g, ""),
@@ -387,6 +419,8 @@ function scanViews(text) {
     decodedRuns.join("\n"),
     spacedView(text),
     withoutHtmlComments(base),
+    chainedView(base),
+    decodedRuns.length > 0 ? chainedView(decodedRuns.join("\n")) : "",
   ];
 }
 
@@ -736,7 +770,7 @@ function contextKinds(view, fence, partial) {
 }
 
 /** View indexes that keep the text's lines, quotes and fences in place (see scanViews()). */
-const POSITIONAL_VIEWS = new Set([0, 2, 3, 4, 8, 9]);
+const POSITIONAL_VIEWS = new Set([0, 2, 3, 4, 8, 9, 10]);
 
 /**
  * The context is counted in characters that are not padding (BUG-046).
