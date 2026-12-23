@@ -111,7 +111,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-097 | OPEN | MEDIUM (install route): `claude plugin update` and `claude plugin marketplace update` change no settings key, so ConfigChange never judges the new files; SessionStart only lists them |
 | BUG-098 | OPEN | MEDIUM (install route): a marketplace recorded only in `known_marketplaces.json` (typed `/plugin marketplace add`) is never judged on ConfigChange |
 | BUG-099 | OPEN | LOW: live hook falsely denies read-only shell commands in bypass mode (a grep, sed, sort, uniq and cut pipeline read as a write to `C:/`, a `for ... grep` loop, a `grep` whose pattern holds `.claude`) |
-| BUG-100 | OPEN | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
+| BUG-100 | SMOKE-TESTING | MEDIUM (staged): a plugin clearance in `cleared.json` records no rule version, so a plugin cleared under older rules stays cleared after a rule change |
 | BUG-101 | SMOKE-TESTING | MEDIUM (staged): Guardian's shared records in `<config>/otlc-guardian/` (`baselines.json`, `cleared.json`, `digests.json`) are read, changed and renamed into place with no lock, so two hooks at once fail with EPERM on Windows (the refusal notice then names no plugin) or one drops the other's entry |
 | BUG-102 | OPEN | MEDIUM: a child `claude` started with `--mcp-config` or `--agents` runs MCP servers and agent prompts that no Guardian check reads; the staged hook is silent on both |
 | BUG-103 | OPEN | MEDIUM: a command that writes `export CLAUDE_CODE_SAFE_MODE=1` into a shell profile (`echo ... >> ~/.bashrc`) is silent; every session started from that shell later runs without hooks |
@@ -2894,7 +2894,7 @@ Not started.
 
 ### BUG-100: A plugin clearance records no rule version
 
-**Status:** OPEN · **Found:** 2026-12-02
+**Status:** SMOKE-TESTING · **Found:** 2026-12-02 · **Fix applied:** 2026-12-23 (staged)
 
 Raised in BUG-092. `cleared.json` (staged `security/plugin-clearance.js`, `recordCleared()`) keeps a digest, verdict, who and when for each plugin or marketplace. `isCleared()` passes an entry whose digest matches and whose verdict is `clean` (or `by: "owner"`), whatever rules produced that verdict. So a plugin Guardian cleared as clean under older rules stays cleared after a rule change: one cleared before BUG-092 that registers an MCP server or ships a `.py` script is never held for it, because its files did not change.
 
@@ -2902,7 +2902,14 @@ Nothing is applied yet (the plugin hooks are staged), so no real `cleared.json` 
 
 The fix should record the rules a verdict came from (the inbound ruleset plus the plugin-mode rules) and judge a Guardian-cleared entry again when they change. An owner clearance is a different question for Lex: whether it survives a rule change or is asked again.
 
-Not started.
+**Fix (staged `security/plugin-clearance.js` and `hooks/session-start-guard.mjs`).**
+
+- Every `cleared.json` entry records `rules`: `clearanceRules()`, the inbound `RULESET_VERSION` plus a sha256 over the source of the scanner and every file under `security/inbound` (`rulesOf(dir)`). Any change to a check, a reader or a decode view gives new rules with no version to bump. The inbound `inbound-1` prefix did not move through BUG-112, BUG-113 and BUG-126, and the scanner's views (BUG-029) change verdicts without changing a pattern, so `RULESET_VERSION` alone would have missed them.
+- `clearanceOf()` gives `cleared`, `rules-changed`, `changed` or `never`. A Guardian entry under other rules, or recorded before rules were kept, is `rules-changed`: not cleared, so `judge()` (ConfigChange) runs the folder check again and records the current rules when it is still clean.
+- SessionStart (`sessionState()`) judges a `rules-changed` entry again within `REJUDGE_BUDGET_MS` (20 s): clean, it is cleared again silently; held or blocked, it is listed as "cleared under older Guardian rules, and the current rules hold it" with up to three reasons; one left past the budget is listed for the next start. Listing every Guardian-cleared plugin after each update, until the owner cleared each by hand, would have taught users to clear blindly.
+- Owner clearances stand under any rules (worker's call, open for Lex to reverse): the owner overruled a report on those exact files, and a rule change does not change the files. The entry records the rules anyway.
+
+Tests "Clearance records the rules it was made under (BUG-100)" in `tests/plugin-hooks.test.js`, 12, with a stand-in antivirus so a clean folder clears on every platform: the fingerprint's shape and that a change to a check, a reader or the scanner changes it; Guardian's entry records the rules; stale or missing rules are not a clearance; `judge()` re-clears a still-clean plugin and holds one the current rules hold (the BUG-092 runner hook, which rules before BUG-092 cleared); owner entries stand; `sessionState()` in each case, past the deadline included; and the real SessionStart hook listing the held plugin. One existing test that wrote a Guardian entry by hand now writes `rules`. Staged plugin suite 104 passed, 0 failed. Manual chapter 04 and `staging/APPLY.md` updated.
 
 ### BUG-101: Guardian's shared plugin records are rewritten with no lock
 

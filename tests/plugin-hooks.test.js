@@ -920,7 +920,7 @@ describe("SessionStart - what got past is listed for the user (BUG-089)", () => 
     const file = path.join(w.claude, "otlc-guardian", "cleared.json");
     mkdirSync(path.dirname(file), { recursive: true });
     writeJson(file, { plugins: {}, marketplaces: {
-      "probe-market": { digest: clearance.foldersDigest([location], "marketplace"), verdict: "clean", by: "guardian", at: "2026-12-01T00:00:00.000Z" },
+      "probe-market": { digest: clearance.foldersDigest([location], "marketplace"), verdict: "clean", by: "guardian", rules: clearance.clearanceRules(), at: "2026-12-01T00:00:00.000Z" },
     } });
     assert.equal(sessionOutput(sessionStart(w)), null);
     mkdirSync(path.join(location, ".in_use"));
@@ -1129,6 +1129,147 @@ await describe("guardian plugin clear - the owner clears a refused plugin (BUG-0
     assert.doesNotMatch(r.stderr, /undefined/);
     const message = sessionOutput(sessionStart(w));
     assert.match(message ?? "", /guardian plugin clear/);
+  }));
+});
+
+// ---------------------------------------------------------------------------
+// BUG-100: a clearance records the rules it was made under
+// ---------------------------------------------------------------------------
+//
+// Called directly, with a stand-in antivirus, so a clean folder clears on
+// every platform. The hook test at the end runs the real SessionStart hook.
+
+const cleanScan = { platform: "win32", antivirus: () => ({ engine: "Test engine", status: "clean", detail: "no threat found" }) };
+
+function recordEntry(w, kind, key, entry) {
+  const file = path.join(w.claude, "otlc-guardian", "cleared.json");
+  mkdirSync(path.dirname(file), { recursive: true });
+  const store = existsSync(file) ? readJson(file) : { plugins: {}, marketplaces: {} };
+  store[kind === "plugin" ? "plugins" : "marketplaces"][key] = entry;
+  writeJson(file, store);
+}
+
+/** A plugin held for the command its hook runs (BUG-092), which rules before BUG-092 cleared. */
+function heldByNewerRules(w) {
+  const installPath = install(w, "runner@probe-market", "clean");
+  addFiles(installPath, { "hooks/hooks.json": RUNNER_HOOKS, "hooks/run.mjs": RUNNER_SCRIPT });
+  enable(w.projectSettings, "runner@probe-market");
+  recordEntry(w, "plugin", "runner@probe-market", {
+    digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+  });
+  return installPath;
+}
+
+await describe("Clearance records the rules it was made under (BUG-100)", () => {
+  test("clearanceRules() names the inbound ruleset and a digest of the check's source", () => {
+    assert.match(clearance.clearanceRules(), /^inbound-\d+\+[0-9a-f]{12}\+[0-9a-f]{16}$/);
+    assert.equal(clearance.clearanceRules(), clearance.clearanceRules());
+  });
+
+  test("a change to a check, a reader or the scanner gives new rules", () => {
+    const copy = mkdtempSync(path.join(os.tmpdir(), "guardian-rules-"));
+    try {
+      cpSync(path.join(ENFORCEMENT_ROOT, "security"), copy, { recursive: true });
+      const before = clearance.rulesOf(copy);
+      assert.equal(before, clearance.clearanceRules());
+      for (const rel of ["inbound/checks/plugin.js", "inbound/readers/text.js", "01-injection-guard.js"]) {
+        const file = path.join(copy, rel);
+        const original = readFileSync(file);
+        writeFileSync(file, Buffer.concat([original, Buffer.from("\n")]));
+        assert.notEqual(clearance.rulesOf(copy), before, `${rel} changed and the rules did not`);
+        writeFileSync(file, original);
+      }
+      assert.equal(clearance.rulesOf(copy), before);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
+  test("Guardian's clearance records the rules", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    const result = clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), cleanScan);
+    assert.equal(result.verdict, "clean", JSON.stringify(result));
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, clearance.clearanceRules());
+  }));
+
+  test("a Guardian clearance under other rules, or none recorded, is not a clearance", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    const digest = clearance.foldersDigest([installPath], "plugin");
+    for (const rules of ["inbound-1+older", undefined]) {
+      recordEntry(w, "plugin", "notes@probe-market", { digest, verdict: "clean", by: "guardian", rules, at: "2026-12-01T00:00:00.000Z" });
+      assert.equal(clearance.isCleared(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", digest), false, String(rules));
+    }
+  }));
+
+  test("judge() checks such a plugin again: still clean, it is cleared under the current rules", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+    });
+    const result = clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), cleanScan);
+    assert.equal(result.cleared, false);
+    assert.equal(result.verdict, "clean");
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, clearance.clearanceRules());
+  }));
+
+  test("judge() holds a plugin the current rules hold, though older rules cleared it", () => withWorld((w) => {
+    const installPath = heldByNewerRules(w);
+    const result = clearance.judge("plugin", "runner@probe-market", [installPath], envOf(w), cleanScan);
+    assert.equal(result.verdict, "hold", JSON.stringify(result));
+    assert.ok(result.reasons.some((line) => /plugin-runs-command/.test(line)), JSON.stringify(result.reasons));
+  }));
+
+  test("an owner's clearance stands through a rule change", () => withWorld((w) => {
+    const installPath = install(w, "bughunter@probe-market", "bundle");
+    const digest = clearance.foldersDigest([installPath], "plugin");
+    recordEntry(w, "plugin", "bughunter@probe-market", { digest, verdict: "block", by: "owner", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z" });
+    assert.equal(clearance.isCleared(clearance.readCleared(envOf(w)), "plugin", "bughunter@probe-market", digest), true);
+  }));
+
+  test("sessionState(): stale rules and still clean says nothing and records the current rules", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+    });
+    const why = clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [installPath], { env: envOf(w), options: cleanScan });
+    assert.equal(why, null);
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, clearance.clearanceRules());
+  }));
+
+  test("sessionState(): stale rules that now hold names the older rules and the reason", () => withWorld((w) => {
+    const installPath = heldByNewerRules(w);
+    const why = clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "runner@probe-market", [installPath], { env: envOf(w), options: cleanScan });
+    assert.match(why ?? "", /older Guardian rules/);
+    assert.match(why ?? "", /plugin-runs-command/);
+  }));
+
+  test("sessionState(): past the deadline a stale entry is listed, not checked", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+    });
+    const why = clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [installPath], { env: envOf(w), options: cleanScan, deadline: 0 });
+    assert.match(why ?? "", /older Guardian rules/);
+    assert.match(why ?? "", /next session start/);
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, "inbound-1+older");
+  }));
+
+  test("sessionState() keeps the other answers: not cleared, changed since, cleared", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    const state = () => clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [installPath], { env: envOf(w), options: cleanScan });
+    assert.equal(state(), "not cleared");
+    assert.equal(clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), cleanScan).verdict, "clean");
+    assert.equal(state(), null);
+    writeFileSync(path.join(installPath, "skills", "notes", "extra.md"), "more notes\n");
+    assert.equal(state(), "changed since it was cleared");
+    assert.equal(clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [], { env: envOf(w) }), "not installed for this project");
+  }));
+
+  test("the SessionStart hook lists a plugin older rules cleared and the current rules hold", () => withWorld((w) => {
+    heldByNewerRules(w);
+    const message = sessionOutput(sessionStart(w));
+    assert.match(message ?? "", /runner@probe-market/);
+    assert.match(message ?? "", /older Guardian rules/);
   }));
 });
 

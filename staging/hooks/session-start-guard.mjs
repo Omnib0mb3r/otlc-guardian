@@ -12,6 +12,8 @@
  * Guardian has not cleared at its current files (security/
  * plugin-clearance.js), for the user (systemMessage) and the model
  * (additionalContext). It cannot stop the session or unload a plugin.
+ * One that Guardian cleared under older rules is checked again under the
+ * current ones, within a time budget, and listed only if they hold it.
  *
  * It also records what each settings file holds now, so the
  * ConfigChange hook judges only what is added after this point, and
@@ -39,8 +41,13 @@ try {
   say(`${TAG} session-start-guard cannot load security/plugin-clearance.js (${String(error?.message ?? error).slice(0, 200)}), ` +
     `so the plugins in this session were not checked. Repair Guardian with "guardian update".`);
 }
-const { claudeConfigDir, isCleared, knownMarketplaces, marketplaceFolder, openDigestCache, pluginFolders, printable,
-  readCleared, settingsEntries, settingsFiles, writeBaseline } = clearance;
+const { claudeConfigDir, knownMarketplaces, marketplaceFolder, openDigestCache, pluginFolders, printable,
+  readCleared, sessionState, settingsEntries, settingsFiles, writeBaseline } = clearance;
+
+// Time this start may spend judging again what Guardian cleared under
+// older rules; the rest is listed and judged at a later start. Claude Code
+// stops a SessionStart hook after 60 s unless its registration says more.
+const REJUDGE_BUDGET_MS = 20_000;
 
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -87,18 +94,9 @@ function main(data, notes) {
     for (const name of entries.marketplaces) added.add(name);
   }
 
-  const state = (kind, key, folders) => {
-    if (folders.length === 0) return kind === "plugin" ? "not installed for this project" : "not fetched";
-    let digest;
-    try {
-      digest = digests.foldersDigest(folders, kind);
-    } catch (error) {
-      return `its folder cannot be read (${printable(error.code ?? error.message, 60)})`;
-    }
-    if (isCleared(store, kind, key, digest)) return null;
-    const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
-    return entry ? "changed since it was cleared" : "not cleared";
-  };
+  const deadline = Date.now() + REJUDGE_BUDGET_MS;
+  const state = (kind, key, folders) => sessionState(store, kind, key, folders,
+    { digestOf: (f, k) => digests.foldersDigest(f, k), deadline });
 
   for (const [key, file] of enabledIn) {
     const why = state("plugin", key, pluginFolders(key, projectRoot));
