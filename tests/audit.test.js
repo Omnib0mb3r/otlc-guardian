@@ -3859,6 +3859,250 @@ describe("BUG-095: linked git worktrees inside the project are not audited", () 
 });
 
 // ---------------------------------------------------------------------------
+// PATH-001 / PATH-011: a request value reaches a file API (path traversal)
+// ---------------------------------------------------------------------------
+
+const js = (...lines) => [`import fs from "fs";`, `import path from "path";`, ...lines, ""].join("\n");
+const py = (...lines) => [...lines, ""].join("\n");
+
+const PATH001_FIRING = {
+  "sendFile of a joined route parameter": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  res.sendFile(path.join(UPLOAD_DIR, req.params.name));`,
+    `});`),
+  "readFile of a destructured query value": js(
+    `app.get("/doc", async (req, res) => {`,
+    `  const { file } = req.query;`,
+    `  const text = await fs.promises.readFile(path.join(DOCS, file), "utf8");`,
+    `  res.send(text);`,
+    `});`),
+  "a value carried through two names": js(
+    `app.get("/doc", async (req, res) => {`,
+    `  const page = req.query.page;`,
+    `  const target = path.resolve(DOCS, page);`,
+    `  res.send(fs.readFileSync(target, "utf8"));`,
+    `});`),
+  "string concatenation": js(
+    `app.get("/page", (req, res) => {`,
+    `  res.send(fs.readFileSync(__dirname + "/pages/" + req.query.page));`,
+    `});`),
+  "an upload written under its own name": js(
+    `app.post("/upload", upload.single("file"), (req, res) => {`,
+    `  fs.writeFileSync(path.join("uploads", req.file.originalname), req.file.buffer);`,
+    `  res.sendStatus(201);`,
+    `});`),
+  "a delete through a template literal": js(
+    `router.delete("/uploads/:id", requireAuth, async (req, res) => {`,
+    `  await fs.promises.unlink(\`./uploads/\${req.params.id}\`);`,
+    `  res.sendStatus(204);`,
+    `});`),
+  "a Next.js route reading searchParams": [
+    `import { readFile } from "fs/promises";`,
+    `import path from "path";`,
+    `export async function GET(request) {`,
+    `  const name = new URL(request.url).searchParams.get("file");`,
+    `  const body = await readFile(path.join(process.cwd(), "data", name));`,
+    `  return new Response(body);`,
+    `}`,
+    ``].join("\n"),
+  "a Next.js route reading params": [
+    `import { createReadStream } from "fs";`,
+    `export async function GET(req, { params }) {`,
+    `  const stream = createReadStream(\`./reports/\${params.slug}.pdf\`);`,
+    `  return new Response(stream);`,
+    `}`,
+    ``].join("\n"),
+  "a dot-dot strip, which ....// defeats": js(
+    `app.get("/f", (req, res) => {`,
+    `  const name = req.query.f.replace(/\\.\\.\\//g, "");`,
+    `  res.download(path.join(FILES, name));`,
+    `});`),
+};
+
+const PATH001_SILENT = {
+  "basename on the value": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  res.sendFile(path.join(UPLOAD_DIR, path.basename(req.params.name)));`,
+    `});`),
+  "a basename assigned first": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  const safe = path.basename(req.params.name);`,
+    `  res.sendFile(path.join(UPLOAD_DIR, safe));`,
+    `});`),
+  "a containment check on the resolved path": js(
+    `app.get("/doc", (req, res) => {`,
+    `  const target = path.resolve(ROOT, req.query.file);`,
+    `  if (!target.startsWith(ROOT + path.sep)) return res.status(400).end();`,
+    `  res.sendFile(target);`,
+    `});`),
+  "sendFile with a root, which refuses ..": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  res.sendFile(req.params.name, { root: PUBLIC_DIR });`,
+    `});`),
+  "an allowlist": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  if (!ALLOWED.includes(req.params.name)) return res.sendStatus(404);`,
+    `  res.sendFile(path.join(DIR, req.params.name));`,
+    `});`),
+  "a pattern test": js(
+    `router.get("/files/:name", (req, res) => {`,
+    `  const { name } = req.params;`,
+    `  if (!/^[\\w-]+\\.pdf$/.test(name)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, name));`,
+    `});`),
+  "a fixed file in a handler that reads the request for something else": js(
+    `router.get("/users/:id", requireAuth, async (req, res) => {`,
+    `  const user = await db.user.findUnique({ where: { id: req.params.id } });`,
+    `  const tpl = fs.readFileSync(path.join(__dirname, "profile.html"), "utf8");`,
+    `  res.send(tpl.replace("{{name}}", user.name));`,
+    `});`),
+  "a number from the request, given to a call that returns its own path": js(
+    `app.post("/admin/profile", async (req, res) => {`,
+    `  const seconds = Math.max(1, Math.min(300, Number(req.body.seconds ?? 30)));`,
+    `  const file = await captureProfile(path.join(DATA, "profiles"), seconds * 1000);`,
+    `  res.json(JSON.parse(await fs.promises.readFile(file, "utf8")));`,
+    `});`),
+  "a lookup by the value, then the stored path": js(
+    `router.get("/docs/:id", requireAuth, async (req, res) => {`,
+    `  const doc = await db.document.findUnique({ where: { id: req.params.id } });`,
+    `  res.sendFile(doc.storagePath);`,
+    `});`),
+  "a containment helper": js(
+    `app.get("/files", (req, res) => {`,
+    `  const at = locate(ROOTS, req.query.path);`,
+    `  if (!at.ok) return res.sendStatus(403);`,
+    `  res.send(fs.readFileSync(at.file));`,
+    `});`),
+  "a file API outside any route handler": js(
+    `const name = process.argv[2];`,
+    `console.info(fs.readFileSync(path.join("data", name), "utf8"));`),
+};
+
+const PATH011_FIRING = {
+  "FastAPI FileResponse of a str path parameter": py(
+    `@app.get("/files/{name}")`,
+    `async def get_file(name: str):`,
+    `    return FileResponse(os.path.join(UPLOAD_DIR, name))`),
+  "Flask send_file of a route variable": py(
+    `@app.route("/download/<path:filename>")`,
+    `def download(filename):`,
+    `    return send_file(os.path.join(DOWNLOADS, filename))`),
+  "an UploadFile written under its own name": py(
+    `@router.post("/upload")`,
+    `async def upload(file: UploadFile, user = Depends(get_current_user)):`,
+    `    with open(f"uploads/{file.filename}", "wb") as out:`,
+    `        out.write(await file.read())`),
+  "request.args through a name": py(
+    `@bp.get("/report")`,
+    `def report():`,
+    `    name = request.args.get("f")`,
+    `    with open(os.path.join(BASE, name)) as fh:`,
+    `        return fh.read()`),
+  "a pathlib read": py(
+    `@router.get("/notes/{slug}")`,
+    `def note(slug: str):`,
+    `    return (NOTES / f"{slug}.md").read_text()`),
+  "a parameter reassigned through strip and lower": py(
+    `@router.get("/themes/{name}")`,
+    `def theme(name: str):`,
+    `    name = name.strip().lower()`,
+    `    return FileResponse(THEMES / name)`),
+  "a delete through a joined path": py(
+    `@router.delete("/cache/{key}")`,
+    `def drop(key: str, user = Depends(get_current_user)):`,
+    `    target = os.path.join(CACHE_DIR, key)`,
+    `    os.remove(target)`),
+};
+
+const PATH011_SILENT = {
+  "secure_filename": py(
+    `@app.route("/download/<filename>")`,
+    `def download(filename):`,
+    `    return send_file(os.path.join(DOWNLOADS, secure_filename(filename)))`),
+  "send_from_directory, which joins safely": py(
+    `@app.route("/download/<path:filename>")`,
+    `def download(filename):`,
+    `    return send_from_directory(DOWNLOADS, filename)`),
+  "a resolve and is_relative_to check": py(
+    `@router.get("/notes/{slug}")`,
+    `def note(slug: str):`,
+    `    target = (NOTES / slug).resolve()`,
+    `    if not target.is_relative_to(NOTES):`,
+    `        raise HTTPException(status_code=400)`,
+    `    return target.read_text()`),
+  "an int parameter": py(
+    `@router.get("/invoices/{invoice_id}")`,
+    `def invoice(invoice_id: int):`,
+    `    return FileResponse(f"invoices/{invoice_id}.pdf")`),
+  "a Flask int converter": py(
+    `@app.route("/invoices/<int:invoice_id>")`,
+    `def invoice(invoice_id):`,
+    `    return send_file(f"invoices/{invoice_id}.pdf")`),
+  "an allowlist": py(
+    `@router.get("/files/{name}")`,
+    `def get_file(name: str):`,
+    `    if name not in ALLOWED_FILES:`,
+    `        raise HTTPException(status_code=404)`,
+    `    return FileResponse(os.path.join(UPLOAD_DIR, name))`),
+  "an upload kept by its extension, checked against a set": py(
+    `@router.post("/{bill_id}/attachment")`,
+    `async def attach(bill_id: int, file: UploadFile = File(...), user = Depends(get_current_user)):`,
+    `    ext = os.path.splitext(file.filename or "")[1].lower()`,
+    `    if ext not in {".pdf", ".png"}:`,
+    `        raise HTTPException(422)`,
+    `    name = f"bill_{bill_id}_{uuid.uuid4().hex}{ext}"`,
+    `    os.replace(tmp.name, os.path.join(UPLOADS, name))`),
+  "a parameter reassigned through the project's own sanitizer": py(
+    `@router.post("/captures/{name}")`,
+    `async def store(name: str, request: Request, user = Depends(get_current_user)):`,
+    `    name = _safe_capture_name(name)`,
+    `    with open(os.path.join(CAPTURES, name), "wb") as out:`,
+    `        out.write(await request.body())`),
+  "a fixed file": py(
+    `@router.get("/users/{user_id}")`,
+    `def profile(user_id: str):`,
+    `    with open("templates/profile.html") as fh:`,
+    `        return fh.read().replace("{{id}}", html.escape(user_id))`),
+};
+
+describe("PATH-001 - JS/TS route handler passes a request value to a file API (path traversal)", () => {
+  for (const [name, content] of Object.entries(PATH001_FIRING)) {
+    test(`fires: ${name}`, () => assert.ok(auditFires({ "src/routes/files.js": content }, "PATH-001")));
+  }
+  for (const [name, content] of Object.entries(PATH001_SILENT)) {
+    test(`silent: ${name}`, () => assert.ok(!auditFires({ "src/routes/files.js": content }, "PATH-001")));
+  }
+  test("the finding names the handler line and marks a write", () => {
+    const dir = makeProject({ "src/routes/files.js": PATH001_FIRING["a delete through a template literal"] });
+    try {
+      const [hit] = findingsFor(runAuditOn(dir), "PATH-001");
+      assert.equal(hit.line, 3);
+      assert.match(hit.content, /^\[write\] /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("silent in a test file", () => {
+    assert.ok(!auditFires({ "src/routes/files.test.js": PATH001_FIRING["sendFile of a joined route parameter"] }, "PATH-001"));
+  });
+});
+
+describe("PATH-011 - Python route handler passes a request value to a file API (path traversal)", () => {
+  for (const [name, content] of Object.entries(PATH011_FIRING)) {
+    test(`fires: ${name}`, () => assert.ok(auditFires({ "app/files.py": content }, "PATH-011")));
+  }
+  for (const [name, content] of Object.entries(PATH011_SILENT)) {
+    test(`silent: ${name}`, () => assert.ok(!auditFires({ "app/files.py": content }, "PATH-011")));
+  }
+  test("a CRLF file reads its assignments: request.args through a name fires", () => {
+    assert.ok(auditFires({ "app/files.py": PATH011_FIRING["request.args through a name"].replace(/\n/g, "\r\n") }, "PATH-011"));
+  });
+  test("a CRLF file reads its assignments: a sanitized reassignment is silent", () => {
+    assert.ok(!auditFires({ "app/files.py": PATH011_SILENT["a parameter reassigned through the project's own sanitizer"].replace(/\n/g, "\r\n") }, "PATH-011"));
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Gate plan step 0: every rule has a firing test and a silent test
 // ---------------------------------------------------------------------------
 //

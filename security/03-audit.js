@@ -1292,6 +1292,317 @@ function checkPyMissingObjectAuthz(content) {
   return findings;
 }
 
+// ---------------------------------------------------------------------------
+// PATH TRAVERSAL ANALYZER: PATH-001 (JS/TS), PATH-011 (Python)
+// ---------------------------------------------------------------------------
+//
+// A route handler that hands a request value to a file API lets the caller
+// name the file: "../../.env", or an upload named "../server.js" (CWE-22).
+// The fault is a flow inside one handler with no containment check on the
+// way, so it is an analyzer, like AUTHZ-001.
+//
+// Inside each handler: the request values (sources), the names bound to
+// them, and the file calls whose path arguments hold either. A value
+// passes through member access, string building and the calls that build
+// a path or a string (path.join, String, replace, os.path.join, Path,
+// str); the result of any other call does not hold it, so basename,
+// secure_filename, a helper or a database lookup ends it. A name holds a
+// request value only when every binding of it does, so reassigning it
+// from such a call clears it. A finding also needs no check on the way:
+//   - startsWith or is_relative_to on a tainted name, path.relative, an
+//     allowlist (includes, has, `in`), a pattern test, or
+//   - a call that refuses ".." itself: sendFile or download with a `root`
+//     option, Flask's send_from_directory.
+// A check that exists is not proved correct, and a helper called with the
+// value is not followed: both are stated limits. A strip of "../" is not
+// containment ("....//" survives it).
+
+// Request values a JS/TS handler reads. `params` alone counts in a handler
+// that takes `{ params }` (Next.js route handlers).
+const JS_PATH_SOURCES = [
+  /\b(?:req|request)\??\.(?:params|query|body)\b/,
+  /\b(?:req|request)\??\.files?\b[\w$.?[\]'"]*\.originalname\b/,
+  /\b(?:ctx|context)\??\.(?:params|query|request\??\.body)\b/,
+  /\bc\.req\.(?:param|query)\s*\(/,
+  /\bsearchParams\??\.get\s*\(/,
+  /\bawait\s+(?:req|request)\.(?:json|formData)\s*\(\)/,
+];
+const JS_NEXT_PARAMS = /(?<![\w$.])params(?![\w$])/;
+
+// File calls. A bare name counts only where it is plainly the fs one (a
+// named import from "fs" or "fs/promises"); the short and generic names
+// count only on a file-system or response object.
+const JS_FILE_READS = ["readFile", "readFileSync", "createReadStream", "readdir", "readdirSync", "readlink", "readlinkSync"];
+const JS_FILE_WRITES = ["writeFile", "writeFileSync", "appendFile", "appendFileSync", "createWriteStream", "unlink", "unlinkSync",
+  "rmSync", "rmdir", "rmdirSync", "copyFile", "copyFileSync", "cpSync", "mkdir", "mkdirSync", "renameSync", "truncateSync", "symlinkSync"];
+const JS_RECEIVER_READS = ["open", "openSync", "stat", "statSync", "access", "accessSync", "realpath", "sendFile", "download", "file"];
+const JS_RECEIVER_WRITES = ["rm", "cp", "rename", "truncate", "symlink"];
+const JS_FILE_RECEIVER = String.raw`\b(?:fs|fsp|fsPromises|promises|fse|Bun|res|response|reply)\s*\.\s*`;
+const JS_FILE_CALL = new RegExp(
+  String.raw`(?:(?<![\w$.])(${[...JS_FILE_READS, ...JS_FILE_WRITES].join("|")})` +
+  String.raw`|${JS_FILE_RECEIVER}(${[...JS_FILE_READS, ...JS_FILE_WRITES, ...JS_RECEIVER_READS, ...JS_RECEIVER_WRITES].join("|")}))\s*\(`, "g");
+const JS_WRITE_NAMES = new Set([...JS_FILE_WRITES, ...JS_RECEIVER_WRITES]);
+// Calls whose first two arguments are paths; every other call takes one.
+const JS_TWO_PATHS = new Set(["copyFile", "copyFileSync", "cp", "cpSync", "rename", "renameSync", "symlink", "symlinkSync"]);
+// Express's sendFile and download refuse ".." when given a root.
+const JS_ROOTED_CALLS = new Set(["sendFile", "download"]);
+// Calls whose result still holds the value they are given, and keywords
+// that are followed by a parenthesis without being calls.
+const JS_PASS_THROUGH = new Set(["join", "resolve", "normalize", "String", "decodeURIComponent", "decodeURI", "URL",
+  "fileURLToPath", "concat", "replace", "replaceAll", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase",
+  "slice", "substring", "substr", "toString", "if", "for", "while", "switch", "return", "typeof", "await", "yield", "in", "of"]);
+const PY_PASS_THROUGH = new Set(["join", "joinpath", "Path", "PurePath", "PurePosixPath", "PureWindowsPath", "str", "format",
+  "replace", "strip", "lstrip", "rstrip", "lower", "upper", "unquote", "unquote_plus", "normpath", "abspath", "realpath",
+  "expanduser", "resolve", "absolute", "with_suffix", "with_name", "if", "elif", "while", "for", "return", "not", "and",
+  "or", "in", "is", "await", "yield", "with", "assert", "lambda", "del", "raise"]);
+
+/** The text with the arguments of every call outside `passThrough` blanked out, so a value given to one is not seen. */
+function withoutOpaqueCalls(text, passThrough) {
+  let out = "";
+  let pos = 0;
+  for (const m of text.matchAll(/([\w$]+)\s*\(/g)) {
+    if (m.index < pos || passThrough.has(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    const end = closingBracket(text, open, text.length);
+    if (end === -1) continue;
+    out += `${text.slice(pos, open + 1)}${" ".repeat(end - open - 2)})`;
+    pos = end;
+  }
+  return out + text.slice(pos);
+}
+
+/**
+ * The names that hold a request value, given every binding of each name
+ * as [name, expression] and a test for a source: a name holds one when
+ * every binding does. `given` names hold one with no binding needed
+ * (Python handler parameters).
+ */
+function taintedNames(bindings, isSource, given = []) {
+  const byName = new Map(given.map((n) => [n, [null]]));
+  for (const [name, value] of bindings) {
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(value);
+  }
+  const tainted = new Set();
+  const holds = (text) => isSource(text) || [...tainted].some((n) => nameRef(n).test(text));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [name, values] of byName) {
+      // `name = name.trim()` keeps what the name held before.
+      if (tainted.has(name) || !values.every((v) => v === null || holds(v) || nameRef(name).test(v))) continue;
+      tainted.add(name);
+      changed = true;
+    }
+  }
+  return { tainted, holds };
+}
+
+const nameRef = (name) => new RegExp(String.raw`(?<![\w$.])${name.replace(/\$/g, "\\$")}(?![\w$])`);
+
+/**
+ * The top-level comma-separated arguments of a call, from the text just
+ * past its `(` to the `)` that closes it or the end of the line.
+ * Quote-aware; a JS template literal is read whole.
+ */
+function callArguments(text) {
+  const args = [];
+  let depth = 0;
+  let current = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch) j += text[j] === "\\" ? 2 : 1;
+      current += text.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    if (depth === 0 && (ch === ")" || ch === "\n")) break;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    if (depth === 0 && ch === ",") {
+      args.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  return [...args, current].map((a) => a.trim()).filter(Boolean);
+}
+
+/** Each name a declaration or an assignment binds, with the expression it is bound to. */
+function* jsBindings(body) {
+  const binding = /\b(?:const|let|var)\s+(\{[^}]*\}|\[[^\]]*\]|[\w$]+)\s*=(?![=>])\s*([^;\n]+)|(?<![\w$.])([\w$]+)\s*=(?![=>])\s*([^;\n]+)/g;
+  for (const m of body.matchAll(binding)) {
+    const target = m[1] ?? m[3];
+    const value = m[2] ?? m[4];
+    if (/^[{[]/.test(target)) {
+      for (const part of target.slice(1, -1).split(",")) {
+        const name = part.split("=")[0].split(":").pop().replace("...", "").trim();
+        if (/^[\w$]+$/.test(name)) yield [name, value];
+      }
+    } else {
+      yield [target, value];
+    }
+  }
+}
+
+/** The names in one JS/TS handler that hold a request value, and a test for an expression that does. */
+function jsTaint(handler) {
+  const sources = /\{\s*params\b[^}]*\}/.test(handler.head) ? [...JS_PATH_SOURCES, JS_NEXT_PARAMS] : JS_PATH_SOURCES;
+  const bindings = [...jsBindings(handler.body)].map(([name, value]) => [name, withoutOpaqueCalls(value, JS_PASS_THROUGH)]);
+  const { tainted, holds } = taintedNames(bindings, (text) => matchesAny(sources, text));
+  return { tainted, holds: (text) => holds(withoutOpaqueCalls(text, JS_PASS_THROUGH)) };
+}
+
+/** A containment check on a tainted name or a request value anywhere in the handler. */
+function jsContained(body, tainted) {
+  const subject = String.raw`(?:${[...tainted].map((n) => n.replace(/\$/g, "\\$")).join("|") || "(?!)"}|(?:req|request)\.(?:params|query|body)\.[\w$]+)`;
+  return matchesAny([
+    new RegExp(String.raw`(?<![\w$.])${subject}\s*\.\s*startsWith\s*\(`),
+    new RegExp(String.raw`\.(?:test|includes|has)\s*\(\s*${subject}\s*\)`),
+    new RegExp(String.raw`\bpath\.relative\s*\([^)]*(?<![\w$.])${subject}(?![\w$])`),
+  ], body);
+}
+
+/**
+ * PATH-001: a JS/TS route handler passes a request value to a file call
+ * with no containment check. A write or delete is marked [write].
+ */
+function checkJsPathTraversal(content) {
+  const findings = [];
+  for (const handler of findRouteHandlers(content)) {
+    const { tainted, holds } = jsTaint(handler);
+    if (jsContained(handler.body, tainted)) continue;
+    let write = null;
+    for (const m of handler.body.matchAll(JS_FILE_CALL)) {
+      const name = m[1] ?? m[2];
+      const open = m.index + m[0].length - 1;
+      const end = skipParenGroup(handler.body, open);
+      if (end === -1) continue;
+      const args = handler.body.slice(open + 1, end).replace(/\n/g, " ");
+      const paths = callArguments(args).slice(0, JS_TWO_PATHS.has(name) ? 2 : 1).join(",");
+      if (!holds(paths)) continue;
+      if (JS_ROOTED_CALLS.has(name) && /\broot\s*:/.test(args)) continue;
+      write = JS_WRITE_NAMES.has(name);
+      if (write) break;
+    }
+    if (write === null) continue;
+    findings.push({
+      line: handler.line,
+      content: `${write ? "[write] " : ""}${handler.signature.replace(/\s+/g, " ").trim()}`.slice(0, 120),
+    });
+  }
+  return findings;
+}
+
+const PY_PATH_SOURCES = [
+  /\brequest\.(?:args|form|values|files|json|get_json|query_params|path_params|GET|POST|FILES)\b/,
+];
+// A parameter annotated with one of these cannot carry a path.
+const PY_SAFE_TYPES = /\b(?:int|float|bool|UUID|date|datetime|Decimal|PositiveInt|conint)\b/;
+const PY_TEXT_TYPES = /\b(?:str|Path|PurePath|PathLike|constr)\b/;
+const PY_NOT_INPUT = new Set(["self", "cls", "request", "req", "response", "db", "session", "background_tasks"]);
+
+/** Top-level comma-separated parts of a parameter list, from just past its `(`. */
+function pyParams(text) {
+  const params = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of text) {
+    if (depth === 0 && ch === ")") break;
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    if (depth === 0 && ch === ",") {
+      params.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  return [...params, current];
+}
+
+/**
+ * The parameters of a Python handler a caller sets as text: unannotated
+ * (Flask route variables) or annotated str or Path, with no int, float or
+ * uuid converter in the route. UploadFile parameters are returned apart:
+ * their `.filename` is the caller's.
+ */
+function pyInputs(handler) {
+  const def = /\bdef\s+\w+\s*\(/.exec(handler.head);
+  if (!def) return { names: [], uploads: [] };
+  const converted = new Set([...handler.signature.matchAll(/<(?:int|float|uuid):(\w+)>/g)].map((m) => m[1]));
+  const names = [];
+  const uploads = [];
+  for (const raw of pyParams(handler.head.slice(def.index + def[0].length))) {
+    const m = /^\s*\**(\w+)\s*(?::\s*([^=]+?))?\s*(?:=\s*([\s\S]+))?$/.exec(raw);
+    if (!m) continue;
+    const [, name, annotation = "", fallback = ""] = m;
+    if (PY_NOT_INPUT.has(name) || converted.has(name) || /\b(?:Depends|Security)\s*\(/.test(fallback)) continue;
+    if (/\bUploadFile\b/.test(annotation)) uploads.push(name);
+    else if (annotation === "" || (PY_TEXT_TYPES.test(annotation) && !PY_SAFE_TYPES.test(annotation))) names.push(name);
+  }
+  return { names, uploads };
+}
+
+// A call whose first argument is the path (two for copy, move and
+// rename), and a pathlib method whose receiver is.
+const PY_FILE_FUNCTION = /(?<![\w.])(open|io\.open|os\.open|aiofiles\.open|send_file|FileResponse|os\.(?:remove|unlink|rmdir|removedirs|listdir|scandir|rename|replace|makedirs|mkdir|stat)|shutil\.(?:rmtree|copy\w*|move))\s*\(/g;
+const PY_FILE_METHOD = /\.(read_text|read_bytes|write_text|write_bytes|unlink|rmdir|iterdir|mkdir|open)\s*\(/g;
+const PY_TWO_PATHS = /^(?:os\.(?:rename|replace)|shutil\.(?:copy\w*|move))$/;
+const PY_WRITES = /(?:remove|unlink|rmdir|removedirs|rename|replace|makedirs|mkdir|rmtree|copy\w*|move|write_text|write_bytes)$/;
+const PY_WRITE_MODE = /^(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']$/;
+
+/**
+ * PATH-011: a Python route handler passes a request value to a file call
+ * with no containment check. Read line by line: a call whose arguments
+ * span lines is judged by its first line.
+ */
+function checkPyPathTraversal(content) {
+  const findings = [];
+  for (const handler of findPythonHandlers(content)) {
+    const { names, uploads } = pyInputs(handler);
+    const sources = [...PY_PATH_SOURCES, ...uploads.map((u) => new RegExp(String.raw`(?<![\w.])${u}\.filename\b`))];
+    const lines = handler.body.split(/\r?\n/);
+    const bindings = lines.map((line) => /^\s*(\w+)\s*(?::\s*[^=]+)?=(?!=)\s*(.+)$/.exec(line))
+      .filter(Boolean).map((m) => [m[1], withoutOpaqueCalls(m[2], PY_PASS_THROUGH)]);
+    const taint = taintedNames(bindings, (text) => matchesAny(sources, text), names);
+    const tainted = taint.tainted;
+    const holds = (text) => taint.holds(withoutOpaqueCalls(text, PY_PASS_THROUGH));
+    const subject = [...tainted].join("|") || "(?!)";
+    const contained = matchesAny([
+      new RegExp(String.raw`(?<![\w.])(?:${subject})(?:\.resolve\(\))?\s*\.\s*(?:is_relative_to|relative_to|startswith)\s*\(`),
+      new RegExp(String.raw`\bstr\(\s*(?:${subject})\s*\)\s*\.startswith\s*\(`),
+      new RegExp(String.raw`(?<![\w.])(?:${subject})\s+(?:not\s+)?in\s+[\w.({[]`),
+      new RegExp(String.raw`\b(?:re\.(?:fullmatch|match)|commonpath)\s*\([^)]*(?<![\w.])(?:${subject})(?!\w)`),
+    ], handler.body);
+    if (contained) continue;
+    let write = null;
+    const consider = (paths, isWrite) => {
+      if (holds(paths)) write = write || isWrite;
+    };
+    for (const line of lines) {
+      for (const m of line.matchAll(PY_FILE_FUNCTION)) {
+        const args = callArguments(line.slice(m.index + m[0].length));
+        consider(args.slice(0, PY_TWO_PATHS.test(m[1]) ? 2 : 1).join(","),
+          PY_WRITES.test(m[1]) || args.slice(1).some((a) => PY_WRITE_MODE.test(a)));
+      }
+      for (const m of line.matchAll(PY_FILE_METHOD)) {
+        // The receiver: the expression before the call, without a leading
+        // assignment, return, await, yield or with.
+        const receiver = line.slice(0, m.index).replace(/^\s*(?:\w+\s*(?::[^=]+)?=(?!=)|return\b|await\b|yield\b|with\b)\s*/, "");
+        const args = callArguments(line.slice(m.index + m[0].length));
+        consider(receiver, PY_WRITES.test(m[1]) || (m[1] === "open" && args.some((a) => PY_WRITE_MODE.test(a))));
+      }
+      if (write) break;
+    }
+    if (write === null) continue;
+    findings.push({ line: handler.line, content: `${write ? "[write] " : ""}${handler.signature}`.slice(0, 120) });
+  }
+  return findings;
+}
+
 /**
  * Read a file for a project check (checkFn). A file that vanished or
  * cannot be read between collectFiles() and the check contributes no
@@ -2029,6 +2340,28 @@ const AUDIT_RULES = [
     fileTypes: [".py"],
     excludePatterns: TEST_FILE_EXCLUDES,
     fileCheckFn: checkPyMissingObjectAuthz,
+  },
+
+  // --- FILE ACCESS ---
+  //
+  // Path traversal (CWE-22): a request value reaches a file call with no
+  // containment check, so the caller picks the file. Analyzers, because
+  // the fault is a flow inside one handler (see PATH TRAVERSAL ANALYZER).
+  {
+    id: "PATH-001", category: "File Access", severity: "HIGH",
+    description: "Route handler passes a request value to a file path with no containment check (path traversal)",
+    pattern: null,
+    fileTypes: JS_TS_EXTS,
+    excludePatterns: TEST_FILE_EXCLUDES,
+    fileCheckFn: checkJsPathTraversal,
+  },
+  {
+    id: "PATH-011", category: "File Access", severity: "HIGH",
+    description: "Python route handler passes a request value to a file path with no containment check (path traversal)",
+    pattern: null,
+    fileTypes: [".py"],
+    excludePatterns: TEST_FILE_EXCLUDES,
+    fileCheckFn: checkPyPathTraversal,
   },
 
   // --- WEB CLIENT (1.5.0) ---
