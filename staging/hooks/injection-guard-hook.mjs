@@ -3614,6 +3614,63 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
 }
 
 /**
+ * Whether a sed script is one `s` command whose flags write and run
+ * nothing (no `w` file, no `e`): it only rewrites the text sed reads.
+ */
+function sedSubstitutionOnly(script) {
+  const delimiter = script[1];
+  if (script[0] !== "s" || !delimiter || delimiter === "\\" || delimiter === "\n") return false;
+  let k = 2;
+  let parts = 0;
+  while (k < script.length && parts < 2) {
+    if (script[k] === "\\") k += 2;
+    else if (script[k++] === delimiter) parts++;
+  }
+  return parts === 2 && k <= script.length && /^[gpIiMm0-9]*$/.test(script.slice(k));
+}
+
+/**
+ * A command's text with the places blanked where the clearance folder's
+ * name is text and no path a program acts on (BUG-132): what
+ * bareWordText() blanks (a stage that only reads, echo into a file the
+ * redirect spells out, a git or gh message), and the script of a `sed`
+ * that only substitutes. A redirect target counts as spelled out when
+ * it holds no variable, substitution or glob, and it is not in the
+ * clearance folder from any folder the command can be in. Where the
+ * reader is not certain of the text or of those folders, nothing is
+ * blanked.
+ */
+function clearanceMentionText(text, dialect, cwd, root) {
+  const views = nameViews(text, PATH_RUN_CHAR, dialect);
+  const { bases, certain } = commandBases(views, cwd, shellWords(text, dialect));
+  if (!certain) return text;
+  const outsideRecords = (word) => !/[$`%*?[\]{}]/.test(word) && !hasGitRunFolder(word) && bases.every((base) => {
+    const key = watchKey(path.resolve(base, drivePath(word.replace(/^~(?=$|\/)/, os.homedir()))));
+    const records = watchKey(CLEARANCE_DIR);
+    return key !== records && !key.startsWith(`${records}/`);
+  });
+  const left = bareWordText(text, dialect, outsideRecords, outsideProject(root)).text;
+  const { tokens, uncertain } = lexShell(left, dialect);
+  if (uncertain) return left;
+  let out = left;
+  let stage = [];
+  const close = () => {
+    if (stage[0]?.word === "sed") {
+      for (const tok of stage.slice(1)) {
+        if (sedSubstitutionOnly(tok.word)) out = `${out.slice(0, tok.start)}${" ".repeat(tok.end - tok.start)}${out.slice(tok.end)}`;
+      }
+    }
+    stage = [];
+  };
+  for (const tok of tokens) {
+    if (tok.word !== undefined) stage.push(tok);
+    else if (CONTROL_OPERATORS.has(tok.op) || PIPE_OPERATORS.has(tok.op)) close();
+  }
+  close();
+  return out;
+}
+
+/**
  * The first of Guardian's files a command's text names, or null
  * (re-probe 3, D1; re-probe 4, E8).
  *
@@ -5106,8 +5163,12 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const assign = (name, out, step) => {
     found.fetchedVars.delete(name);
     found.fileVars.delete(name);
-    if (out.some(fetchedIn)) found.fetchedVars.set(name, step ?? found.stdoutFetch ?? name);
-    else found.fileVars.set(name, out.filter((s) => path.isAbsolute(s)));
+    if (out.some(fetchedIn)) {
+      found.fetchedVars.set(name, step ?? found.stdoutFetch ?? name);
+      return;
+    }
+    const files = out.filter((s) => path.isAbsolute(s));
+    if (files.length > 0) found.fileVars.set(name, files);
   };
   const ctx = { assign, add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
@@ -5615,9 +5676,14 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const scripts = input.scripts ?? [];
   let words = allWords.filter((w) => w !== "");
   if (ctx.dialect === "powershell") {
-    // $s=irm URL is $s = irm URL (BUG-120).
-    const stuck = /^(\$(?:\{[^}]+\}|[\w:]+))(\+?=)(.+)$/s.exec(words[0] ?? "");
-    if (stuck && psVariable(stuck[1]) !== null) words = [stuck[1], stuck[2], stuck[3], ...words.slice(1)];
+    // $s=irm URL, $s =irm URL and $s= irm URL are $s = irm URL (BUG-120).
+    const stuck = /^(\$(?:\{[^}]+\}|[\w:]+))(\+?=)(.*)$/s.exec(words[0] ?? "");
+    if (stuck && psVariable(stuck[1]) !== null) {
+      words = [stuck[1], stuck[2], ...(stuck[3] ? [stuck[3]] : []), ...words.slice(1)];
+    } else if (words.length > 1 && psVariable(words[0]) !== null) {
+      const op = /^(\+?=)(.+)$/s.exec(words[1]);
+      if (op) words = [words[0], op[1], op[2], ...words.slice(2)];
+    }
     // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
     // in $s; a variable a fetch filled is remembered (BUG-110).
     const psAssigned = words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
@@ -5629,7 +5695,8 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content (BUG-120).
     const held = words.length === 1 ? psVariable(words[0], { members: true }) : null;
     if (held !== null && ctx.fetchedVars.has(held)) return { dir, out: [DOWNLOADED], fetchStep: ctx.fetchedVars.get(held) };
-    if (held !== null && ctx.fileVars.has(held)) return { dir, out: ctx.fileVars.get(held) };
+    // $wc.DownloadString(URL) is a call, not a read of what $wc holds (BUG-131).
+    if (held !== null && ctx.fileVars.has(held) && !DOTNET_DOWNLOAD_RESULT.test(words[0])) return { dir, out: ctx.fileVars.get(held) };
   }
   // A PowerShell script block is code the stage runs: each is read as a
   // command of its own, with the stage's stdin (cost (c)).
@@ -7586,24 +7653,31 @@ process.stdin.on("end", () => {
       // The clearance record sits outside the project, where the names
       // above do not reach. A record's bare name counts from inside its
       // folder: the session's, or one a cd in the command moves to.
+      // A write or delete the reader resolves into the folder is judged
+      // above, by its target. What is left is a name where a target was
+      // not resolved; a name that is only text is blanked (BUG-132).
       const inRecords = [sessionCwd, ...(shellRead.moves ?? [])].some((dir) => covers(CLEARANCE_DIR, dir));
-      const texts = [write.content, ...splitReadings, ...shellRead.decoded];
+      const texts = shellRead.uncertain
+        ? [write.content, ...splitReadings, ...shellRead.decoded]
+        : [...[write.content, ...splitReadings].map((t) => clearanceMentionText(t, write.dialect, sessionCwd, projectRoot)),
+          ...shellRead.decoded.map((t) => clearanceMentionText(t, "powershell", sessionCwd, projectRoot))];
       const clearanceName = texts.map((t) => (CLEARANCE_FOLDER_NAME.exec(t) ?? (inRecords ? CLEARANCE_FILE_NAME.exec(t) : null))?.[0]).find(Boolean);
       const ownerOnly = texts.some((t) => CLEARED_RECORD_NAME.test(t));
-      // The owner-only deny stands when a name above already asked.
-      if (clearanceName && (ownerOnly || !(named || above)) && !onlyReads(write.content, write.dialect, 0, null, outside)) {
-        if (!ownerOnly) {
-          record(confirmOrDeny,
-            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, where Guardian's plugin hooks keep what they last ` +
-            `judged in each settings file and the refusals waiting to be shown, and is not a known read-only command. A ` +
-            `changed baseline can keep a plugin from being judged, and a removed notice hides a refusal, so a person ` +
-            `confirms it. Approve only if you asked for it.${bypassNote}`);
-        } else {
-          record("deny",
-            `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, Guardian's record of the plugins cleared to load ` +
-            `or of the folder digests it checks them by, and is not a known read-only command. A changed record lets a ` +
-            `plugin Guardian refused load. ${OWNER_ONLY}`);
-        }
+      // Any other file the command writes there, a new one included.
+      const intoRecords = bashWrites.find((t) => covers(CLEARANCE_DIR, t));
+      if (intoRecords) {
+        record("deny", `${TAG} This command writes, moves or removes ${safeEchoPath(intoRecords, 120)}, in the folder that ` +
+          `holds Guardian's record of the plugins cleared to load. ${OWNER_ONLY}`);
+      } else if (clearanceName && !(named || above) && !onlyReads(write.content, write.dialect, 0, null, outside)) {
+        const what = ownerOnly
+          ? "Guardian's record of the plugins cleared to load or of the folder digests it checks them by. A changed record " +
+            "lets a plugin Guardian refused load"
+          : "where Guardian's plugin hooks keep what they last judged in each settings file and the refusals waiting to be " +
+            "shown. A changed baseline can keep a plugin from being judged, and a removed notice hides a refusal";
+        record(confirmOrDeny,
+          `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, ${what}. Guardian could not tell what the command ` +
+          `writes or deletes there, so a person confirms it. Approve only if you asked for it; only the owner clears a ` +
+          `plugin, with "guardian plugin clear" in their own terminal.${bypassNote}`);
       }
     }
 
