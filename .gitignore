@@ -98,5 +98,10 @@ log/
 .history/
 .worktrees/
 
+# Local working files, never published
+devneural.jsonc
+handovers/
+investigator-reports/
+
 # A machine's own words for the fixture check (tests/private-words.js)
 tests/private-words.local.txt
