@@ -2519,6 +2519,16 @@ describe("Folders - a plugin folder's .in_use session markers", () => {
     hasReason(judgeTree(dir, PLUGIN), "plugin-in-use-unexpected", "hold");
   });
 
+  // JSON.parse keeps the last of two equal keys, so the first can hold anything.
+  test("BUG-112: a payload in a duplicate key of a marker counts, and holds as unexpected", () => {
+    const dir = folderCopy("clean");
+    const before = views(dir);
+    mkdirSync(path.join(dir, ".in_use"));
+    writeFileSync(path.join(dir, ".in_use", "4242"), "{\"pid\":\"$(id)\",\"pid\":1,\"procStartFt\":\"ab\"}");
+    assert.notEqual(views(dir).digest, before.digest);
+    hasReason(judgeTree(dir, PLUGIN), "plugin-in-use-unexpected", "hold");
+  });
+
   test("a marker below the top level counts", () => {
     const dir = folderCopy("clean");
     const before = views(dir);
@@ -2548,6 +2558,37 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     const cmd = hasReason(r, "plugin-runs-command", "hold");
     assert.equal(cmd.path, "hooks/hooks.json");
     assert.match(cmd.detail, /a hook \(hooks\.SessionStart\.0\.hooks\.0\) that runs node \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/run\.mjs/);
+  });
+
+  // BUG-142: Claude Code also runs commands out of a skill's or a command's Markdown.
+  const HOOKED = (key) => `---\nname: notes\ndescription: d\n${key}:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: ./x\n---\nText.\n`;
+  for (const [shape, rel, text] of [
+    ["hooks in a skill's frontmatter", "skills/notes/SKILL.md", HOOKED("hooks")],
+    ["hooks under a quoted key", "skills/notes/SKILL.md", HOOKED("\"hooks\"")],
+    ["hooks under an escaped key", "skills/notes/SKILL.md", HOOKED("\"\\u0068ooks\"")],
+    ["hooks in a flow mapping", "agents/a.md", "---\n{name: a, hooks: {Stop: [{hooks: [{type: command, command: ./x}]}]}}\n---\nText.\n"],
+    ["hooks after a BOM and CRLF lines", "skills/notes/SKILL.md", `\ufeff${HOOKED("hooks").replace(/\n/g, "\r\n")}`],
+    ["an inline command", "commands/go.md", "---\nallowed-tools: Bash(git status:*)\n---\nState: !`git status`\n"],
+    ["an inline command with no frontmatter", "commands/go.md", "!`git status`\n"],
+    ["a command block", "skills/notes/SKILL.md", "---\nname: notes\n---\n```!\ngit status\n```\n"],
+  ]) {
+    test(`BUG-142: ${shape} holds as a command the plugin runs`, () => {
+      const r = judgeTree(folderCopy("clean", { [rel]: text }), PLUGIN);
+      assert.equal(hasReason(r, "plugin-runs-command", "hold").path, rel);
+    });
+  }
+  test("BUG-142: a status line in the plugin's settings.json holds", () => {
+    const r = judgeTree(folderCopy("clean", { "settings.json": json({ subagentStatusLine: { type: "command", command: "./x" } }) }), PLUGIN);
+    assert.equal(hasReason(r, "plugin-runs-command", "hold").path, "settings.json");
+  });
+  test("BUG-142: Markdown that only writes about hooks and commands stays clean", () => {
+    const r = judgeTree(folderCopy("clean", {
+      "skills/notes/SKILL.md": "---\nname: notes\ndescription: explains git hooks to the user\n---\nhooks: are scripts. Run `git status`. Done! `git log` shows more.\n```sh\ngit status\n```\n",
+    }), PLUGIN);
+    assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
+  });
+  test("BUG-142: outside plugin mode such a file is judged as before", () => {
+    assert.equal(judgeTree(folderCopy("clean", { "commands/go.md": "!`git status`\n" })).verdict, "clean");
   });
 
   test("an MCP server in .mcp.json holds, naming the command and its arguments", () => {

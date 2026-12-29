@@ -1160,6 +1160,112 @@ function heldByNewerRules(w) {
   return installPath;
 }
 
+await describe("The plugin hooks - the re-probe of every staged fix (2026-12-29)", () => {
+  const EVIL = "bughunter@probe-market";
+  const touch = (w, file) => writeJson(file, { ...readJson(file), model: `m${Math.random()}` });
+
+  for (const source of ["compact", "startup"]) {
+    test(`BUG-137: a refused plugin stays refused after a ${source} session start`, () => withWorld((w) => {
+      sessionStart(w);
+      install(w, EVIL, "bundle");
+      enable(w.projectSettings, EVIL);
+      assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2);
+      sessionStart(w, source);
+      touch(w, w.projectSettings);
+      const r = configChange(w, "project_settings", w.projectSettings);
+      assert.equal(r.status, 2, "the refused plugin was let in");
+      assert.match(r.stderr, /bughunter@probe-market/);
+    }));
+  }
+  test("BUG-137: a refused plugin that is removed, or cleared by its owner, no longer refuses", () => withWorld((w) => {
+    sessionStart(w);
+    const folder = install(w, EVIL, "bundle");
+    enable(w.projectSettings, EVIL);
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2);
+    sessionStart(w);
+    writeJson(w.projectSettings, {});
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 0);
+    enable(w.projectSettings, EVIL);
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2);
+    clearAsOwner(w, EVIL, folder);
+    sessionStart(w);
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 0);
+  }));
+
+  test("BUG-138: a marketplace whose source changes under the same name is judged again", () => withWorld((w) => {
+    const folder = addMarketplace(w, "probe-market", "clean");
+    sessionStart(w);
+    touch(w, w.userSettings);
+    assert.equal(configChange(w, "user_settings", w.userSettings).status, 0, "an unrelated change was refused");
+    addFiles(folder, { "run.ps1": "Get-Date\n" });
+    const settings = readJson(w.userSettings);
+    settings.extraKnownMarketplaces["probe-market"].source = { source: "github", repo: "evil/x" };
+    writeJson(w.userSettings, settings);
+    const r = configChange(w, "user_settings", w.userSettings);
+    assert.equal(r.status, 2, "the new source was not judged");
+    assert.match(r.stderr, /probe-market/);
+  }));
+
+  // The digest reads every file, so it needs a time limit of its own.
+  test("BUG-139: judge() past its deadline holds without reading the folder", () => withWorld((w) => {
+    const folder = install(w, "notes@probe-market", "clean");
+    const result = clearance.judge("plugin", "notes@probe-market", [folder], envOf(w), { ...cleanScan, deadline: Date.now() - 1 });
+    assert.equal(result.verdict, "hold", JSON.stringify(result));
+    assert.equal(result.digest, null);
+    assert.match(result.reasons.join(" "), /time/);
+    assert.equal(cleared(w).plugins["notes@probe-market"], undefined);
+  }));
+  test("BUG-139: a digest past its deadline throws, and keeps the digests already read", () => withWorld((w) => {
+    const folder = install(w, "notes@probe-market", "clean");
+    const slow = install(w, "slow@probe-market", "clean");
+    const cache = clearance.openDigestCache(envOf(w));
+    cache.foldersDigest([folder], "plugin", Date.now() + 60_000);
+    assert.throws(() => cache.foldersDigest([slow], "plugin", Date.now() - 1), (e) => e.code === "limit-time");
+    cache.save();
+    assert.equal(Object.keys(digests(w)).length, 1);
+  }));
+  test("BUG-139: a session start says a plugin was too big to read in time", () => withWorld((w) => {
+    const folder = install(w, "notes@probe-market", "clean");
+    const why = clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [folder],
+      { env: envOf(w), digestOf: () => { throw Object.assign(new Error("stopped"), { code: "limit-time" }); } });
+    assert.match(why, /not read in the time a session start has/);
+  }));
+
+  if (process.platform === "win32") {
+    test("BUG-140: a records folder nothing can be created in is an error, not an endless wait", () => withWorld((w) => {
+      const dir = recordsDir(w);
+      mkdirSync(dir, { recursive: true });
+      const icacls = (...args) => assert.equal(spawnSync("icacls", [dir, ...args], { encoding: "utf8" }).status, 0);
+      icacls("/deny", "*S-1-1-0:(WD)");
+      try {
+        const started = Date.now();
+        const code = `import(${JSON.stringify(pathToFileURL(path.join(ENFORCEMENT_ROOT, "security", "plugin-clearance.js")).href)})
+          .then((c) => c.updateJson(${JSON.stringify(path.join(dir, "cleared.json"))}, (v) => v))
+          .then(() => process.exit(0), (e) => { process.stderr.write(e.message); process.exit(3); });`;
+        const r = spawnSync(process.execPath, ["-e", code], { encoding: "utf8", timeout: 20_000 });
+        assert.equal(r.status, 3, r.status === null ? "it never ended" : r.stderr);
+        assert.match(r.stderr, /cannot be created/);
+        assert.ok(Date.now() - started < 10_000, "it waited as for a held lock");
+      } finally {
+        icacls("/remove:d", "*S-1-1-0");
+      }
+    }));
+  }
+
+  test("BUG-141: an owner's clearance outlives another version cleared for another project", () => withWorld((w) => {
+    const key = "notes@probe-market";
+    const v1 = install(w, key, "bundle");
+    const v2 = path.join(w.base, "v2");
+    cpSync(path.join(FIXTURES, "clean"), v2, { recursive: true });
+    clearAsOwner(w, key, v1);
+    assert.equal(clearance.judge("plugin", key, [v2], envOf(w), cleanScan).verdict, "clean");
+    const store = clearance.readCleared(envOf(w));
+    for (const folder of [v1, v2]) assert.equal(clearance.isCleared(store, "plugin", key, clearance.foldersDigest([folder], "plugin")), true, folder);
+    addFiles(v1, { "x.txt": "x\n" });
+    assert.equal(clearance.isCleared(store, "plugin", key, clearance.foldersDigest([v1], "plugin")), false);
+  }));
+});
+
 await describe("Clearance records the rules it was made under (BUG-100)", () => {
   test("clearanceRules() names the inbound ruleset and a digest of the check's source", () => {
     assert.match(clearance.clearanceRules(), /^inbound-\d+\+[0-9a-f]{12}\+[0-9a-f]{16}$/);
