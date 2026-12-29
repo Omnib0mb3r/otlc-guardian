@@ -2896,6 +2896,11 @@ The live PreToolUse hook denied these read-only commands in bypass mode, each ru
 
 None of them writes anything. Same family as BUG-087 (false denies on commands that never spell a guarded name), which is RESOLVED; these came after its fix. Not investigated: the exact command lines were not kept beyond what is above, so the first step is to reproduce each through `tests/hook.test.js` against the live and the staged hook.
 
+Two more, 2026-12-29, reproduced in a throwaway install in bypass mode; the live and the staged hook both deny them:
+
+4. A loop that only reads Guardian's files: `for f in a b; do cat .claude/hooks/$f.mjs; done`, and the same with `git diff --no-index`. Without the loop, `git diff --no-index --shortstat .claude/hooks/injection-guard-hook.mjs README.md` is silent. A loop body never counts as read-only (chapter 04 states it).
+5. Inline code that writes an ordinary file and holds a guarded file's name as text: a heredoc fed to `python -` with `text = 'the file is .claude/settings.json'` and `open('docs/a.md','w').write(text)` is denied as a write of `.claude/settings.json`. With no guarded name in the text it is silent. The hook counts every path in inline code that writes, because it cannot tell which one the code opens.
+
 Not started.
 
 ### BUG-100: A plugin clearance records no rule version

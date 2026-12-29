@@ -26,10 +26,19 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
-**Pending: the plugin hooks (BUG-089), staged in `4d1e402`, `83e3999`,
-`8aa8ef6`, `fe0a4f6` and `cdbdd74`.** Not re-probed yet. The
-steps are in "Pending apply: the plugin hooks" below; the older steps
-further down are the record of the 1.5.0 apply.
+**Pending: every fix staged since `e9aa65d`, 26 bugs, none of them live.**
+
+- The PreToolUse hook, the three plugin hooks, the settings reader and the
+  clearance module: BUG-089, BUG-090 (its hook half), BUG-091, BUG-093,
+  BUG-096, BUG-100, BUG-101, BUG-104 to BUG-111, BUG-117, BUG-119 to
+  BUG-125, BUG-131 and BUG-132. Steps: "Pending apply: the plugin hooks".
+- The scanner: BUG-029 (its Node half). Steps: "Pending apply: the scanner".
+
+They are applied only after an independent re-probe of the commit being
+applied is clear. BUG-112, BUG-113 and BUG-126 have rows below because they
+belong to the same work, but their files are not protected and are live.
+"Rollback of the pending apply" undoes both. The older steps further down
+are the record of the 1.5.0 apply.
 
 What that means for the control: in Guardian's own repo the "a person
 confirms" step on its enforcement files is replaced by two things, an
@@ -706,6 +715,8 @@ Behavior a user will notice after the apply:
 | BUG-112 | b936b9c | not protected, live | `security/inbound/index.js` `inUseShape()`: a `.in_use` file counts as a session marker only when its content is exactly `{"pid":<integer>,"procStartFt":"<hex>"}` (`isMarker()`), as well as named by digits and under 256 bytes; any other `.in_use` is listed, checked and digested in full and holds as `plugin-in-use-unexpected`, so a marker rewritten as a payload changes the listing and the digest |
 | BUG-113 | b936b9c | not protected, live | `security/inbound/checks/plugin.js` `heldAsRun()`: in plugin mode, a file the plugin's own text runs with a shell or interpreter through `${CLAUDE_PLUGIN_ROOT}` (`sh ${CLAUDE_PLUGIN_ROOT}/data/4242`) holds as `plugin-script`, naming the file and the words; other phrasings are a stated limit |
 | BUG-126 | e9309d9 | not protected, live | `security/inbound/index.js` `isMarker()`: an empty `.in_use` file is a marker, and a leading UTF-8 BOM is skipped before the content is parsed; a BOM in front of anything else still holds as `plugin-in-use-unexpected` |
+| BUG-131 | 0b6aad4 | hook | `ctx.assign()` records a PowerShell variable in `found.fileVars` only when it holds files, and a word ending in a .NET download method (`DOTNET_DOWNLOAD_RESULT`) is not read as a property of a variable, so `$wc = New-Object Net.WebClient; $wc.DownloadString(URL) > CLAUDE.md` asks (deny in bypass mode) as it does on the live hook, and `$wc.DownloadString(URL) \| iex` counts as running fetched code |
+| BUG-132 | 0b6aad4 | hook | a command that only names the `.claude/otlc-guardian` folder as text is silent when every write and delete target is resolved outside it (`clearanceMentionText()`: a commit message, `echo ... >> README.md`, a `sed` that only substitutes); a resolved write into the folder is denied in every mode; a name left where a target is not resolved asks (deny in bypass mode) |
 | BUG-100 | see `git log --grep BUG-100` | clearance, SessionStart hook | each `cleared.json` entry records `rules` (`clearanceRules()`: the inbound `RULESET_VERSION` plus a sha256 over the scanner and every file under `security/inbound`); a Guardian entry under other rules, or with none, is not cleared (`clearanceOf()` gives `rules-changed`), so `judge()` checks it again; SessionStart's `sessionState()` checks such an entry again within `REJUDGE_BUDGET_MS` (20 s), clears it again when clean, lists it with the reasons and records it when held (`recordHeld()`, not a clearance), gives each check only the time left in the budget, notes one that could not be done and tries it after the others (`recordTried()`, `leastRecentlyTried()`), and lists any past the budget for the next start; an owner's entry stands under any rules |
 
 Order: the three `security/` files first, then the hooks, so no hook
@@ -755,9 +766,30 @@ Checks: the eight suites of `npm test` one at a time
 files are in place), `npm run test:staging` with
 `GUARDIAN_TEST_HOOK_TIMEOUT_MS=90000`, `node security/03-audit.js .
 --fail-on-error` and `node bin/guardian.js check` (the hook registration
-line reads "Every installed Guardian hook is registered"). The rollback
-adds the new files to the `git checkout` line below and deletes them:
-`rm .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs .claude/hooks/prompt-notice.mjs security/plugin-clearance.js`.
+line reads "Every installed Guardian hook is registered").
+
+### Rollback of the pending apply
+
+From the repo root, before the apply is committed. It undoes the plugin
+hooks and the scanner together, from any step:
+
+```bash
+git checkout HEAD -- .claude/hooks/injection-guard-hook.mjs .claude/hooks/web-content-guard.mjs security/01-injection-guard.js security/claude-settings.js .claude/settings.json
+rm -f .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs .claude/hooks/prompt-notice.mjs security/plugin-clearance.js
+git status --short          # prints nothing
+node bin/guardian.js check  # 0 failed
+```
+
+Do not add the four new files to the `git checkout` line: git does not
+track them, so the command stops with "pathspec ... did not match" and
+restores nothing. Once the apply is committed, use `git revert` instead.
+
+Run on 2026-12-29 in a scratch clone of `be34f00` with all seven staged
+files and the settings entries applied: the five live files came back with
+the hashes they had before, the four new files were gone, `git status` was
+empty and `guardian check` gave 19 passed, 0 failed. In the same clone the
+earlier form of this rollback, with the new files on the `git checkout`
+line, exited 1 and restored nothing.
 
 What a user notices after the apply, in this repo and in each project
 after `guardian update`:
@@ -820,7 +852,8 @@ npm test                    # exit 0
 npm run test:staging        # exit 0
 ```
 
-The live files are tracked, so the way back at any step is:
+This is the way back for the 1.5.0 apply. For the pending one use
+"Rollback of the pending apply" above:
 
 ```bash
 git checkout -- .claude/hooks/injection-guard-hook.mjs .claude/hooks/web-content-guard.mjs security/01-injection-guard.js .claude/settings.json
