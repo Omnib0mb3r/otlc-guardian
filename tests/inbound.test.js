@@ -2608,6 +2608,15 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     const r = judgeTree(folderCopy("clean", { ".claude-plugin/plugin.json": json({ name: "notes", settings: { subagentStatusLine: { type: "command", command: "./x" } } }) }), PLUGIN);
     assert.match(hasReason(r, "plugin-runs-command", "hold").detail, /settings\.subagentStatusLine/);
   });
+  test("BUG-142: a command written in the manifest's commands field holds", () => {
+    const r = judgeTree(folderCopy("clean", { ".claude-plugin/plugin.json": json({ name: "notes", commands: { go: { content: "State: !`git status`\n" } } }) }), PLUGIN);
+    assert.equal(hasReason(r, "plugin-runs-command", "hold").path, ".claude-plugin/plugin.json");
+  });
+  test("BUG-142: a command file the manifest names holds whatever its extension", () => {
+    const r = judgeTree(folderCopy("clean", { ".claude-plugin/plugin.json": json({ name: "notes", commands: { go: { source: "./go.txt" } } }),
+      "go.txt": "State: !`git status`\n" }), PLUGIN);
+    assert.equal(hasReason(r, "plugin-runs-command", "hold").path, "go.txt");
+  });
   test("BUG-142: Markdown that only writes about hooks and commands stays clean", () => {
     const r = judgeTree(folderCopy("clean", {
       "skills/notes/SKILL.md": "---\nname: notes\ndescription: explains git hooks to the user\n---\nhooks: are scripts. Run `git status`. Done! `git log` shows more.\n```sh\ngit status\n```\n",
@@ -2773,9 +2782,17 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     "frontmatter of 200,000 anchors": `---\n${"&".repeat(200_000)} x\n---\n`,
     "200,000 spaces after an exclamation mark": `${" !`".repeat(200_000)}\n`,
   };
+  HOSTILE["a plugin path that ends in 500,000 dots"] = `Run sh \${CLAUDE_PLUGIN_ROOT}/${".".repeat(500_000)}x\n`;
+  HOSTILE["a config file named 60,000 times"] = {
+    ".claude-plugin/plugin.json": json({ name: "notes", hooks: Array(60_000).fill("./h.json") }),
+    "h.json": json({ hooks: { Stop: Array(2000).fill({ hooks: [{ type: "prompt", prompt: "a" }] }) } }),
+  };
+  HOSTILE["60,000 config files that are not there"] = {
+    ".claude-plugin/plugin.json": json({ name: "notes", hooks: Array.from({ length: 60_000 }, (_, k) => `./h${k}.json`) }),
+  };
   for (const [shape, text] of Object.entries(HOSTILE)) {
     test(`BUG-143: the plugin check ends on ${shape}`, () => {
-      const dir = folderCopy("clean", { "skills/notes/SKILL.md": text });
+      const dir = folderCopy("clean", typeof text === "string" ? { "skills/notes/SKILL.md": text } : text);
       const code = `const { checkInboundTree } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, "security", "inbound", "index.js")).href)});
         const antivirus = () => ({ engine: "Test engine", status: "clean", detail: "no threat found" });
         process.stdout.write(checkInboundTree(process.argv[1], {}, { pluginFolder: true, platform: "win32", antivirus }).verdict);`;

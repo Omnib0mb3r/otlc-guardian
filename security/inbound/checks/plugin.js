@@ -57,6 +57,17 @@ const KINDS = {
 // Manifest field -> kind. `experimental.monitors` is read as well.
 const MANIFEST_FIELDS = { hooks: "hooks", mcpServers: "mcp", lspServers: "lsp", monitors: "monitors", settings: "settings" };
 
+// Manifest fields that name Markdown files, or hold their text in `content`.
+const MARKDOWN_FIELDS = ["commands", "skills", "agents", "outputStyles"];
+
+/** Every string under a value, each with the key it stands at. */
+function* stringsIn(value, key = "") {
+  if (typeof value === "string") yield { key, text: value };
+  else if (value !== null && typeof value === "object") {
+    for (const [k, child] of Object.entries(value)) yield* stringsIn(child, Array.isArray(value) ? key : k);
+  }
+}
+
 /**
  * Per file, from checkExecutable, when `alreadyBlocked` is false.
  * @param {import("../index.js").Inspection} ctx
@@ -86,11 +97,14 @@ export function checkPluginConfig(ctx, listed) {
     if (known) known.data = e.data;
   }
   const found = [];
+  // What Claude Code can load as a skill, a command or an agent.
+  const markdown = new Set([...byPath.values()].filter((f) => extOf(f.rel) === "md"));
   const unreadable = (rel, why) => ctx.report("executable", "hold", "plugin-config-unreadable", why, { path: rel });
 
   // A listed file with no bytes was left unread by a limit or a read
   // error, which already holds.
   const parse = (rel) => {
+    ctx.budget.tick();
     const file = byPath.get(rel.toLowerCase());
     if (!file || file.data === undefined) return undefined;
     try {
@@ -115,7 +129,8 @@ export function checkPluginConfig(ctx, listed) {
     if (experimental && typeof experimental === "object") fields.push(["experimental.monitors", "monitors", experimental.monitors]);
     for (const [field, kind, value] of fields) {
       if (value === undefined) continue;
-      for (const item of Array.isArray(value) && kind !== "monitors" ? value : [value]) {
+      // Set: a path named again is the same file.
+      for (const item of new Set(Array.isArray(value) && kind !== "monitors" ? value : [value])) {
         if (typeof item === "string") {
           const ref = pluginPath(item);
           if (ref === null) {
@@ -133,10 +148,18 @@ export function checkPluginConfig(ctx, listed) {
         }
       }
     }
+    for (const field of MARKDOWN_FIELDS) {
+      for (const { key, text } of stringsIn(manifest[field])) {
+        const file = byPath.get((pluginPath(text) ?? "").toLowerCase());
+        if (key === "content") markdownCommands(text, MANIFEST, found);
+        else if (file) markdown.add(file);
+      }
+    }
   }
 
-  for (const { rel, data } of byPath.values()) {
-    if (data !== undefined && extOf(rel) === "md") markdownCommands(data.toString("utf8"), rel, found);
+  for (const { rel, data } of markdown) {
+    ctx.budget.tick();
+    if (data !== undefined) markdownCommands(data.toString("utf8"), rel, found);
   }
   heldAsRun(ctx, byPath);
 
@@ -202,10 +225,11 @@ function heldAsRun(ctx, byPath) {
   const already = new Set(ctx.reasons.filter((r) => r.check === "executable" && (r.severity === "block" || r.code === "plugin-script"))
     .map((r) => r.path?.toLowerCase()));
   for (const { rel, data } of byPath.values()) {
+    ctx.budget.tick();
     if (data === undefined || data.includes(0)) continue;
     for (const m of data.toString("utf8").matchAll(RUN_FROM_ROOT)) {
       const ref = pluginPath(m[1]);
-      const target = ref === null ? undefined : byPath.get(ref.toLowerCase()) ?? byPath.get(ref.replace(/[.,:]+$/, "").toLowerCase());
+      const target = ref === null ? undefined : byPath.get(ref.toLowerCase()) ?? byPath.get(withoutTail(ref).toLowerCase());
       if (!target || already.has(target.rel.toLowerCase())) continue;
       already.add(target.rel.toLowerCase());
       ctx.report("executable", "hold", "plugin-script",
@@ -213,6 +237,13 @@ function heldAsRun(ctx, byPath) {
         { path: target.rel });
     }
   }
+}
+
+/** A path without the punctuation that ends a sentence. A regular expression anchored at the end takes quadratic time on a run of dots. */
+function withoutTail(ref) {
+  let end = ref.length;
+  while (end > 0 && ".,:".includes(ref[end - 1])) end--;
+  return ref.slice(0, end);
 }
 
 /** A path inside the plugin, "/" separated, or null when it leaves the plugin. */

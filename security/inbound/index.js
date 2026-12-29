@@ -109,6 +109,7 @@ export class Inspection {
     this.options = options;
     this.isMailBody = meta.source === "mail-body";
     this.reasons = [];
+    this.reported = new Set(); // each reason's code, path and detail
     this.inner = [];
     // The same entries with their bytes, kept for the antivirus check:
     // an engine that does not unpack archives is handed each one. They
@@ -126,9 +127,10 @@ export class Inspection {
     const reason = { code, severity, detail: clip(detail) };
     if (node?.path !== undefined) reason.path = node.path;
     else if (node?.metaField) reason.path = node.metaField;
-    const duplicate = this.reasons.some((r) =>
-      r.code === reason.code && r.path === reason.path && r.detail === reason.detail);
-    if (!duplicate) this.reasons.push({ ...reason, check });
+    const key = JSON.stringify([reason.code, reason.path, reason.detail]);
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    this.reasons.push({ ...reason, check });
   }
 
   /** A check that does not apply here and must not count against clean. */
@@ -346,7 +348,7 @@ function isMarker(buf) {
  * holding only session markers: regular files named by digits, under
  * IN_USE_MAX_BYTES, whose content is a marker. Else "unexpected".
  */
-function inUseShape(dir, entry) {
+function inUseShape(dir, entry, deadline) {
   if (entry.isSymbolicLink() || !entry.isDirectory()) return "unexpected";
   const inUse = path.join(dir, IN_USE);
   let entries;
@@ -357,6 +359,7 @@ function inUseShape(dir, entry) {
     throw error;
   }
   for (const e of entries) {
+    inTime(deadline);
     if (e.isSymbolicLink() || !e.isFile() || !IN_USE_NAME.test(e.name)) return "unexpected";
     const file = path.join(inUse, e.name);
     let buf;
@@ -393,7 +396,7 @@ function listTree(dir, { pluginFolder = false, deadline = Infinity } = {}) {
     inTime(deadline);
     for (const entry of readdirSync(abs, { withFileTypes: true })) {
       if (pluginFolder && rel === "" && entry.name === IN_USE) {
-        inUse = inUseShape(dir, entry);
+        inUse = inUseShape(dir, entry, deadline);
         if (inUse === "markers") continue;
       }
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
@@ -529,7 +532,14 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
     if (!error.recorded) ctx.report("type", error.severity, error.code, error.message);
     ctx.stopped = true;
   }
-  if (options.pluginFolder === true) ctx.run("executable", root, () => checkPluginConfig(ctx, listing.files));
+  if (options.pluginFolder === true) {
+    try {
+      ctx.run("executable", root, () => checkPluginConfig(ctx, listing.files));
+    } catch (error) {
+      if (!(error instanceof LimitError)) throw error;
+      ctx.stopped = true;
+    }
+  }
 
   if ((options.platform ?? process.platform) === "win32") {
     ctx.run("antivirus", root, () => checkAntivirus(ctx, dirPath, root));

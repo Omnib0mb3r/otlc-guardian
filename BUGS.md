@@ -2885,8 +2885,18 @@ Limits: a project file edited with the Edit tool after an unpack over its folder
 
 **A command nested past the stack (same re-probe; fixed in staging, not applied).** From about 1,000 chained PowerShell assignments (`$a = $a = ... 1; irm URL | iex`) the staged hook ran out of stack, exited 1 with "This tool call was NOT scanned", and Claude Code ran the command. The input decides that depth, so it is not a broken hook: running out of stack now asks, and denies in bypass mode, in every reader. Tests: "BUG-096, re-probe: denies ... before fetched code", for 1,500 and 20,000 chained assignments (both red before) and, added with the fix, 3,000 nested groups and 3,000 nested substitutions.
 
-More limits from the same re-probe, not fixed:
+**Third round (independent review of `bb585b6`, 2026-12-29; fixed in staging, not applied).** The fix above released too much, and two cases were never held:
 
+- A download the user stopped while it ran counted as refused, since Claude Code opens both results with the same words. `NEVER_RAN` no longer matches a result that says the call was stopped or may have run, or was cancelled.
+- A write that may not have happened released the download: behind `||`, or `&&` in a mixed list, in an `if`, after `exit`, or on another machine (`ssh host 'echo ok > run.sh'`). Only a write that must have run counts (`straight`, `chained` in `shellWriteTargets()`).
+- A clone or unpacked folder renamed in a later call lost its mark (`mv kit tools`, then `bash tools/install.sh`): the replay found `tools` on disk and took the move for one into it (`landsInside()`).
+- On Windows a script fetched to `/tmp` and run in the next call was silent. Git Bash mounts the user's temporary folder there; the hook read `C:/tmp`.
+
+Tests: "BUG-096, ... re-probe: ..." in the same group, red before.
+
+More limits from these reviews, not fixed:
+
+- 20,000 `[string]` casts, or a variable followed by 50,000 property reads, in front of a command keep the live and the staged hook busy past 90 s.
 - `claude -p --no-session-persistence` writes no transcript, so by the rule above (named but unreadable asks) every script git does not have committed asks there, and is denied in bypass mode. Lex's ruling (2026-12-29): the rule stays.
 - `bash "$PWD/i.sh"` after an earlier fetch is silent.
 - 200 earlier heredocs of 800 lines each cost 10.7 s at every script run.
@@ -3109,6 +3119,10 @@ Cause: `runsFetched()` reads `/dev/stdin` as a file on disk; xargs handing its i
 
 **Reopened and fixed again (independent re-probe at `c134eec`, 2026-12-29; staged, not applied).** Every substitution in a command counted for every step, so a health check blocked an unrelated `eval`: `V=$(curl -s http://localhost:3000/health); eval "$(fnm env)" && node src/a.js` and `CODE=$(curl ...); bash -c "echo $HOME"` were denied. A substitution now counts for the step it stands in and for a step that names a variable it filled, through other variables, `for` and `read`; positional parameters and arrays count them all. In the same change `bash <<< "$(curl URL)"`, which was silent, asks. `TAG=$(curl ...); bash -c "echo $TAG"` still asks, since the fetched text is part of the command that runs. Tests: "BUG-109, re-probe: ...".
 
+**Third round (independent review of `bb585b6`, 2026-12-29; staged, not applied).** `read` was seen only as the first word of its command, so `while IFS= read -r l; do bash -c "$l"; done <<< "$(curl URL)"` was silent where `c134eec` denied it. It is now found behind `while`, `IFS=` and its like, and takes what is piped in as well (`curl URL | while read -r l; do eval "$l"; done`); `: "${S:=$(curl URL)}"` fills `S`. New: `S=$(curl URL); echo "$S" | bash`, and an interpreter whose whole program is a substitution (`python3 -c "$(curl URL)"`, `ruby -e "$(curl URL)"`). Data inside a program stays silent (`python3 -c "import json; print(json.loads('$V'))"`).
+
+Limit: `echo "$(curl URL)" > x.sh; bash x.sh` and a heredoc with a download in it (`bash <<EOF`) are silent. Held, the first would also deny `echo "VERSION=$V" >> .env` after `V=$(curl ...)`.
+
 ### BUG-110: PowerShell fetched code in a variable or a script block runs silently
 
 **Status:** SMOKE-TESTING · **Found:** 2026-12-02
@@ -3251,6 +3265,8 @@ Lex's triage (2026-12-02): fix. Lex approved (2026-12-02): `$t = $s` and `$r.Con
 
 **Extended (independent re-probe at `c134eec`, 2026-12-29; staged, not applied).** `Invoke-Expression` was read only as the one word of its statement, so everyday spellings were silent: `try { iex (irm URL) } catch { }`, `$x = iex (irm URL)`, `iex -Command (irm URL)`, `iex (New-Object Net.WebClient).DownloadString(URL)`, `$w=New-Object Net.WebClient; iex $w.DownloadString(URL)`, `[string]$s = irm URL; iex $s`, `iex "$($s)"` and `try { $s = (irm URL) } catch { }; iex $s`. `psStatement()` finds the statement a stage ends in, and a method called on `iex`'s group keeps the evaluator. Tests: "BUG-120, re-probe: ...".
 
+**Third round (independent review of `bb585b6`, 2026-12-29; staged, not applied).** A download inside a longer string was never seen, on the live hook either, among them a common installer line: `iex "& { $(irm URL) } -UseMSI"`. Text after the subexpression hid it, a variable counted only as a whole word, and braces in a quoted string were read as script blocks. Now denied, with `$s = irm URL; iex "& { $s } -x"`, `[scriptblock]::Create("$(irm URL)")`, `"$(irm URL)" | iex`, `powershell -Command "& { irm URL | iex }"`, `.{ iex (irm URL) }`, `$s = $(irm URL)`, `$s = [string](irm URL)` and `[Net.WebClient]::new().DownloadString(URL)`. A substitution in PowerShell counts for the words it stands in, so `Write-Host "$(irm http://localhost:3000/health)"; iex "$(fnm env)"` is silent again. `Set-Content x.ps1 (irm URL); .\x.ps1` stays with BUG-130.
+
 ### BUG-121: Interpreter options read as inline code hide the fetched script
 
 **Status:** SMOKE-TESTING · **Found:** 2026-12-02
@@ -3266,6 +3282,8 @@ Lex's triage (2026-12-02): fix.
 **Stated limit (third re-probe at `6645f12`, R4).** `curl -so x.rb URL && ruby -I. -rx -e 1` is silent: a preload is checked only when it holds a slash, and a bare name is not looked up in the `-I` folders (`ruby -r./x` denies). Lex (2026-12-02): a stated limit, no code. Stated in chapter 04's fetched-code "Still not seen" list.
 
 **Reopened and fixed again (independent re-probe at `c134eec`, 2026-12-29; staged, not applied).** The per-interpreter reading was a regression against the live hook: it let inline code through that the live hook denies. `perl -i -e 'use File::Path; rmtree("..")'`, `perl -i -pe '...' README.md`, `node --disable-warning X -e '...'`, `node --unhandled-rejections strict -e '...'`, `python --check-hash-based-pycs never -c '...'` and `ruby -W -e '...'` were silent. Two causes: a letter whose value is only ever stuck to it (perl `-i`, ruby `-W`) was taken to use up the next word, and the value of a long option missing from the table was taken for the script. Now `STUCK_LETTERS` never takes the next word, `DIGIT_LETTERS` ends at `:` or `=`, and after a long option Guardian does not know the reading goes on, in `inlineCode()` and, with both readings of the word judged, in `interpreterOperands()` (`maybe`). Tests: "BUG-121, re-probe: ..." in `tests/hook.test.js`; the inline-code ones run against the live hook too.
+
+**Third round (independent review of `bb585b6`, 2026-12-29; staged, not applied).** Still worse than the live hook in one place: inline code behind a script or a module was not read (`python manage.py shell -c "..."`, `python -m IPython -c`, `bun run -e`, `deno repl --eval`). What the code writes is now looked for behind them too (`inlineCode()` with `past`), while the script itself is still what a download is checked against. And one new false denial: after a flag missing from the table the script was taken for the flag's value and the data file for the script (`curl -o data.json URL && node --no-warnings src/a.js data.json`). A word named like a script (`SCRIPT_NAME`) is now the script. The reviewer's 811 commands on the live and the staged hook: none that the live hook catches is missed.
 
 ### BUG-122: More stdin forms of fetched content are silent
 
@@ -3441,6 +3459,10 @@ Independent re-probe at `c134eec`. ConfigChange refuses a plugin (exit 2) and ke
 
 **Fix (staged, not applied).** `baselines.json` also keeps `refused` for each file. ConfigChange writes it (`writeBaseline()`). SessionStart (`writeStartBaseline()`) leaves a refused item that is still enabled out of the baseline, so every later change is refused until the item is removed or cleared. An item whose check throws is refused by name as well; before, that ended the hook with nothing recorded, and the next start let it in. Tests: "BUG-137: ..." in `tests/plugin-hooks.test.js`.
 
+**Second round (independent review of `bb585b6`, 2026-12-29).** Two more ways past it. A session started right after an install recorded the plugin as seen, so a session already open let it in unjudged when the change reached it; the reviewer saw it with two real sessions. A start now notes what it finds new as `fresh`, and for two minutes ConfigChange judges that as added; a settings file that is not there is recorded as empty. And a broken `known_marketplaces.json` threw outside the per-item check, so nothing was recorded; it is inside now.
+
+Limit: while the records folder cannot be written, every change is refused but no refusal is kept, so what was refused then can be let in once the folder is writable again and a session has started.
+
 ### BUG-138: A marketplace whose source changes is never judged
 
 **Status:** SMOKE-TESTING · **Found:** 2026-12-29
@@ -3449,7 +3471,7 @@ Nearest rows, ruled out: BUG-098 is a marketplace in no settings file, and this 
 
 Independent re-probe at `c134eec`. The baseline holds marketplace names only, so changing `extraKnownMarketplaces.<name>.source` under the same name is no addition and ConfigChange exits 0.
 
-**Fix (staged, not applied).** The baseline keeps a digest of each marketplace's entry (`sources`, `marketplaceEntryDigest()`), and `config-change-guard.mjs` judges a marketplace whose digest differs. Judging alone was not enough: until Claude Code fetches the new source, the folder on disk is the old one, which may be cleared. So a marketplace whose source in `known_marketplaces.json` is not the one the settings name is refused as not fetched yet (`fetchedFromSource()`). Tests: "BUG-138: ..." in `tests/plugin-hooks.test.js`.
+**Fix (staged, not applied).** The baseline keeps a digest of each marketplace's entry (`sources`, `marketplaceEntryDigest()`), and `config-change-guard.mjs` judges a marketplace whose digest differs. Judging alone was not enough: until Claude Code fetches the new source, the folder on disk is the old one, which may be cleared. So a marketplace whose source in `known_marketplaces.json` is not the one the settings name is refused as not fetched yet (`fetchedFromSource()`). Since the review of `bb585b6` a GitHub repository named by its name or by its URL is one source, a session start lists such a marketplace, and the refusal says that clearing it does not help. Tests: "BUG-138: ..." in `tests/plugin-hooks.test.js`.
 
 ### BUG-139: A plugin with very many files makes the plugin hooks time out
 
@@ -3497,6 +3519,8 @@ Independent re-probe at `c134eec`. Claude Code runs `hooks` from a skill's front
 
 **Fix (live, not protected).** In plugin mode only, each holds as `plugin-runs-command` (`markdownCommands()`): a `hooks` key anywhere in a `.md` file's frontmatter (quoted, escaped, in a flow mapping, as an explicit key or through an alias), an inline command, and a fenced block that opens with an exclamation mark, matched with the patterns Claude Code 2.1.352 uses. `settings.json` and the manifest's `settings` field are read like the other config. `.tsx` and `.jsx` join the plugin script list. Tests: "BUG-142: ..." in `tests/inbound.test.js`, one of them that outside plugin mode the verdict is as before.
 
+**Second round (independent review of `bb585b6`, 2026-12-29).** A command whose text stands in the manifest itself (`"commands": {"go": {"content": "..."}}`) passed clean, and the reviewer saw a real session run it. The manifest's `commands`, `skills`, `agents` and `outputStyles` are read now: text under `content`, and any file they name, whatever its extension.
+
 Limits: a plugin's documentation that shows an inline command as an example holds too, and its owner clears it. A manifest's `dependencies` field passes clean; what Claude Code does with it was not checked.
 
 ### BUG-143: A run of options in a plugin's text hangs the folder check
@@ -3508,5 +3532,7 @@ Found while fixing BUG-142. `RUN_FROM_ROOT` in `security/inbound/checks/plugin.j
 Nearest rows, ruled out: BUG-139 is time spent reading many files; BUG-113 added this pattern and BUG-127 lists what it misses, not what it costs; BUG-097 and BUG-098 are never judged.
 
 **Fix (live, not protected).** An option is `-[\w-]+`, the same words read one way. Tests "BUG-143: ..." in `tests/inbound.test.js`, each in a child process with a 20 s limit: 200 options, and 200,000 repeats of four shapes against the new Markdown patterns. The whole plugin check was also run on 60 fragments repeated to 200 KB: none took more than 1.5 s.
+
+**Second round (independent review of `bb585b6`, 2026-12-29).** Two more small files hung it: a plugin path ending in 500,000 dots, and a manifest that names one config file 60,000 times. Both are linear now, and the plugin check looks at the time between files. Mending patterns one by one leaves the next one open, so `config-change-guard.mjs` (staged) judges in a worker thread and refuses the change itself at 75 s, whatever the worker is doing, naming each item and keeping the refusal. Test: "BUG-143: a check that never ends is refused by the hook itself", with an endless loop put into a copy of the check.
 
 <!-- DETAILS END -->

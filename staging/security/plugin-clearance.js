@@ -32,8 +32,9 @@
  *   the last digests its owner cleared, which stay cleared when the entry
  *   moves on to another version
  *   baselines.json: { "<settings file>": { plugins, marketplaces, sources,
- *   refused } }, what each settings file held when it was last judged, a
- *   digest of each marketplace's entry, and what ConfigChange refused
+ *   refused, fresh } }, what each settings file held when it was last
+ *   judged, a digest of each marketplace's entry, what ConfigChange
+ *   refused, and what a session start found new there and when
  *   digests.json: { "<folder>": { listing, digest, pluginFolder } }, the
  *   SessionStart hook's record of each folder's digest at its listing
  *   (treeListing), so an unchanged folder is not read again at the next
@@ -298,9 +299,21 @@ export function marketplaceFolder(name, env = process.env) {
 export function fetchedFromSource(name, entry, projectRoot, env = process.env) {
   if (!isObject(entry) || !isObject(entry.source)) return true;
   const known = knownMarketplaces(env)[name];
-  // A local path may be written relative to the project.
-  const located = (source) => (isObject(source) && typeof source.path === "string" && ["directory", "file"].includes(source.source)
-    ? { ...source, path: pathKey(path.resolve(projectRoot, source.path)) } : source);
+  // A local path may be written relative to the project, and a GitHub
+  // repository by its name or by its URL.
+  const located = (source) => {
+    if (!isObject(source)) return source;
+    if (["directory", "file"].includes(source.source) && typeof source.path === "string") {
+      return { ...source, path: pathKey(path.resolve(projectRoot, source.path)) };
+    }
+    const { repo, ...rest } = source;
+    if (source.source === "github" && typeof repo === "string") return { ...rest, source: "git", url: `https://github.com/${repo}`.toLowerCase() };
+    if (source.source === "git" && typeof source.url === "string") {
+      const url = source.url.replace(/\/$/, "").replace(/\.git$/, "");
+      return { ...source, url: /^https:\/\/github\.com\//i.test(url) ? url.toLowerCase() : url };
+    }
+    return source;
+  };
   return isObject(known) && canonical(located(known.source)) === canonical(located(entry.source));
 }
 
@@ -539,17 +552,29 @@ function readBaselines(env) {
 
 const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
 
+// How long what a session start finds new in a settings file still counts
+// as added. Another open session may be about to judge the same change.
+const FRESH_MS = 2 * 60 * 1000;
+
+/** The names of one kind in a baseline entry's `fresh` that are still new, each with when a start first saw it. */
+function stillFresh(entry, kind) {
+  const seen = isObject(entry?.fresh?.[kind]) ? entry.fresh[kind] : {};
+  return new Map(Object.entries(seen).filter(([, at]) => typeof at === "number" && Math.abs(Date.now() - at) < FRESH_MS));
+}
+
 /**
  * What a settings file held when it was last judged, or null when it
  * never was. `sources` has marketplaceEntryDigest() of each marketplace.
+ * What a session start found new there a moment ago is left out.
  * @returns {{ plugins: string[], marketplaces: string[], sources: Map<string, string> }|null}
  */
 export function readBaseline(file, env = process.env) {
   const entry = readBaselines(env)[pathKey(file)];
   if (!isObject(entry)) return null;
+  const fresh = { plugins: stillFresh(entry, "plugins"), marketplaces: stillFresh(entry, "marketplaces") };
   return {
-    plugins: strings(entry.plugins),
-    marketplaces: strings(entry.marketplaces),
+    plugins: strings(entry.plugins).filter((key) => !fresh.plugins.has(key)),
+    marketplaces: strings(entry.marketplaces).filter((name) => !fresh.marketplaces.has(name)),
     sources: new Map(isObject(entry.sources) ? Object.entries(entry.sources) : []),
   };
 }
@@ -577,17 +602,31 @@ export function writeBaseline(file, entries, refused, env = process.env) {
 
 /**
  * Records what a settings file holds at a session start, which lets
- * everything in it in. What ConfigChange refused and is still there stays
- * refused.
+ * everything in it in; `entries` is null for a file that is not there.
+ * What ConfigChange refused and is still there stays refused. What was
+ * not there at the last record is noted as `fresh`: a session already
+ * open has yet to judge it.
  */
 export function writeStartBaseline(file, entries, env = process.env) {
+  const { plugins, marketplaces } = entries ?? { plugins: [], marketplaces: new Map() };
   updateJson(baselineFile(env), (all) => {
-    const was = all[pathKey(file)]?.refused;
+    const was = all[pathKey(file)];
     const refused = {
-      plugins: strings(was?.plugins).filter((key) => entries.plugins.includes(key)),
-      marketplaces: strings(was?.marketplaces).filter((name) => entries.marketplaces.has(name)),
+      plugins: strings(was?.refused?.plugins).filter((key) => plugins.includes(key)),
+      marketplaces: strings(was?.refused?.marketplaces).filter((name) => marketplaces.has(name)),
     };
-    return { ...all, [pathKey(file)]: baselineEntry(entries, refused) };
+    const next = baselineEntry({ plugins, marketplaces }, refused);
+    if (isObject(was)) {
+      const now = Date.now();
+      const fresh = {};
+      for (const [kind, changed] of [["plugins", () => false], ["marketplaces", (name) => was.sources?.[name] !== next.sources[name]]]) {
+        const before = stillFresh(was, kind);
+        const added = next[kind].filter((key) => before.has(key) || !strings(was[kind]).includes(key) || changed(key));
+        if (added.length > 0) fresh[kind] = Object.fromEntries(added.map((key) => [key, before.get(key) ?? now]));
+      }
+      if (Object.keys(fresh).length > 0) next.fresh = fresh;
+    }
+    return { ...all, [pathKey(file)]: next };
   });
 }
 

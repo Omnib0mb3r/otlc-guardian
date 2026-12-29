@@ -41,6 +41,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 const TAG = "[OTLC GUARDIAN]";
 const JUDGED_SOURCES = new Set(["user_settings", "project_settings", "local_settings"]);
@@ -49,6 +50,14 @@ const NOTICE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // Time for everything one change is judged on. Claude Code kills the hook
 // at its registered 90 s, and lets the change in when it does.
 const JUDGE_BUDGET_MS = 60_000;
+// A check looks at the time between steps, so one step that never ends
+// would outlast the budget. The change is judged in a worker thread, and
+// past this time the hook refuses it without waiting for the worker.
+const HARD_LIMIT_MS = 75_000;
+
+const FROM_ELSEWHERE = { verdict: "missing",
+  reasons: ["what is on disk for it came from another source than the settings name now, so there is nothing to check until Claude Code " +
+    "fetches it; clearing it does not help before that"] };
 
 let sessionId = null;
 
@@ -120,14 +129,39 @@ function pruneNotices(root) {
 
 function refuse(text, notice) {
   const failed = notice ? leaveNotice(notice) : "";
-  process.stderr.write(`${TAG} ${text}${failed}\n`);
-  process.exit(2);
+  end(2, `${TAG} ${text}${failed}\n`);
 }
 
-let input = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => (input += chunk));
-process.stdin.on("end", async () => {
+/** Ends the hook, from the worker by way of the main thread. */
+function end(code, stderr = "") {
+  if (isMainThread) process.stderr.write(stderr);
+  else parentPort.postMessage({ code, stderr });
+  process.exit(code);
+}
+
+if (isMainThread) {
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => (input += chunk));
+  process.stdin.on("end", () => supervise(input));
+} else await judgeChange(workerData);
+
+/** Judges the change in a worker and ends as it does, or refuses at HARD_LIMIT_MS. */
+function supervise(input) {
+  const worker = new Worker(new URL(import.meta.url), { workerData: input });
+  let failure = "its check ended with no answer";
+  worker.on("message", ({ code, stderr }) => end(code, stderr));
+  worker.on("error", (error) => (failure = String(error?.message ?? error)));
+  worker.on("exit", () => judgeChange(input, failure));
+  setTimeout(() => {
+    worker.removeAllListeners("exit");
+    worker.terminate();
+    judgeChange(input, `its check did not finish in ${HARD_LIMIT_MS / 1000} s`);
+  }, HARD_LIMIT_MS);
+}
+
+/** Reads the event and judges it; with `failure`, refuses all it adds, for that reason. */
+async function judgeChange(input, failure = null) {
   let data;
   try {
     data = JSON.parse(input);
@@ -136,7 +170,7 @@ process.stdin.on("end", async () => {
       `so it is kept out of the session.`);
   }
   if (typeof data?.session_id === "string" && SESSION_ID.test(data.session_id)) sessionId = data.session_id;
-  if (!JUDGED_SOURCES.has(data?.source)) process.exit(0);
+  if (!JUDGED_SOURCES.has(data?.source)) end(0);
   const file = typeof data.file_path === "string" && data.file_path ? data.file_path : null;
 
   let clearance;
@@ -148,15 +182,15 @@ process.stdin.on("end", async () => {
     { file, problem: "Guardian could not load its plugin check, so the change was not checked. Repair Guardian with \"guardian update\"." });
   }
   try {
-    main(data, file, clearance);
+    main(data, file, clearance, failure);
   } catch (error) {
     const why = clearance.printable(error?.message ?? error, 200);
     refuse(`config-change-guard could not judge this settings change (${why}), so it is kept out of the session.`,
       { file, problem: `Guardian could not judge the change (${why}).` });
   }
-});
+}
 
-function main(data, file, clearance) {
+function main(data, file, clearance, failure) {
   const { fetchedFromSource, marketplaceEntryDigest, marketplaceFolder, pluginFolders, printable, readBaseline, settingsEntries,
     writeBaseline } = clearance;
   const deadline = Date.now() + JUDGE_BUDGET_MS;
@@ -178,10 +212,11 @@ function main(data, file, clearance) {
   const before = readBaseline(file);
   const refused = [];
   // One that cannot be judged is refused by name, so the baseline keeps it out too.
-  const judge = (kind, key, foldersOf) => {
+  const judge = (kind, key, foldersOf, elsewhere = () => false) => {
     let result;
     try {
-      result = clearance.judge(kind, key, foldersOf(), process.env, { deadline });
+      if (failure) throw new Error(failure);
+      result = elsewhere() ? FROM_ELSEWHERE : clearance.judge(kind, key, foldersOf(), process.env, { deadline });
     } catch (error) {
       result = { verdict: "hold", reasons: [`it could not be judged (${printable(error?.message ?? error, 200)})`] };
     }
@@ -190,12 +225,8 @@ function main(data, file, clearance) {
 
   for (const [name, entry] of now.marketplaces) {
     if (before?.marketplaces.includes(name) && before.sources.get(name) === marketplaceEntryDigest(entry)) continue;
-    if (!fetchedFromSource(name, entry, projectRoot) && marketplaceFolder(name)) {
-      refused.push({ kind: "marketplace", key: name, result: { verdict: "missing",
-        reasons: ["what is on disk for it came from another source than the settings name now, so there is nothing to check yet"] } });
-      continue;
-    }
-    judge("marketplace", name, () => [marketplaceFolder(name)].filter(Boolean));
+    judge("marketplace", name, () => [marketplaceFolder(name)].filter(Boolean),
+      () => marketplaceFolder(name) !== null && !fetchedFromSource(name, entry, projectRoot));
   }
   for (const key of now.plugins) {
     if (!before?.plugins.includes(key)) judge("plugin", key, () => pluginFolders(key, projectRoot));
@@ -203,7 +234,7 @@ function main(data, file, clearance) {
 
   const keysOf = (kind) => refused.filter((r) => r.kind === kind).map((r) => r.key);
   writeBaseline(file, now, { plugins: keysOf("plugin"), marketplaces: keysOf("marketplace") });
-  if (refused.length === 0) process.exit(0);
+  if (refused.length === 0) end(0);
 
   const lines = refused.map(({ kind, key, result }) =>
     `  the ${kind} ${printable(key)}: ${result.verdict}${result.reasons.length ? `\n${result.reasons.slice(0, 8).map((r) => `    ${r}`).join("\n")}` : ""}` +

@@ -679,6 +679,16 @@ function missingMoveSource(ctx, dir, src) {
 }
 
 /**
+ * Whether a copy or a move onto `dest` lands inside it: it is a folder. An
+ * earlier call read again finds the folder it made itself (mv kit tools),
+ * so there the source must be inside it by name.
+ */
+function landsInside(ctx, dest, src = "") {
+  if (!statSync(dest, { throwIfNoEntry: false })?.isDirectory()) return false;
+  return !ctx.history || existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
+}
+
+/**
  * Records a link at `dest` to `src`, both as the command spells them,
  * judged by what it reaches as a copy is: New-Item -ItemType, cmd's
  * mklink, fsutil hardlink create (re-probe 8, J8; re-probe 9, K2). A
@@ -1353,7 +1363,7 @@ const INLINE_CODE_LONG  = /^--(?:eval|print)(?:=|$)/;
 // Short options that take a value, the rest of the word or the next one
 // (python -W ignore, -Wignore; ruby -r./x), so a letter after them is no
 // option (BUG-121).
-const VALUE_LETTERS = { python: "WX", node: "rC", bun: "r", perl: "I", ruby: "rICEX", php: "cdfzSt" };
+const VALUE_LETTERS = { python: "WX", node: "rC", bun: "rdcFl", perl: "I", ruby: "rICEX", php: "cdfzSt" };
 // Short options whose value is only ever the rest of the word: after
 // `perl -i` and `perl -i.bak` the next word is an option again.
 const STUCK_LETTERS = { python: "Q", perl: "MmDFixCV", ruby: "FixK" };
@@ -1367,20 +1377,22 @@ const DIGIT_LETTERS = { perl: "l0d", ruby: "0WT" };
  * Options are read letter by letter for that interpreter, up to the
  * script, a module (python -m) or "--". `deno eval CODE` names its code
  * by a subcommand. A word after a long option Guardian does not know can
- * be that option's value, so the options after it are read too.
+ * be that option's value, so the options after it are read too. With
+ * `past`, the reading goes on behind the script or the module, whose own
+ * -c or -e may take code as well (python manage.py shell -c CODE).
  */
-function inlineCode(name, args) {
+function inlineCode(name, args, { past = false } = {}) {
   const family = INTERPRETER_FAMILY[name] ?? name;
-  if (family === "deno" && args[0] === "eval") return args.slice(1).join(" ");
+  const first = args.findIndex((a) => !a.startsWith("-"));
+  if (family === "deno" && args[first] === "eval") return args.slice(first + 1).join(" ");
   const inline = INLINE_CODE_LETTERS[family] ?? "";
   const valued = VALUE_LETTERS[family] ?? "";
   const stuck = STUCK_LETTERS[family] ?? "";
   const digits = DIGIT_LETTERS[family] ?? "";
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
-    if (a === "--" || a === "-") return null;
-    if (!a.startsWith("-")) {
-      if (k > 0 && isUnknownLongOption(args[k - 1])) continue;
+    if (a === "--" || a === "-" || !a.startsWith("-")) {
+      if (past || (!a.startsWith("-") && k > 0 && isUnknownLongOption(args[k - 1]) && !SCRIPT_NAME.test(a))) continue;
       return null;
     }
     if (INLINE_CODE_LONG.test(a)) return [a.split("=").slice(1).join("="), ...args.slice(k + 1)].join(" ");
@@ -1391,7 +1403,10 @@ function inlineCode(name, args) {
     for (let j = 1; j < a.length; j++) {
       const letter = a[j];
       if (inline.includes(letter)) return [a.slice(j + 1), ...args.slice(k + 1)].join(" ");
-      if (family === "python" && letter === "m") return null;
+      if (family === "python" && letter === "m") {
+        if (past) break;
+        return null;
+      }
       if (digits.includes(letter)) {
         while (/\d/.test(a[j + 1] ?? "")) j++;
         if (/[:=]/.test(a[j + 1] ?? "")) break;
@@ -5090,7 +5105,9 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
   // host whose own paths do not split there (BUG-088).
-  const spelledPath = (p) => (dialect === "bash" ? drivePath(p) : p.replace(/\\/g, "/"));
+  // It also mounts the user's temporary folder at /tmp.
+  const spelledPath = (p) => (dialect !== "bash" ? p.replace(/\\/g, "/")
+    : IS_WINDOWS ? drivePath(p).replace(/^\/tmp(?=\/|$)/, () => os.tmpdir()) : p);
   const abs = (dir, p) => path.resolve(dir, spelledPath(homeSpelled(p, dialect))).replace(/\\/g, "/");
   const fold = foldPath;
   const add =(dir, p, sources = [], append = false, expanded = false) => {
@@ -5205,26 +5222,39 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   /**
    * The substitutions whose output reaches some words: the ones that stand
    * in them, and the ones a variable they name was filled from. Positional
-   * parameters and arrays are not followed, so naming one counts them all,
-   * and so does any word in PowerShell.
+   * parameters and arrays are not followed, so naming one counts them all.
+   * In PowerShell, words with no substitution in them count them all.
    */
   const reaching = (toks) => {
-    if (dialect !== "bash") return substitutions;
+    const inside = substitutions.filter((s) => toks.some((tok) => s.at >= tok.start && s.at < tok.end));
+    if (dialect !== "bash") return inside.length > 0 ? inside : substitutions;
     const raw = toks.map((tok) => command.slice(tok.start, tok.end)).join(" ");
     if (/\$\{?(?:\d|[@*]|[A-Za-z_]\w*\[)/.test(raw)) return substitutions;
-    const inside = substitutions.filter((s) => toks.some((tok) => s.at >= tok.start && s.at < tok.end));
     return [...new Set([...inside, ...[...raw.matchAll(/\$\{?[!#]?([A-Za-z_]\w*)/g)].flatMap((m) => heldBy.get(m[1]) ?? [])])];
   };
-  /** Notes the variables a stage fills: NAME=..., for NAME in ..., read NAME. */
-  const fill = (toks) => {
+  /** Notes the variables a stage fills: NAME=..., ${NAME:=...}, for NAME in ..., read NAME, whose text comes from `stageIn` too. */
+  const fill = (toks, stageIn) => {
     for (const tok of toks) {
       const name = /^([A-Za-z_]\w*)\+?=/.exec(tok.word)?.[1];
       if (name) heldBy.set(name, reaching([tok]));
+      for (const m of command.slice(tok.start, tok.end).matchAll(/\$\{([A-Za-z_]\w*):?=/g)) heldBy.set(m[1], reaching([tok]));
     }
     const [first, second] = toks;
     if (first?.word === "for" && second) heldBy.set(second.word, reaching(toks.slice(2)));
-    else if (VARIABLE_READERS.has(first?.word)) for (const tok of toks.slice(1)) heldBy.set(tok.word, substitutions);
+    // while IFS= read -r l
+    const reader = toks.findIndex((tok) => !COMMAND_PREFIXES.has(tok.word) && !/^[A-Za-z_]\w*=/.test(tok.word));
+    if (reader >= 0 && VARIABLE_READERS.has(toks[reader].word)) {
+      const from = stageIn.length > 0 ? [...substitutions, { text: "", at: -1, sources: stageIn }] : substitutions;
+      for (const tok of toks.slice(reader + 1)) heldBy.set(tok.word, from);
+    }
   };
+  // Whether a stage ran if the whole command succeeded, so what it wrote
+  // is there: at the top level, in no block or function, and behind an
+  // "&&" only when nothing but "&&" joins the commands.
+  const ops = new Set(tokens.filter((tok) => CONTROL_OPERATORS.has(tok.op)).map((tok) => tok.op));
+  const straight = depth === 0 && !ops.has("(") && !ops.has("||") && !tokens.some((tok) => MAY_SKIP.has(tok.word));
+  const chained = [...ops].every((op) => op === "&&" || op === "|" || op === "|&");
+  let joinedBy = null; // the operator before the stage being read
   const inboundBefore = found.inbound.size;
   const scriptsFromStrings = []; // [scriptblock]::Create(X) and its like, X not spelled out
   if (dialect === "powershell") {
@@ -5265,7 +5295,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     for (const m of command.matchAll(PS_SCRIPT_FROM_STRING)) {
       const argument = (callArguments(command, m.index + m[0].length)?.[0] ?? "").trim();
       const literal = /^(['"])([\s\S]*)\1$/.exec(argument);
-      if (literal) recurse(literal[2], cwd, "powershell");
+      if (literal) {
+        recurse(literal[2], cwd, "powershell");
+        const start = command.indexOf(argument, m.index + m[0].length);
+        if (literal[1] === "\"") scriptsFromStrings.push({ ran: `${m[0]}${argument})`, text: literal[2], start, end: start + argument.length });
+      }
       else {
         found.uncertain = true;
         scriptsFromStrings.push({ ran: `${m[0]}${argument})`, argument });
@@ -5295,6 +5329,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   let scripts = [];
   let said = [];
   let heredocsSeen = 0;
+  let place = 0; // the token that ends the stage being read
   // PowerShell assignments whose value starts with a group ($s = (irm URL),
   // $s = (iwr URL).Content): the variable takes what the statement gives
   // when it ends, outside the group it opened (BUG-120).
@@ -5310,7 +5345,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     const before = pipeIn;
     const stageIn = [...pipeIn, ...groups.flatMap((g) => g.stdin)];
     ctx.substituted = reaching(stageWords);
-    if (dialect === "bash") fill(stageWords);
+    if (dialect === "bash") fill(stageWords, stageIn);
     // Fetched content passed on (curl | tee x) is credited to the step that printed it.
     const fedFetched = [...stageIn, ...substituted].some(fetchedIn);
     const outerOrigin = found.origin;
@@ -5343,7 +5378,9 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     for (const w of writes) add(dir, w.word, stage.out, w.append);
     // echo "..." > f and cat > f <<EOF put only what the command spells out in f.
     const text = [...stageWords.map((tok) => command.slice(tok.start, tok.end)), ...scripts].join("\n");
-    if (dialect === "bash" && stageIn.length === 0 && !/[$`]/.test(text) && (TEXT_SAYERS.has(commandName(own[0] ?? "")) ||
+    const ran = straight && (joinedBy !== "&&" || chained);
+    joinedBy = op;
+    if (dialect === "bash" && ran && stageIn.length === 0 && !/[$`]/.test(text) && (TEXT_SAYERS.has(commandName(own[0] ?? "")) ||
         (own.length === 1 && own[0] === "cat" && scripts.length > 0))) {
       for (const w of writes) if (!w.append) found.spelled.add(fold(abs(dir, w.word)));
     }
@@ -5390,6 +5427,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       const given = own[0] === "}" ? before : stage.out;
       while (assigning.length > 0 && assigning.at(-1).depth >= groups.length) ctx.assign(assigning.pop().name, given, stage.fetchStep);
     }
+    // echo "$S" | bash runs what a substitution printed. Handed to another
+    // program it is a value like any other.
+    if ((op === "|" || op === "|&") && dialect === "bash" && TEXT_SAYERS.has(commandName(own[0] ?? "")) && SHELLS.has(commandName(tokens[place + 1]?.word ?? ""))) {
+      pipeIn = [...pipeIn, ...ctx.substituted.flatMap((s) => s.sources)];
+    }
     said =(op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
     words = [];
@@ -5402,8 +5444,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     if (tok.word !== undefined) {
       words.push(tok.word);
       stageWords.push(tok);
-    } else if (CONTROL_OPERATORS.has(tok.op)) finish(tok.op);
-    else if (WRITE_REDIRECTS.has(tok.op) || READ_REDIRECTS.has(tok.op)) {
+    } else if (CONTROL_OPERATORS.has(tok.op)) {
+      place = i;
+      finish(tok.op);
+    } else if (WRITE_REDIRECTS.has(tok.op) || READ_REDIRECTS.has(tok.op)) {
       const next = tokens[i + 1];
       // A process substitution: >(cmd) is a pipe into cmd, and <(cmd) is
       // what cmd prints, read as a file (re-probe 6, G4).
@@ -5430,7 +5474,13 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
   }
   finish(null);
-  for (const { ran, argument } of scriptsFromStrings) {
+  for (const { ran, argument, text, start, end } of scriptsFromStrings) {
+    if (text !== undefined) {
+      const held = psVariablesIn(text).find((v) => found.fetchedVars.has(v));
+      const printed = substitutions.some((s) => s.at >= start && s.at < end && s.sources.some(fetchedIn));
+      if (held || printed) found.runs.push({ ran, from: held ? found.fetchedVars.get(held) : found.stdoutFetch });
+      continue;
+    }
     const variable = psVariable(argument);
     if (variable !== null && found.fetchedVars.has(variable)) found.runs.push({ ran, from: found.fetchedVars.get(variable) });
     else if (variable === null && outputOf(argument, cwd).some(fetchedIn)) found.runs.push({ ran, from: found.stdoutFetch });
@@ -5510,9 +5560,11 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
   }
   const operands = args.filter((a) => !a.startsWith("-"));
   const fromStdin = operands.length === 0 || operands[0] === "-";
-  const code = !INTERPRETERS.has(name) ? [] : [inlineCode(name, args) ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "");
+  const code = !INTERPRETERS.has(name) ? [] : [inlineCode(name, args, { past: true }) ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "");
   const inline = code.length > 0 ? code.join("\n") : null;
-  const places = (inline === null ? args : inline.split(/[\s"'`;|&<>()=,]+/))
+  // Code handed to a script stands beside the script's own operands.
+  const own = inline === null || (!fromStdin && inlineCode(name, args) === null) ? args : [];
+  const places = [...own, ...(inline === null ? [] : inline.split(/[\s"'`;|&<>()=,]+/))]
     .flatMap((a) => (dialect === "powershell" ? a.split(",") : [a])) // 'tmp','.' is one word
     .filter((a) => a && !a.startsWith("-") && !(dialect === "cmd" && CMD_SWITCH.test(a)) &&
       !((name === "xcopy" || name === "robocopy") && WIN_COPY_SWITCH.test(a)))
@@ -5534,6 +5586,10 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
 const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
 // Bash builtins that fill the variables they name.
 const VARIABLE_READERS = new Set(["read", "mapfile", "readarray", "printf"]);
+// Words that can keep a later command of the same text from running.
+const MAY_SKIP = new Set(["if", "for", "while", "until", "case", "select", "function", "{", "exit", "return", "exec"]);
+// Where a PowerShell subexpression stood in a word: the lexer leaves a "$".
+const SUBEXPRESSION = /\$(?![\w{:])/;
 // A PowerShell type in front of a variable: [string]$s.
 const PS_CAST = /^(?:\[[\w.]+(?:\[\])?\])+/;
 
@@ -5542,7 +5598,8 @@ const PS_CAST = /^(?:\[[\w.]+(?:\[\])?\])+/;
  * last "{" (try { iex, function f { iex) and an assignment ($x = iex).
  */
 function psStatement(words) {
-  let own = words.slice(words.lastIndexOf("{") + 1);
+  // .{ and &{ open a block as "{" does.
+  let own = words.slice(words.findLastIndex((w) => /^[.&]?\{$/.test(w)) + 1);
   if (own[0] === "return" || own[0] === "&") own = own.slice(1);
   const stuck = /^(\$[\w:{}]+)\+?=(.*)$/s.exec((own[0] ?? "").replace(PS_CAST, ""));
   if (stuck) return [stuck[2], ...own.slice(1)].filter(Boolean);
@@ -5565,9 +5622,15 @@ function psVariable(word, { members = false } = {}) {
   return name.includes(":") ? null : name.toLowerCase();
 }
 
-/** The variable a PowerShell statement's head assigns ($s =, $s=, try { $s =), or null. */
+/** The variables a PowerShell string or word names. */
+function psVariablesIn(text) {
+  return [...text.matchAll(/\$(?:\{[^}]+\}|(?:[A-Za-z]+:)?[A-Za-z_]\w*)/g)].map((m) => psVariable(m[0])).filter((v) => v !== null);
+}
+
+/** The variable a PowerShell statement's head assigns ($s =, $s=, try { $s =, $s = [string], $s = [Net.WebClient]::new), or null. */
 function psAssignHead(stage) {
-  const words = stage.slice(stage.lastIndexOf("{") + 1);
+  let words = stage.slice(stage.lastIndexOf("{") + 1);
+  if (words.length > 1 && /^\[[\w.[\]]+\](?:::new)?$/.test(words.at(-1))) words = words.slice(0, -1);
   const head = words.length === 2 && /^\+?=$/.test(words[1]) ? words[0] : words.length === 1 ? /^(.*?)\+?=$/.exec(words[0])?.[1] : undefined;
   return head ? psVariable(head) : null;
 }
@@ -5648,7 +5711,10 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
         if (run) return run;
       }
     }
-    if (inlineCode(name, args) !== null) return null;
+    const inline = inlineCode(name, args);
+    // python -c "$(curl URL)": the whole program is what a substitution
+    // prints. One inside other code is data the code reads.
+    if (inline !== null) return /^\$(?:\{?\w+\}?)?(?:\s|$)/.test(inline.trim()) ? printed() : null;
     if (module) {
       const stem = module.replace(/\./g, "/");
       return fetchedFile(`${stem}.py`) ?? fetchedFile(`${stem}/__main__.py`);
@@ -5670,13 +5736,12 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
     // iex $s, where a fetch filled $s earlier in the command (BUG-110).
     const held = args.map((a) => psVariable(a, { members: true }));
-    const filled = held.find((v) => v !== null && ctx.fetchedVars.has(v));
+    const filled = [...held, ...args.flatMap(psVariablesIn)].find((v) => v !== null && ctx.fetchedVars.has(v));
     if (filled) return { step: ctx.fetchedVars.get(filled) };
     // $s = Get-Content f -Raw; iex $s: the files a variable was filled from (BUG-119).
     for (const v of held) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
-    // iex $(irm URL): what the subexpression prints (BUG-120). The lexer
-    // leaves a "$" where a subexpression stood.
-    if (args.some((a) => a.endsWith("$"))) return printed() ?? stdinRun();
+    // iex $(irm URL), iex "& { $(irm URL) } -x": what the subexpression prints (BUG-120).
+    if (args.some((a) => SUBEXPRESSION.test(a))) return printed() ?? stdinRun();
     return stdinRun();
   }
   return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
@@ -5730,6 +5795,7 @@ const INTERPRETER_VALUES = {
   php: /^-[cdzSt]$/,
 };
 const INTERPRETER_FAMILY = { python3: "python", py: "python" };
+const SCRIPT_NAME = /\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php)$/i;
 
 /** Whether a word is a long option with no value stuck to it: the word after it may be its value. */
 function isUnknownLongOption(word) {
@@ -5742,7 +5808,8 @@ function isUnknownLongOption(word) {
  * first word that is no option nor an option's value (python -W ignore
  * x.py). Inline code (-e, -c) is read by inlineCode(). A word after a
  * long option Guardian does not know is the option's value or the script
- * (node --inspect x.js): it goes in `maybe`, and the reading goes on.
+ * (node --inspect x.js): named like a script it is taken for one, so what
+ * follows is data; else it goes in `maybe`, and the reading goes on.
  * @returns {{ preloads: string[], maybe: string[], script?: string, module?: string }}
  */
 function interpreterOperands(name, args) {
@@ -5755,7 +5822,7 @@ function interpreterOperands(name, args) {
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
     if (a === "--") return { preloads, maybe, script: args[k + 1] };
-    if (a !== "-" && !a.startsWith("-") && open) {
+    if (a !== "-" && !a.startsWith("-") && open && !SCRIPT_NAME.test(a)) {
       maybe.push(a);
       open = false;
       continue;
@@ -5809,6 +5876,11 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
       ctx.assign(psAssigned, result.out, result.fetchStep ?? words.join(" "));
       return result;
     }
+    // A string or a subexpression alone gives what is printed inside it: "$(irm URL)" | iex, $s = $(irm URL).
+    if (words.length === 1 && SUBEXPRESSION.test(words[0])) {
+      const out = ctx.substituted.flatMap((s) => s.sources).filter(ctx.fetchedIn);
+      if (out.length > 0) return { dir, out };
+    }
     // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content (BUG-120).
     const held = words.length === 1 ? psVariable(words[0], { members: true }) : null;
     if (held !== null && ctx.fetchedVars.has(held)) return { dir, out: [DOWNLOADED], fetchStep: ctx.fetchedVars.get(held) };
@@ -5816,8 +5888,9 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     if (held !== null && ctx.fileVars.has(held) && !DOTNET_DOWNLOAD_RESULT.test(words[0])) return { dir, out: ctx.fileVars.get(held) };
   }
   // A PowerShell script block is code the stage runs: each is read as a
-  // command of its own, with the stage's stdin (cost (c)).
-  if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w))) {
+  // command of its own, with the stage's stdin (cost (c)). A word with a
+  // space in it is a quoted string, whose braces open no block here.
+  if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w) && !/\s/.test(w))) {
     const commands = scriptBlockCommands(words);
     if (commands.length === 0) return { dir, out: stdin };
     if (commands.length > 1 || commands[0].length !== words.length) {
@@ -5992,7 +6065,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     // also found in a value stuck to another option (ruby -rfileutils,
     // perl -Mstrict), so the inline code is read either way (G7).
     if ((name === "perl" || name === "ruby") && editsInPlace(args)) for (const p of operands) add(dir, p);
-    const inline = inlineCode(name, args);
+    const inline = inlineCode(name, args, { past: true });
     // With no script file the program comes from stdin, and is judged by
     // its text like -c (re-probe 5, F5).
     const fromStdin = operands.length === 0 || operands[0] === "-";
@@ -6031,7 +6104,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
     const intoDir = target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
-      || Boolean(dest && statSync(abs(dir, dest), { throwIfNoEntry: false })?.isDirectory());
+      || Boolean(dest && landsInside(ctx, abs(dir, dest), sources[0]));
     const recursive = name === "mv" || args.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive" || a === "--archive" ||
       (cut && (longOption(a, "--recursive") || longOption(a, "--archive"))));
     // A symbolic link keeps its source as spelled, and a relative one is
@@ -6201,6 +6274,10 @@ const COMMAND_STRING = /[\s;&|<>(){}]/;
 function scriptBlockCommands(words) {
   const commands = [[]];
   for (const word of words) {
+    if (/\s/.test(word)) {
+      commands.at(-1).push(word);
+      continue;
+    }
     let piece = "";
     for (const [part] of word.matchAll(/\$\{[^}]*\}|[{}]|[^{}$]+|\$/g)) {
       if (part !== "{" && part !== "}") piece += part;
@@ -6245,7 +6322,7 @@ function gitWrites(args, dir, ctx) {
     if (command.trim()) ctx.recurse(command, cwd, "bash");
   };
   while (i < args.length && args[i].startsWith("-")) {
-    if (args[i] === "-C") cwd = path.resolve(cwd, args[i + 1] ?? ".");
+    if (args[i] === "-C") cwd = ctx.abs(cwd, args[i + 1] ?? ".");
     const setting = args[i] === "-c" ? args[i + 1] : /^-c./.test(args[i]) ? args[i].slice(2) : null;
     if (setting?.includes("=")) readValue(setting.slice(setting.indexOf("=") + 1));
     i += ["-C", "-c", "--git-dir", "--work-tree"].includes(args[i]) ? 2 : 1;
@@ -6624,7 +6701,7 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
     const sources = psPaths(args, name, ["path", "literalpath"], 0);
     const dest = psPaths(args, name, ["destination"], 1)[0];
     if (dest) {
-      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || Boolean(statSync(abs(dir, dest), { throwIfNoEntry: false })?.isDirectory());
+      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || landsInside(ctx, abs(dir, dest), sources[0]);
       const recursive = PS_MOVERS.has(name) || named.has("recurse");
       for (const src of sources) {
         const gone = PS_MOVERS.has(name) ? missingMoveSource(ctx, dir, src) : null;
@@ -7377,8 +7454,9 @@ function linesHolding(file, needle, visit) {
 
 // How a failed result starts when the call never ran: a hook, a permission
 // rule or the user refused it, or its input was not valid. A command that
-// ran and failed starts with "Exit code".
-const NEVER_RAN = /^(?:PreToolUse:|Permission to use |The user doesn't want to |<tool_use_error>)/;
+// ran and failed starts with "Exit code". One stopped or cancelled on the
+// way opens as a refusal does and may have run in part.
+const NEVER_RAN = /^(?:PreToolUse:|Permission to use |The user doesn't want to |<tool_use_error>)(?![\s\S]*(?:stopped while running|may have run|cancelled))/i;
 
 /** The text of a tool result, whose content is a string or a list of blocks. */
 function resultText(content) {

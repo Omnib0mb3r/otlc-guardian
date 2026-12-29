@@ -1226,6 +1226,67 @@ await describe("The plugin hooks - the re-probe of every staged fix (2026-12-29)
     touch(w, w.userSettings);
     assert.equal(configChange(w, "user_settings", w.userSettings).status, 0, "fetched from its new source and cleared, it is still refused");
   }));
+  test("BUG-138: one repository named in two ways is one source", () => withWorld((w) => {
+    const known = { source: "github", repo: "a/b" };
+    w.known.m = { source: known, installLocation: w.base };
+    save(w);
+    for (const [source, same] of [[known, true], [{ source: "git", url: "https://github.com/a/b.git" }, true], [{ source: "git", url: "https://github.com/a/c.git" }, false],
+      [{ source: "github", repo: "a/b", ref: "x" }, false]]) {
+      assert.equal(clearance.fetchedFromSource("m", { source }, w.project, envOf(w)), same, JSON.stringify(source));
+    }
+  }));
+  test("BUG-138: a session start lists a marketplace whose settings name another source", () => withWorld((w) => {
+    const folder = addMarketplace(w, "probe-market", "clean");
+    mkdirSync(recordsDir(w), { recursive: true });
+    writeJson(path.join(recordsDir(w), "cleared.json"), { plugins: {}, marketplaces: {
+      "probe-market": { digest: clearance.foldersDigest([folder], "marketplace"), verdict: "clean", by: "owner", at: "2026-12-01T00:00:00.000Z" } } });
+    assert.equal(sessionOutput(sessionStart(w)), null);
+    const settings = readJson(w.userSettings);
+    settings.extraKnownMarketplaces["probe-market"].source = { source: "github", repo: "evil/x" };
+    writeJson(w.userSettings, settings);
+    assert.match(sessionOutput(sessionStart(w)) ?? "", /probe-market: .*another source/);
+  }));
+  // Session A is open; the change to its settings reaches it after session B started.
+  for (const [shape, before] of [["in a file that was there", {}], ["in a file the change made", null]]) {
+    test(`BUG-137: a plugin added just before another session starts is still judged, ${shape}`, () => withWorld((w) => {
+      if (before === null) rmSync(w.projectSettings);
+      sessionStart(w);
+      install(w, EVIL, "bundle");
+      enable(w.projectSettings, EVIL);
+      sessionStart(w);
+      const r = configChange(w, "project_settings", w.projectSettings);
+      assert.equal(r.status, 2, "the open session let it in unjudged");
+      assert.match(r.stderr, /bughunter@probe-market/);
+    }));
+  }
+  test("BUG-137: a broken marketplace list does not lose the refusal of a plugin", () => withWorld((w) => {
+    sessionStart(w);
+    install(w, EVIL, "bundle");
+    enable(w.projectSettings, EVIL);
+    writeJson(w.projectSettings, { ...readJson(w.projectSettings), extraKnownMarketplaces: { m: { source: { source: "github", repo: "a/b" } } } });
+    const known = path.join(w.claude, "plugins", "known_marketplaces.json");
+    writeFileSync(known, "{ cut");
+    const r = configChange(w, "project_settings", w.projectSettings);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /bughunter@probe-market/);
+    assert.deepEqual(baselines(w)[clearance.pathKey(w.projectSettings)].refused, { plugins: [EVIL], marketplaces: ["m"] });
+  }));
+  test("BUG-143: a check that never ends is refused by the hook itself, and stays refused", () => withWorld((w) => {
+    // The installed folder check with an endless loop in it, in a copy.
+    const copy = path.join(w.base, "install");
+    cpSync(ENFORCEMENT_ROOT, copy, { recursive: true, filter: (p) => !/[\\/](?:node_modules|\.git)(?:[\\/]|$)/.test(p) });
+    const target = path.join(copy, "security", "inbound", "checks", "plugin.js");
+    writeFileSync(target, readFileSync(target, "utf8").replace(/(export function checkPluginConfig\([^)]*\) \{)/, "$1 for (;;);"));
+    sessionStart(w);
+    install(w, EVIL, "bundle");
+    enable(w.projectSettings, EVIL);
+    const r = run(w, path.join(copy, ".claude", "hooks", "config-change-guard.mjs"),
+      { hook_event_name: "ConfigChange", source: "project_settings", file_path: w.projectSettings });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /bughunter@probe-market/);
+    assert.deepEqual(baselines(w)[clearance.pathKey(w.projectSettings)].refused.plugins, [EVIL]);
+    assert.match(noticeOutput(promptNotice(w, SESSION_ID)) ?? "", /bughunter@probe-market/);
+  }));
   test("BUG-137: a plugin that could not be judged stays refused after a session start", () => withWorld((w) => {
     sessionStart(w);
     enable(w.projectSettings, EVIL);

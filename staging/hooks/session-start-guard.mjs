@@ -41,7 +41,7 @@ try {
   say(`${TAG} session-start-guard cannot load security/plugin-clearance.js (${String(error?.message ?? error).slice(0, 200)}), ` +
     `so the plugins in this session were not checked. Repair Guardian with "guardian update".`);
 }
-const { claudeConfigDir, knownMarketplaces, leastRecentlyTried, marketplaceFolder, openDigestCache, pluginFolders, printable,
+const { claudeConfigDir, fetchedFromSource, knownMarketplaces, leastRecentlyTried, marketplaceFolder, openDigestCache, pluginFolders, printable,
   readCleared, sessionState, settingsEntries, settingsFiles, writeStartBaseline } = clearance;
 
 // Time this start may spend judging again what Guardian cleared under
@@ -79,13 +79,14 @@ function main(data, notes) {
   const digests = openDigestCache();
   const items = [];
   const enabledIn = new Map();
-  const added = new Set();
+  const added = new Map(); // marketplace -> its entry in each settings file
 
   for (const file of Object.values(settingsFiles(projectRoot))) {
-    if (!existsSync(file)) continue;
     let entries;
     try {
-      entries = settingsEntries(file);
+      // A file that is not there is recorded as empty, so one made while
+      // this session is open is judged as added to.
+      entries = existsSync(file) ? settingsEntries(file) : null;
     } catch (error) {
       notes.push(`${printable(error.message, 300)}; the plugins it enables were not checked`);
       continue;
@@ -96,17 +97,19 @@ function main(data, notes) {
       notes.push(`what ${printable(file, 160)} enables could not be recorded (${printable(error?.message ?? error, 200)}), ` +
         `so the next change to it is judged against an older record`);
     }
+    if (entries === null) continue;
     for (const key of entries.plugins) if (!enabledIn.has(key)) enabledIn.set(key, file);
-    for (const name of entries.marketplaces.keys()) added.add(name);
+    for (const [name, entry] of entries.marketplaces) added.set(name, [...(added.get(name) ?? []), entry]);
   }
 
   const deadline = Date.now() + REJUDGE_BUDGET_MS;
   const readBy = Date.now() + READ_BUDGET_MS;
   const candidates = [...enabledIn].map(([key, file]) =>
     ({ kind: "plugin", key, folders: pluginFolders(key, projectRoot), name: `plugin ${printable(key)} (enabled in ${printable(file, 160)})` }));
-  for (const key of new Set([...Object.keys(knownMarketplaces()), ...added])) {
+  for (const key of new Set([...Object.keys(knownMarketplaces()), ...added.keys()])) {
     const folder = marketplaceFolder(key);
-    candidates.push({ kind: "marketplace", key, folders: folder ? [folder] : [], name: `marketplace ${printable(key)}` });
+    const elsewhere = folder !== null && (added.get(key) ?? []).some((entry) => !fetchedFromSource(key, entry, projectRoot));
+    candidates.push({ kind: "marketplace", key, folders: folder ? [folder] : [], name: `marketplace ${printable(key)}`, elsewhere });
   }
   const listed = new Map();
   for (const candidate of leastRecentlyTried(store, candidates)) {
@@ -118,6 +121,7 @@ function main(data, notes) {
     } catch (error) {
       why = `it could not be checked (${printable(error?.message ?? error, 200)})`;
     }
+    if (candidate.elsewhere) why = [why, "what is on disk for it came from another source than the settings name now"].filter(Boolean).join("; ");
     if (why) listed.set(candidate, why);
   }
   for (const candidate of candidates) if (listed.has(candidate)) items.push(`${candidate.name}: ${listed.get(candidate)}`);

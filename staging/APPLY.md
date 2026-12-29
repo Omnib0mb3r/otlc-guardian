@@ -37,8 +37,9 @@ last in the table below.
 
 **Not clear to apply yet.** The re-probe at `c134eec` (2026-12-29) found
 the PreToolUse hook, the plugin hooks and the folder check wanting; the
-scanner came back clean. All of its High and Medium findings are fixed
-since, and BUG-143, found while fixing them. Those fixes wait for their own
+scanner came back clean. The review of the fixes at `bb585b6` found more in
+the same places. All High and Medium findings of both are fixed since or
+stated as limits in chapter 04 of the manual, and wait for their own
 independent review.
 
 They are applied only after an independent re-probe of the commit being
@@ -735,6 +736,9 @@ Behavior a user will notice after the apply:
 | BUG-140 | see `git log --grep BUG-143` | clearance | `takeLock()` always reaches its wait limit, and gives up after 2 s when no lock can be created |
 | BUG-141 | see `git log --grep BUG-143` | clearance | an entry keeps the last 10 digests its owner cleared (`owned`), each still cleared when the entry moves to another version |
 | BUG-112, BUG-142, BUG-143 | see `git log --grep BUG-143` | not protected, live | a session marker is matched as text, so a duplicate key is not one; commands in a plugin's Markdown and `settings.json` hold as `plugin-runs-command`, and `.tsx` and `.jsx` as `plugin-script`; a run of options in a plugin's text no longer hangs the check |
+
+| BUG-096, BUG-109, BUG-120, BUG-121 | see `git log --grep "review of bb585b6"` | hook | a stopped download, a write that may not have run, a renamed clone and Git Bash's `/tmp` keep the mark; `read` loops, `echo "$S" \| bash` and a whole program from a substitution; a download inside a longer string given to `iex`; inline code behind a script or a module is read again as the live hook reads it |
+| BUG-137, BUG-138, BUG-142, BUG-143 | see `git log --grep "review of bb585b6"` | clearance, ConfigChange hook, SessionStart hook; the folder check (not protected, live) | what a session start finds new is still judged for two minutes in a session already open; the change is judged in a worker thread and refused at 75 s; commands written in the manifest hold |
 
 Order: the two `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:
