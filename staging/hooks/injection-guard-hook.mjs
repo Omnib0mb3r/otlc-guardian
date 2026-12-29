@@ -1085,13 +1085,8 @@ const CLAUDE_PACKAGE = /^(?:claude|@anthropic-ai\/claude-code(?:@\S*)?)$/i;
  * after "--" belong to the server's command, not to claude.
  */
 function writesProjectMcp(name, args) {
-  let rest = args;
-  if (PACKAGE_RUNNERS.has(name)) {
-    const k = rest.findIndex((a) => !a.startsWith("-"));
-    if (k < 0 || !CLAUDE_PACKAGE.test(rest[k])) return false;
-    rest = rest.slice(k + 1);
-  } else if (name !== "claude") return false;
-  if (rest[0] !== "mcp" || !CLAUDE_MCP_WRITERS.has(rest[1])) return false;
+  const rest = claudeSubcommand(name, args, ["mcp"]);
+  if (!rest || !CLAUDE_MCP_WRITERS.has(rest[1])) return false;
   const end = rest.indexOf("--");
   const own = end < 0 ? rest : rest.slice(0, end);
   return own.some((a, k) => /^(?:-s=?|--scope=)project$/i.test(a) || (/^(?:-s|--scope)$/.test(a) && own[k + 1]?.toLowerCase() === "project"));
@@ -1111,13 +1106,8 @@ const PLUGIN_VALUED_OPTIONS = new Set(["--accept-command", "--config", "--market
  * takes every word up to the next option.
  */
 function pluginFetch(name, args) {
-  let rest = args;
-  if (PACKAGE_RUNNERS.has(name)) {
-    const k = rest.findIndex((a) => !a.startsWith("-"));
-    if (k < 0 || !CLAUDE_PACKAGE.test(rest[k])) return null;
-    rest = rest.slice(k + 1);
-  } else if (name !== "claude") return null;
-  if (rest[0] !== "plugin" && rest[0] !== "plugins") return null;
+  const rest = claudeSubcommand(name, args, ["plugin", "plugins"]);
+  if (!rest) return null;
   const install = rest[1] === "install" || rest[1] === "i";
   const enable = rest[1] === "enable";
   if (!install && !enable && !(rest[1] === "marketplace" && rest[2] === "add")) return null;
@@ -1165,6 +1155,19 @@ function claudeCommandArgs(name, args) {
   if (!PACKAGE_RUNNERS.has(name)) return null;
   const k = args.findIndex((a) => !a.startsWith("-"));
   return k >= 0 && CLAUDE_PACKAGE.test(args[k]) ? args.slice(k + 1) : null;
+}
+
+/**
+ * The words of a `claude` command from one of the named subcommands on, or
+ * null. Global options may stand in front of it, each with or without a
+ * value (claude --debug plugin install x, claude --model opus plugin ...).
+ */
+function claudeSubcommand(name, args, subcommands) {
+  const words = claudeCommandArgs(name, args);
+  if (!words) return null;
+  const k = words.findIndex((w) => subcommands.includes(w));
+  const optionsOnly = words.slice(0, Math.max(k, 0)).every((w, j) => w !== "--" && (w.startsWith("-") || (j > 0 && words[j - 1].startsWith("-"))));
+  return k >= 0 && optionsOnly ? words.slice(k) : null;
 }
 
 /**
@@ -1345,34 +1348,44 @@ function runWrapped(words) {
 // alone, at the end of a cluster (python -Bc, perl -ne) and with the code
 // stuck to it (python -c"code"); a long one with the code after "=" as
 // well (re-probe 6, G7).
-const INLINE_CODE_LETTERS = { python: "c", node: "ep", bun: "ep", perl: "eE", ruby: "e", php: "r" };
+const INLINE_CODE_LETTERS = { python: "c", node: "ep", bun: "ep", perl: "eE", ruby: "e", php: "rBRE" };
 const INLINE_CODE_LONG  = /^--(?:eval|print)(?:=|$)/;
 // Short options that take a value, the rest of the word or the next one
-// (python -W ignore, -Wignore; perl -Mstrict; ruby -r./x), so a letter
-// after them is no option (BUG-121). Perl's -l and -0 take digits only.
-const VALUE_LETTERS = { python: "WXQ", node: "rC", bun: "r", perl: "MmIxdDFi", ruby: "rICEFWx", php: "cdfzt" };
-const DIGIT_LETTERS = { perl: "l0" };
+// (python -W ignore, -Wignore; ruby -r./x), so a letter after them is no
+// option (BUG-121).
+const VALUE_LETTERS = { python: "WX", node: "rC", bun: "r", perl: "I", ruby: "rICEX", php: "cdfzSt" };
+// Short options whose value is only ever the rest of the word: after
+// `perl -i` and `perl -i.bak` the next word is an option again.
+const STUCK_LETTERS = { python: "Q", perl: "MmDFixCV", ruby: "FixK" };
+// Short options that take digits, or a value after ":" or "="
+// (perl -l012, -d:Trace; ruby -W0, -W:no-deprecated).
+const DIGIT_LETTERS = { perl: "l0d", ruby: "0WT" };
 
 /**
  * The inline code an interpreter is given, or null when it is given none:
  * what is stuck to the first inline-code option and every word after it.
  * Options are read letter by letter for that interpreter, up to the
  * script, a module (python -m) or "--". `deno eval CODE` names its code
- * by a subcommand.
+ * by a subcommand. A word after a long option Guardian does not know can
+ * be that option's value, so the options after it are read too.
  */
 function inlineCode(name, args) {
   const family = INTERPRETER_FAMILY[name] ?? name;
   if (family === "deno" && args[0] === "eval") return args.slice(1).join(" ");
   const inline = INLINE_CODE_LETTERS[family] ?? "";
   const valued = VALUE_LETTERS[family] ?? "";
+  const stuck = STUCK_LETTERS[family] ?? "";
   const digits = DIGIT_LETTERS[family] ?? "";
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
-    if (a === "--" || a === "-" || !a.startsWith("-")) return null;
+    if (a === "--" || a === "-") return null;
+    if (!a.startsWith("-")) {
+      if (k > 0 && isUnknownLongOption(args[k - 1])) continue;
+      return null;
+    }
     if (INLINE_CODE_LONG.test(a)) return [a.split("=").slice(1).join("="), ...args.slice(k + 1)].join(" ");
     if (a.startsWith("--")) {
-      const option = a.split("=")[0];
-      if (!a.includes("=") && (INTERPRETER_PRELOADS[family]?.test(option) || INTERPRETER_VALUES[family]?.test(option))) k++;
+      if (INTERPRETER_PRELOADS[family]?.test(a) || INTERPRETER_VALUES[family]?.test(a)) k++;
       continue;
     }
     for (let j = 1; j < a.length; j++) {
@@ -1381,8 +1394,10 @@ function inlineCode(name, args) {
       if (family === "python" && letter === "m") return null;
       if (digits.includes(letter)) {
         while (/\d/.test(a[j + 1] ?? "")) j++;
+        if (/[:=]/.test(a[j + 1] ?? "")) break;
         continue;
       }
+      if (stuck.includes(letter)) break;
       if (valued.includes(letter)) {
         if (j === a.length - 1) k++;
         break;
@@ -4831,9 +4846,10 @@ const PS_TYPOGRAPHIC = /[\u0085\u00A0\u1680\u2000-\u200A\u2013-\u2015\u2018-\u20
  *     that holds one of PS_TYPOGRAPHIC is `uncertain`.
  *
  * @param {"bash"|"powershell"|"cmd"} dialect - see DIALECTS
- * @returns {{ tokens: Array<{word: string, start: number, end: number}|{op: string, start: number, end: number}>, subs: string[], heredocs: Array<{text: string, start: number, end: number, expands: boolean}>, comments: Array<[number, number]>, uncertain: boolean }}
+ * @returns {{ tokens: Array<{word: string, start: number, end: number}|{op: string, start: number, end: number}>, subs: string[], subsAt: number[], heredocs: Array<{text: string, start: number, end: number, expands: boolean}>, comments: Array<[number, number]>, uncertain: boolean }}
  *   start and end are the token's place in the text; subs is the text of
- *   each $( ) and backtick substitution, for recursion; heredocs is the
+ *   each $( ) and backtick substitution, for recursion, and subsAt where
+ *   each one stands; heredocs is the
  *   body of each heredoc, in the order of their << operators, with its
  *   place in the text and whether the shell expands it; comments is the
  *   place of each comment
@@ -4843,6 +4859,7 @@ function lexShell(text, dialect = "bash") {
   const ESC = d.esc;
   const tokens = [];
   const subs = [];
+  const subsAt = [];
   const heredocs = [];
   const bodies = [];
   const comments = [];
@@ -4874,20 +4891,23 @@ function lexShell(text, dialect = "bash") {
   const substitution = (start, isBacktick) => {
     const end = isBacktick ? closingBacktick(text, start) : closingParen(text, start);
     subs.push(isBacktick ? backtickBody(text.slice(start, end - 1)) : text.slice(start, end - 1));
+    subsAt.push(start);
     word = `${word ?? ""}$`;
     return end;
   };
   /** The substitutions the shell runs when it expands an unquoted heredoc body. */
-  const expansions = (body) => {
+  const expansions = (body, start) => {
     for (let k = 0; k < body.length; k++) {
       if (body[k] === ESC) k++;
       else if (body.startsWith("$(", k)) {
         const end = closingParen(body, k + 2);
         subs.push(body.slice(k + 2, end - 1));
+        subsAt.push(start + k);
         k = end - 1;
       } else if (d.backticks && body[k] === "`") {
         const end = closingBacktick(body, k + 1);
         subs.push(backtickBody(body.slice(k + 1, end - 1)));
+        subsAt.push(start + k);
         k = end - 1;
       }
     }
@@ -4994,13 +5014,13 @@ function lexShell(text, dialect = "bash") {
             if (eol < 0) break;
           }
           bodies.push({ text: lines.join("\n"), start, end, expands });
-          if (expands && d.subs) expansions(bodies.at(-1).text);
+          if (expands && d.subs) expansions(bodies.at(-1).text, start);
         }
       }
     }
   }
   flush();
-  return { tokens, subs, heredocs: bodies, comments, uncertain };
+  return { tokens, subs, subsAt, heredocs: bodies, comments, uncertain };
 }
 
 /** Path-like words in text the hook cannot parse (inline interpreter code). */
@@ -5059,6 +5079,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   found.launches ??= [];
   found.switches ??= [];
   found.moves ??= []; // each folder a cd in the command moves to
+  found.spelled ??= new Set(); // each file the command replaces with text it spells out
   // Which step brought what, for the reason (BUG-091): each fetched path
   // by the step that wrote it, and the last step that printed fetched
   // content. `origin` is the step being read.
@@ -5173,12 +5194,37 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const ctx = { assign, add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
 
-  const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
+  const { tokens, subs, subsAt, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
   // What a substitution prints is kept: `sh -c "$(curl URL)"` runs it.
   // Whether that is fetched is judged when a step runs it, after the
   // stages before it have marked what they fetch (BUG-109).
-  ctx.substituted = subs.flatMap((sub) => outputOf(sub, cwd));
+  const substitutions = subs.map((text, k) => ({ text, at: subsAt[k], sources: outputOf(text, cwd) }));
+  // The substitutions whose output each bash variable holds.
+  const heldBy = new Map();
+  /**
+   * The substitutions whose output reaches some words: the ones that stand
+   * in them, and the ones a variable they name was filled from. Positional
+   * parameters and arrays are not followed, so naming one counts them all,
+   * and so does any word in PowerShell.
+   */
+  const reaching = (toks) => {
+    if (dialect !== "bash") return substitutions;
+    const raw = toks.map((tok) => command.slice(tok.start, tok.end)).join(" ");
+    if (/\$\{?(?:\d|[@*]|[A-Za-z_]\w*\[)/.test(raw)) return substitutions;
+    const inside = substitutions.filter((s) => toks.some((tok) => s.at >= tok.start && s.at < tok.end));
+    return [...new Set([...inside, ...[...raw.matchAll(/\$\{?[!#]?([A-Za-z_]\w*)/g)].flatMap((m) => heldBy.get(m[1]) ?? [])])];
+  };
+  /** Notes the variables a stage fills: NAME=..., for NAME in ..., read NAME. */
+  const fill = (toks) => {
+    for (const tok of toks) {
+      const name = /^([A-Za-z_]\w*)\+?=/.exec(tok.word)?.[1];
+      if (name) heldBy.set(name, reaching([tok]));
+    }
+    const [first, second] = toks;
+    if (first?.word === "for" && second) heldBy.set(second.word, reaching(toks.slice(2)));
+    else if (VARIABLE_READERS.has(first?.word)) for (const tok of toks.slice(1)) heldBy.set(tok.word, substitutions);
+  };
   const inboundBefore = found.inbound.size;
   const scriptsFromStrings = []; // [scriptblock]::Create(X) and its like, X not spelled out
   if (dialect === "powershell") {
@@ -5241,6 +5287,8 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const groups = [];     // [{ out: [], stdin: [] }]
   let procSinks = [];    // the commands of >(cmd): this command's output is piped into each
   let procSources = [];  // the commands of <(cmd): this command reads what each prints
+  const hereSources = []; // what the substitutions in a here-string print: bash <<< "$(curl URL)"
+  let evaluator = null;  // the Invoke-Expression whose group just closed: iex (...).DownloadString(
   // Text that arrives on stdin spelled out in the command: a heredoc body,
   // a here-string, what an echo or printf before a pipe says. To an
   // interpreter or a shell with no other program it is the script.
@@ -5258,8 +5306,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       own = own.slice(1);
     }
     const closes = own.length === 1 && own[0] === "}" && groups.length > 0;
-    const substituted = procSources.splice(0).flatMap((inner) => outputOf(inner, dir));
+    const substituted = [...procSources.splice(0).flatMap((inner) => outputOf(inner, dir)), ...hereSources.splice(0)];
+    const before = pipeIn;
     const stageIn = [...pipeIn, ...groups.flatMap((g) => g.stdin)];
+    ctx.substituted = reaching(stageWords);
+    if (dialect === "bash") fill(stageWords);
     // Fetched content passed on (curl | tee x) is credited to the step that printed it.
     const fedFetched = [...stageIn, ...substituted].some(fetchedIn);
     const outerOrigin = found.origin;
@@ -5290,6 +5341,12 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
     found.origin = origin;
     for (const w of writes) add(dir, w.word, stage.out, w.append);
+    // echo "..." > f and cat > f <<EOF put only what the command spells out in f.
+    const text = [...stageWords.map((tok) => command.slice(tok.start, tok.end)), ...scripts].join("\n");
+    if (dialect === "bash" && stageIn.length === 0 && !/[$`]/.test(text) && (TEXT_SAYERS.has(commandName(own[0] ?? "")) ||
+        (own.length === 1 && own[0] === "cat" && scripts.length > 0))) {
+      for (const w of writes) if (!w.append) found.spelled.add(fold(abs(dir, w.word)));
+    }
     if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = stage.fetchStep ?? origin;
     found.origin = outerOrigin;
     for (const inner of procSinks.splice(0)) recurse(inner, dir, dialect, stage.out);
@@ -5303,14 +5360,24 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // (re-probe 9, K2).
     const method = dialect === "powershell" && own.length === 1 && /\.[A-Za-z_]\w*$/.test(own[0]);
     // Invoke-Expression (irm URL) runs what the group gives (BUG-091).
-    const evaluates = dialect === "powershell" && own.length === 1 && PS_EVALUATORS.has(commandName(own[0]));
+    // iex may stand in a block, take -Command, or fill a variable, and a
+    // call on its group gives what it runs (iex (...).DownloadString(URL)).
+    const statement = dialect === "powershell" ? psStatement(own) : [];
+    const evaluates = PS_EVALUATORS.has(commandName(statement[0] ?? ""));
+    const opens = evaluates && statement.slice(1).every((w) => w.startsWith("-")) ? statement[0]
+      : method && own[0].startsWith(".") ? evaluator : null;
+    evaluator = null;
+    if (op === "(" && evaluates && DOTNET_DOWNLOAD_RESULT.test(statement.at(-1))) {
+      found.runs.push({ ran: statement[0], from: statement.slice(1).join(" ") }); // iex $wc.DownloadString(URL)
+    }
     if (op === "(") {
       const assigned = dialect === "powershell" ? psAssignHead(own) : null;
       if (assigned !== null) assigning.push({ name: assigned, depth: groups.length });
-      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [], evaluator: evaluates ? own[0] : null });
+      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [], evaluator: opens });
       pipeIn = [];
     } else if (op === ")") {
       const group = groups.pop();
+      evaluator = group?.evaluator ?? null;
       pipeIn = group?.out ?? stage.out;
       if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push({ ran: group.evaluator, from: found.stdoutFetch });
       else if (group?.evaluator) {
@@ -5319,7 +5386,9 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       }
     } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
     if (op !== "(" && op !== ")" && op !== "|" && op !== "|&") {
-      while (assigning.length > 0 && assigning.at(-1).depth >= groups.length) ctx.assign(assigning.pop().name, stage.out, stage.fetchStep);
+      // try { $s = (irm URL) } catch { }: the block's end is not what $s takes.
+      const given = own[0] === "}" ? before : stage.out;
+      while (assigning.length > 0 && assigning.at(-1).depth >= groups.length) ctx.assign(assigning.pop().name, given, stage.fetchStep);
     }
     said =(op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
@@ -5354,7 +5423,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       if (WRITE_REDIRECTS.has(tok.op)) writes.push({ word: next.word, append: tok.op === ">>" || tok.op === "&>>" });
       if (tok.op === "<" || tok.op === "<>") reads.push(next.word);
       if (tok.op === "<<" || tok.op === "<<-") scripts.push(heredocs[heredocsSeen++]?.text ?? "");
-      if (tok.op === "<<<") scripts.push(next.word);
+      if (tok.op === "<<<") {
+        scripts.push(next.word);
+        hereSources.push(...reaching([next]).flatMap((s) => s.sources));
+      }
     }
   }
   finish(null);
@@ -5460,6 +5532,23 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
 }
 
 const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
+// Bash builtins that fill the variables they name.
+const VARIABLE_READERS = new Set(["read", "mapfile", "readarray", "printf"]);
+// A PowerShell type in front of a variable: [string]$s.
+const PS_CAST = /^(?:\[[\w.]+(?:\[\])?\])+/;
+
+/**
+ * The words of the PowerShell statement a stage ends in: what follows the
+ * last "{" (try { iex, function f { iex) and an assignment ($x = iex).
+ */
+function psStatement(words) {
+  let own = words.slice(words.lastIndexOf("{") + 1);
+  if (own[0] === "return" || own[0] === "&") own = own.slice(1);
+  const stuck = /^(\$[\w:{}]+)\+?=(.*)$/s.exec((own[0] ?? "").replace(PS_CAST, ""));
+  if (stuck) return [stuck[2], ...own.slice(1)].filter(Boolean);
+  const op = psVariable(own[0] ?? "") !== null ? /^\+?=(.*)$/s.exec(own[1] ?? "") : null;
+  return op ? [op[1], ...own.slice(2)].filter(Boolean) : own;
+}
 
 /**
  * A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null
@@ -5468,15 +5557,17 @@ const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
  * ($r.Content) names the variable too.
  */
 function psVariable(word, { members = false } = {}) {
-  const bare = members ? word.trim().replace(/(?:\.[A-Za-z_]\w*)+$/, "") : word.trim();
+  const plain = word.trim().replace(PS_CAST, "");
+  const bare = members ? plain.replace(/(?:\.[A-Za-z_]\w*)+$/, "") : plain;
   const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(bare);
   if (!m) return null;
   const name = (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "");
   return name.includes(":") ? null : name.toLowerCase();
 }
 
-/** The variable a PowerShell statement's head assigns ($s =, $s=), or null. */
-function psAssignHead(words) {
+/** The variable a PowerShell statement's head assigns ($s =, $s=, try { $s =), or null. */
+function psAssignHead(stage) {
+  const words = stage.slice(stage.lastIndexOf("{") + 1);
   const head = words.length === 2 && /^\+?=$/.test(words[1]) ? words[0] : words.length === 1 ? /^(.*?)\+?=$/.exec(words[0])?.[1] : undefined;
   return head ? psVariable(head) : null;
 }
@@ -5513,13 +5604,17 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
     ctx.localRuns.push({ file, ran: words.join(" ") });
     return null;
   };
-  // What the command's substitutions print, run by `bash -c "$(...)"` or
-  // eval: a fetched file they read is named, and a file on disk is noted
-  // for what an earlier call fetched.
+  // What the substitutions that reach this step print, run by
+  // `bash -c "$(...)"` or eval: a fetched file they read is named, and a
+  // file on disk is noted for what an earlier call fetched.
   const printed = () => {
-    const from = ctx.substituted.find(ctx.fetchedIn);
+    const sources = ctx.substituted.flatMap((s) => s.sources);
+    const from = sources.find(ctx.fetchedIn);
     if (from) return path.isAbsolute(from) ? { file: from } : { stdin: true };
-    for (const s of ctx.substituted) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
+    // iex "$($s)": the variable is filled by now, not when the text was read.
+    const held = dialect === "powershell" ? ctx.substituted.map((s) => psVariable(s.text, { members: true })).find((v) => ctx.fetchedVars.has(v)) : undefined;
+    if (held) return { step: ctx.fetchedVars.get(held) };
+    for (const s of sources) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
     return null;
   };
   const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
@@ -5541,7 +5636,11 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
   }
   if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : stdinRun();
   if (INTERPRETERS.has(name)) {
-    const { preloads, script, module } = interpreterOperands(name, args);
+    const { preloads, maybe, script, module } = interpreterOperands(name, args);
+    for (const file of maybe) {
+      const run = fetchedFile(file);
+      if (run) return run;
+    }
     for (const file of preloads) {
       // ruby -r./x loads ./x.rb.
       for (const candidate of name === "ruby" && !path.extname(file) ? [file, `${file}.rb`] : [file]) {
@@ -5554,6 +5653,7 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
       const stem = module.replace(/\./g, "/");
       return fetchedFile(`${stem}.py`) ?? fetchedFile(`${stem}/__main__.py`);
     }
+    if (script === undefined && maybe.length > 0) return null; // the last of them is the script
     return script === undefined || script === "-" ? stdinRun() : fetchedFile(script);
   }
   if (POWERSHELLS.has(name)) {
@@ -5623,41 +5723,57 @@ const INTERPRETER_PRELOADS = {
   ruby: /^-r$/,
 };
 const INTERPRETER_VALUES = {
-  python: /^-[WX]$/,
-  node: /^(?:-C|--conditions|--input-type|--env-file|--title)$/,
-  ruby: /^-[ICE]$/,
+  python: /^(?:-[WX]|--check-hash-based-pycs)$/,
+  node: /^(?:-C|--(?:conditions|input-type|env-file|env-file-if-exists|title|disable-warning|unhandled-rejections|dns-result-order|inspect-port|watch-path|test-name-pattern|test-reporter|test-reporter-destination|max-http-header-size|redirect-warnings|diagnostic-dir|icu-data-dir|openssl-config))$/,
+  ruby: /^-[ICEX]$/,
   perl: /^-I$/,
-  php: /^-[cd]$/,
+  php: /^-[cdzSt]$/,
 };
 const INTERPRETER_FAMILY = { python3: "python", py: "python" };
+
+/** Whether a word is a long option with no value stuck to it: the word after it may be its value. */
+function isUnknownLongOption(word) {
+  return /^--[A-Za-z][\w-]*$/.test(word);
+}
 
 /**
  * What an interpreter runs, by its options: the files it preloads (node
  * -r ./x.js -e 1), the module it runs (python -m x), and the script, the
  * first word that is no option nor an option's value (python -W ignore
- * x.py). Inline code (-e, -c) is read by inlineCode().
- * @returns {{ preloads: string[], script?: string, module?: string }}
+ * x.py). Inline code (-e, -c) is read by inlineCode(). A word after a
+ * long option Guardian does not know is the option's value or the script
+ * (node --inspect x.js): it goes in `maybe`, and the reading goes on.
+ * @returns {{ preloads: string[], maybe: string[], script?: string, module?: string }}
  */
 function interpreterOperands(name, args) {
   const family = INTERPRETER_FAMILY[name] ?? name;
   // deno run x.js, bun run x.js: the subcommand comes before the script (BUG-121).
   if ((family === "deno" || family === "bun") && args[0] === "run") return interpreterOperands(name, args.slice(1));
   const preloads = [];
+  const maybe = [];
+  let open = false; // the word before is a long option Guardian does not know
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
-    if (a === "--") return { preloads, script: args[k + 1] };
-    if (a === "-" || !a.startsWith("-")) return { preloads, script: a };
+    if (a === "--") return { preloads, maybe, script: args[k + 1] };
+    if (a !== "-" && !a.startsWith("-") && open) {
+      maybe.push(a);
+      open = false;
+      continue;
+    }
+    if (a === "-" || !a.startsWith("-")) return { preloads, maybe, script: a };
     const eq = a.indexOf("=");
     const option = a.startsWith("--") && eq > 0 ? a.slice(0, eq) : a;
     const value = () => (option !== a ? a.slice(eq + 1) : args[++k] ?? "");
-    if (family === "python" && /^-m./.test(a)) return { preloads, module: a.slice(2) };
-    if (family === "python" && a === "-m") return { preloads, module: args[k + 1] ?? "" };
+    open = false;
+    if (family === "python" && /^-m./.test(a)) return { preloads, maybe, module: a.slice(2) };
+    if (family === "python" && a === "-m") return { preloads, maybe, module: args[k + 1] ?? "" };
     if (family === "ruby" && /^-r./.test(a)) preloads.push(a.slice(2));
-    else if (family === "php" && a === "-f") return { preloads, script: args[k + 1] };
+    else if (family === "php" && a === "-f") return { preloads, maybe, script: args[k + 1] };
     else if (INTERPRETER_PRELOADS[family]?.test(option)) preloads.push(value());
     else if (INTERPRETER_VALUES[family]?.test(option)) value();
+    else open = isUnknownLongOption(a);
   }
-  return { preloads };
+  return { preloads, maybe };
 }
 
 /**
@@ -5676,6 +5792,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const scripts = input.scripts ?? [];
   let words = allWords.filter((w) => w !== "");
   if (ctx.dialect === "powershell") {
+    if (/^\[.*\]\$/.test(words[0] ?? "")) words[0] = words[0].replace(PS_CAST, "");
     // $s=irm URL, $s =irm URL and $s= irm URL are $s = irm URL (BUG-120).
     const stuck = /^(\$(?:\{[^}]+\}|[\w:]+))(\+?=)(.*)$/s.exec(words[0] ?? "");
     if (stuck && psVariable(stuck[1]) !== null) {
@@ -7258,16 +7375,29 @@ function linesHolding(file, needle, visit) {
   }
 }
 
+// How a failed result starts when the call never ran: a hook, a permission
+// rule or the user refused it, or its input was not valid. A command that
+// ran and failed starts with "Exit code".
+const NEVER_RAN = /^(?:PreToolUse:|Permission to use |The user doesn't want to |<tool_use_error>)/;
+
+/** The text of a tool result, whose content is a string or a list of blocks. */
+function resultText(content) {
+  if (typeof content === "string") return content;
+  return Array.isArray(content) ? content.map((part) => part?.text ?? "").join("") : "";
+}
+
 /**
- * The Bash and PowerShell calls the session made before this one, the
- * main session's and its subagents', in the order they were made. One
+ * The Bash, PowerShell and Write calls the session made before this one,
+ * the main session's and its subagents', in the order they were made. One
  * assistant line holds each tool_use; Claude Code repeats some of them in
- * other lines, so they are kept once by id.
- * @returns {Array<{ command: string, dialect: string, cwd: string }>|null}
- *   null when a transcript file cannot be read
+ * other lines, so they are kept once by id. A call that never ran is left
+ * out, and so is a Write that failed.
+ * @returns {Array<{ command?: string, dialect?: string, file?: string, cwd: string, at: string, failed: boolean }>|null}
+ *   `file` is what a Write wrote; null when a transcript file cannot be read
  */
-function earlierShellCalls(transcriptPath, currentId, defaultCwd) {
+function earlierCalls(transcriptPath, currentId, defaultCwd) {
   const calls = new Map();
+  const failures = new Map(); // tool_use id -> whether the call ran at all
   let order = 0;
   try {
     for (const file of sessionTranscripts(transcriptPath)) {
@@ -7281,13 +7411,28 @@ function earlierShellCalls(transcriptPath, currentId, defaultCwd) {
         if (entry?.type !== "assistant" || !Array.isArray(entry.message?.content)) return;
         for (const block of entry.message.content) {
           const dialect = REPLAYED_TOOLS.get(block?.name);
-          if (block?.type !== "tool_use" || !dialect || typeof block.input?.command !== "string") continue;
+          const shell = dialect && typeof block.input?.command === "string";
+          const written = block?.name === "Write" && typeof block.input?.file_path === "string";
+          if (block?.type !== "tool_use" || (!shell && !written)) continue;
           const id = typeof block.id === "string" ? block.id : `#${order}`;
           if (id === currentId || calls.has(id)) continue;
           calls.set(id, {
-            command: block.input.command, dialect, cwd: typeof entry.cwd === "string" && entry.cwd ? entry.cwd : defaultCwd,
+            ...(shell ? { command: block.input.command, dialect } : { file: block.input.file_path }),
+            cwd: typeof entry.cwd === "string" && entry.cwd ? entry.cwd : defaultCwd,
             at: typeof entry.timestamp === "string" ? entry.timestamp : "", order: order++,
           });
+        }
+      });
+      linesHolding(file, '"is_error":true', (line) => {
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (entry?.type !== "user" || !Array.isArray(entry.message?.content)) return;
+        for (const block of entry.message.content) {
+          if (block?.type === "tool_result" && block.is_error === true) failures.set(block.tool_use_id, !NEVER_RAN.test(resultText(block.content)));
         }
       });
     }
@@ -7295,7 +7440,52 @@ function earlierShellCalls(transcriptPath, currentId, defaultCwd) {
     process.stderr.write(`${TAG} could not read the session transcript (${err?.message ?? "unknown"}).\n`);
     return null;
   }
-  return [...calls.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
+  return [...calls]
+    .filter(([id, call]) => failures.get(id) !== false && !(call.file && failures.has(id)))
+    .map(([id, call]) => ({ ...call, failed: failures.has(id) }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
+}
+
+// How much older than a download a file's last change must be to show the
+// download did not write it: the transcript and the disk keep time apart.
+const MARK_SLACK_MS = 2000;
+
+/** When a file last changed, content or name, or NaN. A program that unpacks a file can set its mtime back, not this. */
+function changedAt(file) {
+  try {
+    return statSync(file).ctimeMs;
+  } catch {
+    return NaN;
+  }
+}
+
+/** Records that call number `call` put fetched content at a path; `since` is when that content was fetched, NaN when not known. */
+function mark(marks, key, call, since) {
+  marks.inbound.add(key);
+  marks.times.set(key, [...(marks.times.get(key) ?? []), { call, since }]);
+}
+
+/**
+ * When the newest content an earlier call fetched into a file, or into a
+ * folder holding it, was fetched: NaN when that is not known, null when
+ * the file holds none. It holds none when the agent wrote it out in full
+ * since, or when it has not changed since before the fetch.
+ */
+function fetchedInto(marks, file) {
+  const f = foldPath(file);
+  const own = marks.own.get(f) ?? -1;
+  let changed;
+  let newest = null;
+  for (const [key, times] of marks.times) {
+    if (f !== key && !f.startsWith(`${key.replace(/\/$/, "")}/`)) continue;
+    for (const { call, since } of times) {
+      if (call < own) continue;
+      changed ??= changedAt(file);
+      if (changed < since - MARK_SLACK_MS) continue;
+      newest = newest === null ? since : Math.max(newest, since); // NaN stays NaN
+    }
+  }
+  return newest;
 }
 
 /**
@@ -7304,43 +7494,77 @@ function earlierShellCalls(transcriptPath, currentId, defaultCwd) {
  * install.sh). A target keeps the step that fetched its source.
  * @param {Map<string, { sources: Set<string> }>} targets - from shellWriteTargets()
  * @param {Array} filters - the found.filters its "filter:N" sources name
- * @param {{ inbound: Set<string>, fetchOf: Map<string, string> }} marks
+ * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number> }} marks
+ * @param {number} call - the command's number; Infinity for the one being
+ *   judged, whose targets are not on disk as it leaves them
  */
-function carryMarks(targets, filters, marks) {
+function carryMarks(targets, filters, marks, call = Infinity) {
   // A source is a file, a patch file ("patch:"), a filter of files
   // ("filter:N"), or a file the command could not read ("unjudged:"):
   // a moved file is gone from disk when an earlier call is read again.
   const markedSource = (s) => {
     if (s.startsWith("filter:")) return (filters[Number(s.slice(7))]?.inputs ?? []).map(markedSource).find(Boolean) ?? null;
     const file = s.replace(/^(?:patch:|unjudged:)/, "");
-    return path.isAbsolute(file) && isMarked(marks.inbound, file) ? file : null;
+    return path.isAbsolute(file) && fetchedInto(marks, file) !== null ? file : null;
   };
   const carried = [];
   for (const [target, entry] of targets) {
     const from = [...entry.sources].map(markedSource).find(Boolean);
-    if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from)]);
+    if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from), call === Infinity ? NaN : fetchedInto(marks, from)]);
   }
-  for (const [key, step] of carried) {
-    marks.inbound.add(key);
+  for (const [key, step, since] of carried) {
+    mark(marks, key, call, since);
     if (step && !marks.fetchOf.has(key)) marks.fetchOf.set(key, step);
   }
 }
 
-/** What the earlier calls downloaded, cloned or unpacked, each path by the step that fetched it. */
+/**
+ * What the earlier calls downloaded, cloned or unpacked, each path by the
+ * step that fetched it and by when; and, in `own`, each file the agent
+ * wrote out in full, by the number of the last call that did.
+ */
 function earlierFetches(calls, root) {
-  const marks = { inbound: new Set(), fetchOf: new Map() };
-  for (const { command, dialect, cwd } of calls) {
+  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map() };
+  for (const [k, { command, dialect, file, cwd, at, failed }] of calls.entries()) {
+    if (file) {
+      marks.own.set(foldPath(path.resolve(cwd, file).replace(/\\/g, "/")), k);
+      continue;
+    }
     const found = { decoded: [], filters: [], quiet: [], root, history: true, inbound: marks.inbound, fetchOf: marks.fetchOf };
-    carryMarks(shellWriteTargets(command, cwd, 0, dialect, found), found.filters, marks);
+    const targets = shellWriteTargets(command, cwd, 0, dialect, found);
+    if (!failed) for (const key of found.spelled) marks.own.set(key, k);
+    for (const [target, entry] of targets) if (entry.sources.has(DOWNLOADED)) mark(marks, foldPath(target), k, Date.parse(at));
+    carryMarks(targets, found.filters, marks, k);
   }
   return marks;
 }
 
+/** What git prints for a command on one file, or null when it fails. A repository's own fsmonitor program is not run. */
+function gitOn(file, args) {
+  const r = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", path.dirname(file), ...args], { encoding: "utf8", shell: false, timeout: 5000, windowsHide: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
 /** Whether git has a file committed as it is: tracked, not ignored, unchanged against the index and HEAD. */
 function committedAsIs(file) {
-  const r = spawnSync("git", ["-C", path.dirname(file), "status", "--porcelain", "--ignored", "--untracked-files=all", "--",
-    path.basename(file)], { encoding: "utf8", shell: false, timeout: 5000, windowsHide: true });
-  return r.status === 0 && r.stdout.trim() === "";
+  return gitOn(file, ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", path.basename(file)]) === "";
+}
+
+/**
+ * Whether a file is as it was committed before a time, in a repository
+ * that was there before it: git put back what a download replaced. A clone
+ * brings a repository of its own, made after it started.
+ */
+function committedBefore(file, time) {
+  if (Number.isNaN(time) || !committedAsIs(file)) return false;
+  const committed = Number(gitOn(file, ["log", "-1", "--format=%ct", "--", path.basename(file)]) || NaN) * 1000;
+  const top = gitOn(file, ["rev-parse", "--show-toplevel"]);
+  try {
+    const made = statSync(path.join(top ?? "", ".git")).birthtimeMs;
+    return made > 0 && made < time && committed < time;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether a write there can change or remove a session transcript: a .jsonl file under the projects folder, or a folder holding them. */
@@ -7760,7 +7984,7 @@ process.stdin.on("end", () => {
     const localRuns = run || !transcript ? []
       : (shellRead.localRuns ?? []).filter((r) => isFileOnDisk(r.file) || bashTargets.has(r.file));
     if (localRuns.length > 0) {
-      const calls = earlierShellCalls(transcript, data.tool_use_id, sessionCwd);
+      const calls = earlierCalls(transcript, data.tool_use_id, sessionCwd);
       if (calls === null) {
         // Where the file came from is not known: a person confirms it
         // unless git has it committed as it is. A file this command
@@ -7779,7 +8003,10 @@ process.stdin.on("end", () => {
       } else {
         const earlier = earlierFetches(calls, projectRoot);
         carryMarks(bashTargets, shellRead.filters, earlier);
-        const hit = localRuns.find((r) => isMarked(earlier.inbound, r.file));
+        const hit = localRuns.find((r) => {
+          const since = fetchedInto(earlier, r.file);
+          return since !== null && (bashTargets.has(r.file) || !committedBefore(r.file, since));
+        });
         if (hit) {
           const from = fetchStepOf(earlier.fetchOf, hit.file);
           record(confirmOrDeny,
