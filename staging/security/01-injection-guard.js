@@ -206,8 +206,9 @@ const HTML_NAMED_ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", 
 const BASE64_RUN_PATTERN   = /[A-Za-z0-9+/_-]{24,20000}={0,2}/g;
 const PRINTABLE_PATTERN     = /^[\x20-\x7E\s]{10,}$/;
 
-// Rounds of percent and entity decoding for the chained view. Each round
-// only shortens the text, and four undo any mix of up to four layers.
+// Rounds of percent and entity decoding for the chained view. Four undo
+// any mix of up to four layers, and the count bounds the work: a round can
+// lengthen the text, since NFKC expands some characters (U+FDFA to 18).
 const MAX_DECODE_ROUNDS = 4;
 
 // ---------------------------------------------------------------------------

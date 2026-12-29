@@ -3972,6 +3972,120 @@ const PATH001_FIRING = {
     `  const n = req.query?.f;`,
     `  res.sendFile(path.join(DIR, n));`,
     `});`),
+  "an allowlist on the extension cut from the name": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const ext = n.slice(n.lastIndexOf("."));`,
+    `  if (![".png", ".jpg"].includes(ext)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a Set of extensions": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const ext = n.substring(n.lastIndexOf(".") + 1).toLowerCase();`,
+    `  if (!ALLOWED.has(ext)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "the last characters compared": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n.slice(-4) !== ".pdf") return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "the first character compared": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n[0] === "/") return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a pattern that refuses only a leading slash": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (/^\\//.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a pattern that refuses only a URL": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (/https?:\\/\\//.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a pattern that refuses only a leading ..": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (/^\\.\\./.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a strip that keeps an escaped slash": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const m = n.replace(/[^\\w.\\/-]/g, \"\");",
+    `  res.sendFile(path.join(DIR, m));`,
+    `});`),
+  "an anchored range that holds the slash": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!/^[ -~]+$/.test(n)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "an anchored class that holds everything": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^[\\s\\S]+$/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "an alternation anchored on one side each": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!/^[a-z]+|[0-9]+$/.test(n)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a multiline pattern": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!/^[a-z]+$/m.test(n)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a check on another item of a list": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const f = req.body.files;`,
+    `  if (f[0].includes("..")) return res.sendStatus(400);`,
+    `  fs.unlinkSync(path.join(DIR, f[1]));`,
+    `});`),
+  "a check on another upload": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const [a, b] = req.files;`,
+    `  if (!ALLOWED.includes(a.originalname)) return res.sendStatus(400);`,
+    `  fs.writeFileSync(path.join(DIR, b.originalname), b.buffer);`,
+    `});`),
+  "a check on another computed key": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!ALLOWED.includes(req.query[k1])) return res.sendStatus(400);`,
+    `  fs.readFile(path.join(DIR, req.query[k2]), cb);`,
+    `});`),
+  "a normalized path that must start with ..": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const m = path.normalize(n);`,
+    `  if (!m.startsWith("..")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, m));`,
+    `});`),
+  "a joined path tested for a leading ..": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const m = path.join(DIR, n);`,
+    `  if (m.startsWith("..")) return res.sendStatus(400);`,
+    `  res.sendFile(m);`,
+    `});`),
+  "a switch whose default carries on": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (n) { case "a": break; default: log(n); }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
 };
 
 const PATH001_SILENT = {
@@ -4096,6 +4210,88 @@ const PATH001_SILENT = {
     `  const { file } = Body.parse(req.body);`,
     `  res.send(fs.readFileSync(path.join(DIR, file)));`,
     `});`),
+  "a pattern that refuses any separator": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (/[\\/\\\\]/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a pattern that refuses .. between separators": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (/(^|[\\/\\\\])\\.\\.([\\/\\\\]|$)/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "an anchored alternation in a group": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^(?:a|b)\\.txt$/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a check on the same item of a list": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const f = req.body.files;`,
+    `  if (f[0].includes("..")) return res.sendStatus(400);`,
+    `  fs.unlinkSync(path.join(DIR, f[0]));`,
+    `});`),
+  "only the checked extension reaches the path": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const ext = n.slice(n.lastIndexOf("."));`,
+    `  if (![".png", ".jpg"].includes(ext)) return res.sendStatus(400);`,
+    `  fs.writeFileSync(path.join(DIR, id + ext), req.body);`,
+    `});`),
+  "a normalized path that may not start with ..": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const m = path.normalize(n);`,
+    `  if (m.startsWith("..")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, m));`,
+    `});`),
+  "the leading .. of a normalized path stripped": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const m = path.normalize(n).replace(/^(\\.\\.(\\/|\\\\|$))+/, \"\");",
+    `  res.sendFile(path.join(DIR, m));`,
+    `});`),
+  "a switch allowlist": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (n) { case "a": case "b": break; default: return res.sendStatus(400); }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a list filtered by an allowlist": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  req.body.files.filter((f) => ALLOWED.includes(f)).forEach((f) => fs.unlinkSync(path.join(DIR, f)));`,
+    `});`),
+  "a list refused when some item holds ..": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const names = req.body.names;`,
+    `  if (names.some((x) => x.includes(".."))) return res.sendStatus(400);`,
+    `  for (const x of names) fs.unlinkSync(path.join(DIR, x));`,
+    `});`),
+  "a list where every item is allowed": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const names = req.body.names;`,
+    `  if (!names.every((x) => ALLOWED.has(x))) return res.sendStatus(400);`,
+    `  for (const x of names) fs.unlinkSync(path.join(DIR, x));`,
+    `});`),
+  "refused texts tried one by one": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (["..", "/"].some((t) => n.includes(t))) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  ".. refused among the path's segments": js(
+    `app.get("/f/:name", (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n.split("/").includes("..")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
 };
 
 const PATH011_FIRING = {
@@ -4186,6 +4382,49 @@ const PATH011_FIRING = {
     `    if not shot:`,
     `        raise HTTPException(404)`,
     `    (UPLOADS / f"{key}.jpg").write_bytes(await file.read())`),
+  "the last characters of the name compared": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if name[-4:] != '.pdf':`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "an allowlist on the sliced extension": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    ext = name[name.rfind('.'):]`,
+    `    if ext not in ALLOWED:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "re.match refusing only a leading slash": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if re.match(r'^/', name):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "re.match refusing only a URL": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if re.match(r'https?://', name):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "a re.sub that keeps an escaped slash": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    "    name = re.sub(r'[^\\w.\\/-]', '', name)",
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "a pathlib path built with /=": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    p = DIR`,
+    `    p /= name`,
+    `    return FileResponse(p)`),
+  "parents of a path that was not resolved": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    t = DIR / name`,
+    `    if DIR not in t.parents:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(t)`),
 };
 
 const PATH011_SILENT = {
@@ -4297,7 +4536,62 @@ const PATH011_SILENT = {
     `    if not any(name == n for n in ALLOWED):`,
     `        raise HTTPException(404)`,
     `    return FileResponse(DIR / name)`),
+  "the root is not among the parents": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    t = (DIR / name).resolve()`,
+    `    if DIR not in t.parents:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(t)`),
+  "the root is among the parents": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    t = (DIR / name).resolve()`,
+    `    if DIR.resolve() in t.parents:`,
+    `        return FileResponse(t)`,
+    `    raise HTTPException(404)`),
+  "normpath that may not start with ..": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    p = os.path.normpath(name)`,
+    `    if p.startswith('..'):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, p))`),
+  "any() over the refused texts": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if any(c in name for c in ('/', '..')):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  ".. refused among the parts": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if '..' in Path(name).parts:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
 };
+
+describe("Route handlers - regex literals read in bounded time, and division after a postfix operator", () => {
+  test("thousands of unterminated regex starts on one line are read once each", () => {
+    const rule = AUDIT_RULES.find((r) => r.id === "AUTHZ-001");
+    const started = performance.now();
+    rule.fileCheckFn("app.get(=/[".repeat(25) + "=/[".repeat(14000), "x.js");
+    const took = performance.now() - started;
+    assert.ok(took < 3000, `took ${Math.round(took)} ms`);
+  });
+  const handler = (line) => `app.post("/x", async (req, res) => {\n  ${line}\n  await db.note.create({ data: req.body });\n});\n`;
+  for (const line of [
+    `const pct = used! / total!; res.setHeader("Location", "/x");`,
+    `const r = n++ / 2; const u = "/x";`,
+    `const r = n-- / 2; const u = "/x";`,
+  ]) {
+    test(`AUTHZ-001 fires past a division: ${line}`, () => assert.ok(auditFires({ "src/x.ts": handler(line) }, "AUTHZ-001")));
+  }
+  test("a regex after a logical not is still a regex", () => {
+    assert.ok(auditFires({ "src/x.ts": handler(`if (!/"/.test(name)) next();`) }, "AUTHZ-001"));
+    assert.ok(auditFires({ "src/x.ts": handler(`const ok = () => { return!/"/.test(name); };`) }, "AUTHZ-001"));
+  });
+});
 
 describe("PATH-001 - JS/TS route handler passes a request value to a file API (path traversal)", () => {
   for (const [name, content] of Object.entries(PATH001_FIRING)) {

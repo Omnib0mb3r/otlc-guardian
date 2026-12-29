@@ -257,7 +257,7 @@ guardian update
 ```
 
 **`guardian audit`** - Scan your project for security and quality problems. 50 rules
-in 1.5.x: 37 regex patterns, 7 per-file analyzers, 4 project-level checks. The audit
+in 1.5.x: 37 regex patterns, 9 per-file analyzers, 4 project-level checks. The audit
 prints the live breakdown on every run (`Rules : 37 pattern · 9 analyzer · 4 project`), so
 that line is always the authoritative count.
 Run regularly.

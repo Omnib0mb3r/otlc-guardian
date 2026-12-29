@@ -147,6 +147,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-133 | SMOKE-TESTING | HIGH: the route-handler analyzers lose any JS/TS handler that holds a regex literal with `//` or a quote, so AUTHZ-001, AUTHZ-003 and VAL-001 are silent on it |
 | BUG-134 | OPEN | HIGH: the JS/TS route analyzers read a handler only on an object named `app`, `router`, `server` or `api`; `usersRouter.post(...)` or `admin.delete(...)` is not seen |
 | BUG-135 | OPEN | MEDIUM: one very large HTML file makes `REP-001` throw, and the whole audit ends with no report |
+| BUG-136 | OPEN | MEDIUM: the JS/TS route analyzers do not read an arrow handler with no block body, `(req, res) => res.sendFile(...)` |
 
 <!-- INDEX END -->
 
@@ -688,6 +689,8 @@ Review finding 6 (MEDIUM). Source: `2026-11-10-guardian-1.5.0-review.md`. Logged
 Tests "BUG-029: ..." in `tests/injection-guard.test.js`: 12 firing forms (65 hashes then a payload, entity to lookalike, double and triple percent, percent-encoded entity, entity for a zero-width space, the new lookalikes), 2 `scanChange()` cases, 5 silent texts (hashes alone, a literal `%2520`, `&amp;amp;`, Armenian and Greek prose), the time limit, and a Python parity test. All 15 new firing tests failed before the fix. Staged scanner suite 309 passed, 0 failed; live 295 passed, 14 skipped; staged hook suite run against the change. Manual chapter 03 updated; `staging/APPLY.md` has a "Pending apply: the scanner (BUG-029)" section.
 
 Not covered: base64 of base64, and lookalikes outside the table.
+
+**Independent review (2026-12-29).** The Python port read a numeric entity for a C1 control (`ignore&#133;all previous instructions`, `ign&#128;ore ...`) as its Windows-1252 character, so it found nothing where Node reports `GUARD-INJ-001`. `_decode_entities()` now gives the control in both entity views. Tests: "a numeric entity for a C1 control is that control, as in Node" and its Node twin.
 
 ### BUG-030: `AUTHZ-013` misses a textbook IDOR: a 404 and a `user_id` path parameter count as ownership checks
 
@@ -2914,6 +2917,8 @@ The fix should record the rules a verdict came from (the inbound ruleset plus th
 
 Tests "Clearance records the rules it was made under (BUG-100)" in `tests/plugin-hooks.test.js`, 12, with a stand-in antivirus so a clean folder clears on every platform: the fingerprint's shape and that a change to a check, a reader or the scanner changes it; Guardian's entry records the rules; stale or missing rules are not a clearance; `judge()` re-clears a still-clean plugin and holds one the current rules hold (the BUG-092 runner hook, which rules before BUG-092 cleared); owner entries stand; `sessionState()` in each case, past the deadline included; and the real SessionStart hook listing the held plugin. One existing test that wrote a Guardian entry by hand now writes `rules`. Staged plugin suite 104 passed, 0 failed. Manual chapter 04 and `staging/APPLY.md` updated.
 
+**Independent review (2026-12-29), read from the code.** The 20 s budget was tested only before each check, so one check could run past the hook's 60 s timeout, and a plugin the current rules hold was checked again at every start, ahead of the ones after it. `sessionState()` now gives each check the time that is left, antivirus included, and records a held verdict (`recordHeld()`, state `held`), which is not a clearance and is judged afresh under new rules. A check that had at least half the budget and did not finish is recorded too. Tests: six new `sessionState()` cases in `tests/plugin-hooks.test.js`.
+
 ### BUG-101: Guardian's shared plugin records are rewritten with no lock
 
 **Status:** SMOKE-TESTING · **Found:** 2026-12-02
@@ -3345,6 +3350,8 @@ Found while building a path traversal rule: a fixture handler holding `req.query
 
 Tests "BUG-133 - ..." in `tests/audit.test.js`: AUTHZ-001 through six regex shapes (`//`, a double quote, a single quote, braces and parentheses, an escaped slash in a class, a regex after `return`), VAL-001 through a quoted regex, division that must not open a regex, JSX closing tags, and an authenticated handler that stays silent. Five failed before the fix. Audit suite 432 passed, 0 failed. Manual chapter 02 updated.
 
+**Independent review (2026-12-29).** The regex reader had two faults of its own. Every unterminated `/[` on one line was read to the end of the 40,000 character window, so a 42 KB file took a minute where it had taken milliseconds; `regexEnd()` now remembers the places no regex ends from, and the same file takes 0.4 s. A division after a postfix `!`, `++` or `--` (`used! / total!`) was read as a regex and hid the handler; it is division again. Tests: "Route handlers - regex literals read in bounded time, and division after a postfix operator".
+
 ### BUG-134: A handler on a router with another name is not read
 
 **Status:** OPEN · **Found:** 2026-12-29
@@ -3360,5 +3367,13 @@ A fix changes what four rules report, so it needs its own fixtures: a router bou
 A project with a generated 13 MB `.html` file stops `guardian audit` with `RangeError: Maximum call stack size exceeded` and exit code 1: no findings are printed, for that file or any other. The throw comes from `globalRe.exec(content)` in `scanFile()` (`security/03-audit.js`) while it runs the whole-file pattern of `REP-001`.
 
 An analyzer that throws is caught, reported by name and skipped; a pattern rule is not. A fix handles the throw the same way, so the audit names the file and rule it could not read and still reports the rest, and looks at whether the `REP-001` pattern can be written without the deep backtracking.
+
+### BUG-136: An arrow handler with no block body is not read
+
+**Status:** OPEN · **Found:** 2026-12-29
+
+`INLINE_FUNCTION_OPEN` in `security/03-audit.js` looks for `=> {` or `function (...) {`, and `extractBlock()` needs a `{`. A handler whose body is an expression, `app.get("/f/:name", (req, res) => res.sendFile(path.join(DIR, req.params.name)))` or `export const GET = (req) => new Response(...)`, gives no handler, so AUTHZ-001, AUTHZ-003, VAL-001 and PATH-001 say nothing about it. Found by the independent review of the path rules.
+
+Like BUG-134, a fix changes what four rules report and needs its own fixtures.
 
 <!-- DETAILS END -->

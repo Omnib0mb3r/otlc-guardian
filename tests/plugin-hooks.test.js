@@ -1254,6 +1254,78 @@ await describe("Clearance records the rules it was made under (BUG-100)", () => 
     assert.equal(cleared(w).plugins["notes@probe-market"].rules, "inbound-1+older");
   }));
 
+  // Counts the scans, and answers with `result` after `wait` ms.
+  const countingScan = (result, wait = 0) => {
+    const calls = [];
+    return { calls, options: { platform: "win32", antivirus: (_path, timeoutMs) => {
+      calls.push(timeoutMs);
+      if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+      return { engine: "Test engine", detail: "test", ...result };
+    } } };
+  };
+  const stalePlugin = (w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+    });
+    return installPath;
+  };
+  const stateOf = (w, key, installPath, how) =>
+    clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", key, [installPath], { env: envOf(w), ...how });
+
+  test("sessionState(): a plugin the current rules hold is checked once, then listed from the record", () => withWorld((w) => {
+    const installPath = heldByNewerRules(w);
+    const scan = countingScan({ status: "clean" });
+    const first = stateOf(w, "runner@probe-market", installPath, { options: scan.options });
+    const second = stateOf(w, "runner@probe-market", installPath, { options: scan.options });
+    assert.equal(scan.calls.length, 1);
+    assert.match(second ?? "", /plugin-runs-command/);
+    assert.equal(second, first);
+    const digest = clearance.foldersDigest([installPath], "plugin");
+    assert.equal(clearance.isCleared(clearance.readCleared(envOf(w)), "plugin", "runner@probe-market", digest), false);
+    assert.equal(clearance.judge("plugin", "runner@probe-market", [installPath], envOf(w), cleanScan).verdict, "hold");
+  }));
+
+  test("sessionState(): a plugin held under older rules is checked again under the current ones", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "hold", by: "guardian", rules: "inbound-1+older", reasons: ["x"], at: "2026-12-01T00:00:00.000Z",
+    });
+    assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }), null);
+  }));
+
+  test("sessionState(): a check gets only the time that is left", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const scan = countingScan({ status: "clean" });
+    stateOf(w, "notes@probe-market", installPath, { options: scan.options, deadline: Date.now() + 5000, budgetMs: 20000 });
+    assert.equal(scan.calls.length, 1);
+    assert.ok(scan.calls[0] <= 5000, `the scan was given ${scan.calls[0]} ms`);
+  }));
+
+  test("sessionState(): a check cut short late in the budget waits for the next start", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const scan = countingScan({ status: "error" }, 1100);
+    const why = stateOf(w, "notes@probe-market", installPath, { options: scan.options, deadline: Date.now() + 1000, budgetMs: 20000 });
+    assert.match(why ?? "", /next session start/);
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, "inbound-1+older");
+  }));
+
+  test("sessionState(): a check that cannot finish in a whole budget is recorded, so it does not hold up the rest", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const scan = countingScan({ status: "error" }, 1100);
+    const how = () => ({ options: scan.options, deadline: Date.now() + 1000, budgetMs: 1000 });
+    assert.match(stateOf(w, "notes@probe-market", installPath, how()) ?? "", /did not finish/);
+    assert.match(stateOf(w, "notes@probe-market", installPath, how()) ?? "", /did not finish/);
+    assert.equal(scan.calls.length, 1);
+  }));
+
+  test("sessionState(): an antivirus that is not available is asked again at the next start", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    assert.match(stateOf(w, "notes@probe-market", installPath, { options: countingScan({ status: "unavailable" }).options }) ?? "", /antivirus-unavailable/);
+    assert.equal(cleared(w).plugins["notes@probe-market"].rules, "inbound-1+older");
+    assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }), null);
+  }));
+
   test("sessionState() keeps the other answers: not cleared, changed since, cleared", () => withWorld((w) => {
     const installPath = install(w, "notes@probe-market", "clean");
     const state = () => clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [installPath], { env: envOf(w), options: cleanScan });

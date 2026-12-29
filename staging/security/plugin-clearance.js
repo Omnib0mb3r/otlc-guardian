@@ -379,17 +379,19 @@ export function readCleared(env = process.env) {
 /**
  * How a plugin or marketplace at this digest stands in the record:
  * "cleared" (by its owner, or by Guardian under the current rules),
- * "rules-changed" (Guardian cleared these files under other rules, or
- * before rules were recorded), "changed" (cleared at other files) or
- * "never".
+ * "rules-changed" (Guardian judged these files under other rules, or
+ * before rules were recorded), "held" (a session start judged them under
+ * the current rules and did not clear them), "changed" (cleared at other
+ * files) or "never".
  */
 export function clearanceOf(store, kind, key, digest) {
   const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
   if (!isObject(entry)) return "never";
   if (entry.digest !== digest) return "changed";
   if (entry.by === "owner") return "cleared";
-  if (entry.verdict !== "clean") return "never";
-  return entry.rules === clearanceRules() ? "cleared" : "rules-changed";
+  if (!["clean", "hold", "block"].includes(entry.verdict)) return "never";
+  if (entry.rules !== clearanceRules()) return "rules-changed";
+  return entry.verdict === "clean" ? "cleared" : "held";
 }
 
 /** Whether a plugin or marketplace was cleared at this digest: by its owner, or by Guardian under the current rules. */
@@ -405,6 +407,20 @@ function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
     };
     next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, rules: clearanceRules(), at: now.toISOString() };
     return next;
+  });
+}
+
+/**
+ * Keeps a verdict other than clean, with its reasons, so a session start
+ * does not run the same check again. It never replaces an owner's entry.
+ */
+function recordHeld(kind, key, { digest, verdict, reasons }, env) {
+  updateJson(clearedFile(env), (store) => {
+    const name = kind === "plugin" ? "plugins" : "marketplaces";
+    const entries = isObject(store[name]) ? store[name] : {};
+    if (isObject(entries[key]) && entries[key].by === "owner") return store;
+    const entry = { digest, verdict, by: "guardian", rules: clearanceRules(), reasons: reasons.slice(0, 3), at: new Date().toISOString() };
+    return { ...store, [name]: { ...entries, [key]: entry } };
   });
 }
 
@@ -441,7 +457,8 @@ export function writeBaseline(file, entries, env = process.env) {
  * @param {"plugin"|"marketplace"} kind
  * @param {string} key - "<p>@<m>" or the marketplace name
  * @param {string[]} folders - empty when Claude Code has none on disk
- * @returns {{ verdict: "clean"|"hold"|"block"|"missing", digest: string|null, reasons: string[], cleared: boolean }}
+ * @returns {{ verdict: "clean"|"hold"|"block"|"missing", digest: string|null, reasons: string[], cleared: boolean, finished?: boolean }}
+ *   `finished` is false when the verdict rests only on checks that could not be done
  */
 export function judge(kind, key, folders, env = process.env, options = {}) {
   if (folders.length === 0) return { verdict: "missing", digest: null, cleared: false, reasons: [missingReason(kind)] };
@@ -455,19 +472,31 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
 
   const { verdict, reasons } = checkFolders(kind, folders, digest, options);
   if (verdict === "clean") recordCleared(kind, key, digest, "clean", "guardian", env);
-  return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false };
+  const finished = verdict === "clean" || reasons.some((r) => !UNFINISHED.has(r.code));
+  return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false, finished };
 }
+
+// Reasons that say a check could not be done, not what the files hold.
+const UNFINISHED = new Set(["limit-time", "tree-changed", "tree-unreadable", "internal-error",
+  "antivirus-error", "antivirus-unavailable", "antivirus-disabled"]);
+
+const heldLine = (verdict, reasons) => `cleared under older Guardian rules, and the current rules ${verdict} it` +
+  (reasons.length > 0 ? `: ${reasons.slice(0, 3).join("; ")}` : "");
 
 /**
  * Why the SessionStart hook lists a plugin or marketplace, or null when
  * it is cleared. One Guardian cleared under other rules is judged again
- * now, and cleared again when still clean, unless `deadline` (a time in
- * ms) has passed: the folder check reads every file, so a start after a
- * rule change judges what fits and lists the rest.
- * @param {{ digestOf?: (folders: string[], kind: string) => string, deadline?: number, env?: object, options?: object }} how
+ * now, in the time left before `deadline` (a time in ms), and cleared
+ * again when still clean. One the current rules hold is recorded, so the
+ * next start lists it without checking it again. A check cut short waits
+ * for the next start, unless it had at least half of `budgetMs` (what a
+ * start has in all): that one is recorded too, or it would use up every
+ * start and the plugins after it would never be reached.
+ * @param {{ digestOf?: (folders: string[], kind: string) => string, deadline?: number, budgetMs?: number, env?: object, options?: object }} how
  * @returns {string|null}
  */
-export function sessionState(store, kind, key, folders, { digestOf = foldersDigest, deadline = Infinity, env = process.env, options = {} } = {}) {
+export function sessionState(store, kind, key, folders,
+  { digestOf = foldersDigest, deadline = Infinity, budgetMs = Infinity, env = process.env, options = {} } = {}) {
   if (folders.length === 0) return kind === "plugin" ? "not installed for this project" : "not fetched";
   let digest;
   try {
@@ -479,11 +508,24 @@ export function sessionState(store, kind, key, folders, { digestOf = foldersDige
   if (state === "cleared") return null;
   if (state === "changed") return "changed since it was cleared";
   if (state === "never") return "not cleared";
-  if (Date.now() >= deadline) return "cleared under older Guardian rules; judged again at the next session start";
-  const result = judge(kind, key, folders, env, options);
+  if (state === "held") {
+    const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
+    const reasons = Array.isArray(entry.reasons) ? entry.reasons.filter((r) => typeof r === "string") : [];
+    return heldLine(entry.verdict, reasons.map((r) => printable(r, 300)));
+  }
+  const later = "cleared under older Guardian rules; judged again at the next session start";
+  const left = deadline - Date.now();
+  if (left <= 0) return later;
+  const result = judge(kind, key, folders, env, { ...options, deadline });
   if (result.verdict === "clean") return null;
-  return `cleared under older Guardian rules, and the current rules ${result.verdict} it` +
-    (result.reasons.length > 0 ? `: ${result.reasons.slice(0, 3).join("; ")}` : "");
+  if (!result.finished && Date.now() >= deadline) {
+    if (left < budgetMs / 2) return later;
+    result.reasons = ["the check did not finish in the time a session start has"];
+  } else if (!result.finished) {
+    return heldLine(result.verdict, result.reasons);
+  }
+  if (result.digest !== null) recordHeld(kind, key, result, env);
+  return heldLine(result.verdict, result.reasons);
 }
 
 function missingReason(kind) {
@@ -500,12 +542,16 @@ function checkFolders(kind, folders, digest, options) {
   let verdict = "clean";
   const reasons = [];
   const rank = { clean: 0, hold: 1, block: 2 };
+  const { deadline = Infinity, ...treeCheck } = options;
   for (const folder of folders) {
     let result;
+    // Every folder shares the time before the deadline, the antivirus included.
+    const limits = Number.isFinite(deadline) ? { ...treeCheck.limits, timeMs: Math.max(1, deadline - Date.now()) } : treeCheck.limits;
     try {
-      result = checkInboundTree(folder, {}, { ...options, ...treeOptions(kind) });
+      result = checkInboundTree(folder, {}, { ...treeCheck, limits, ...treeOptions(kind) });
     } catch (error) {
-      result = { verdict: "hold", reasons: [{ severity: "hold", code: "tree-unreadable", detail: error.message }] };
+      const code = error.code === "limit-time" ? error.code : "tree-unreadable";
+      result = { verdict: "hold", reasons: [{ severity: "hold", code, detail: error.message }] };
     }
     if (rank[result.verdict] > rank[verdict]) verdict = result.verdict;
     reasons.push(...result.reasons);

@@ -361,14 +361,30 @@ def _base_view(text: str) -> str:
     return EMPTY_HTML_COMMENT.sub(" ", view)
 
 
+C1_ENTITY = re.compile(r"&#(?:0*(1[2-5]\d)(?!\d)|[xX]0*([89][0-9A-Fa-f])(?![0-9A-Fa-f]));?")
+
+
+def _decode_entities(text: str) -> str:
+    """html.unescape(), except that a numeric entity for a C1 control
+    (128 to 159) gives that control, as the Node scanner does. HTML reads
+    it as Windows-1252, which would put a visible character in a word."""
+    import html
+
+    def control(m: re.Match) -> str:
+        code = int(m[1]) if m[1] else int(m[2], 16)
+        return chr(code) if 128 <= code <= 159 else m[0]
+
+    return html.unescape(C1_ENTITY.sub(control, text))
+
+
 def _chained_view(text: str) -> str:
     """Percent-escapes and entities decoded in turn until nothing changes,
     re-normalized after each round, then lookalikes folded: undoes layers
     stacked on each other ("%2569", "ign&#1086;re", "%26%23105;")."""
-    import urllib.parse, html
+    import urllib.parse
     view = text
     for _ in range(MAX_DECODE_ROUNDS):
-        nxt = _base_view(html.unescape(urllib.parse.unquote(view)))
+        nxt = _base_view(_decode_entities(urllib.parse.unquote(view)))
         if nxt == view:
             break
         view = nxt
@@ -394,7 +410,7 @@ def _distinct_views(text: str) -> list[str]:
      10. Percent and entity decoding chained, then lookalikes folded
      11. View 7 with the same chain applied
     """
-    import unicodedata, urllib.parse, html
+    import unicodedata, urllib.parse
 
     base = _base_view(text)
     views = [base]
@@ -409,7 +425,7 @@ def _distinct_views(text: str) -> list[str]:
 
     add_view(base.translate(CONFUSABLES))
     add_view(urllib.parse.unquote(base))
-    add_view(html.unescape(base))
+    add_view(_decode_entities(base))
     add_view(re.sub(r"[*_`~]+", "", base))
 
     compact = re.sub(r"\s", "", text)

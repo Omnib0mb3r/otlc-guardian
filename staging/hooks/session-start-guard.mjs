@@ -45,8 +45,9 @@ const { claudeConfigDir, knownMarketplaces, marketplaceFolder, openDigestCache, 
   readCleared, sessionState, settingsEntries, settingsFiles, writeBaseline } = clearance;
 
 // Time this start may spend judging again what Guardian cleared under
-// older rules; the rest is listed and judged at a later start. Claude Code
-// stops a SessionStart hook after 60 s unless its registration says more.
+// older rules, a check under way included; the rest is listed and judged
+// at a later start. Claude Code stops a SessionStart hook after 60 s
+// unless its registration says more.
 const REJUDGE_BUDGET_MS = 20_000;
 
 let input = "";
@@ -96,7 +97,7 @@ function main(data, notes) {
 
   const deadline = Date.now() + REJUDGE_BUDGET_MS;
   const state = (kind, key, folders) => sessionState(store, kind, key, folders,
-    { digestOf: (f, k) => digests.foldersDigest(f, k), deadline });
+    { digestOf: (f, k) => digests.foldersDigest(f, k), deadline, budgetMs: REJUDGE_BUDGET_MS });
 
   for (const [key, file] of enabledIn) {
     const why = state("plugin", key, pluginFolders(key, projectRoot));

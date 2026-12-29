@@ -449,20 +449,35 @@ const REGEX_AFTER_CHAR = new Set([..."(,=:[!&|?{};+-*%>~^"]);
 const REGEX_AFTER_WORD = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await"]);
 
 function regexMayStart(content, slash) {
+  const wordEndingAt = (end) => {
+    let start = end;
+    while (start > 0 && /[\w$]/.test(content[start - 1])) start -= 1;
+    return content.slice(start, end + 1);
+  };
   let i = slash - 1;
   while (i >= 0 && /\s/.test(content[i])) i -= 1;
-  if (i < 0 || REGEX_AFTER_CHAR.has(content[i])) return true;
-  let start = i;
-  while (start > 0 && /[\w$]/.test(content[start - 1])) start -= 1;
-  return REGEX_AFTER_WORD.has(content.slice(start, i + 1));
+  if (i < 0) return true;
+  // After a value, `!` (TypeScript), `++` and `--` are postfix: a division follows.
+  const doubled = (content[i] === "+" || content[i] === "-") && content[i - 1] === content[i];
+  const operand = content[i] === "!" ? i - 1 : doubled ? i - 2 : -1;
+  if (operand >= 0 && /[\w$)\]]/.test(content[operand]) && !REGEX_AFTER_WORD.has(wordEndingAt(operand))) return false;
+  return REGEX_AFTER_CHAR.has(content[i]) || REGEX_AFTER_WORD.has(wordEndingAt(i));
 }
 
-/** Index just past the regex literal whose opening `/` is at `slash`, or -1 when it is no regex (a line ends first). */
-function regexEnd(content, slash, limit) {
+/**
+ * Index just past the regex literal whose opening `/` is at `slash`, or -1
+ * when it is no regex (a line ends first). `deadEnds` collects the places
+ * (negative inside a character class) from which no regex ends before
+ * `limit`, so a line of unterminated ones is read once, not once each.
+ */
+function regexEnd(content, slash, limit, deadEnds) {
+  const passed = [];
   let inClass = false;
   for (let i = slash + 1; i < limit; i++) {
     const ch = content[i];
-    if (ch === "\n") return -1;
+    const place = inClass ? -i : i;
+    if (ch === "\n" || deadEnds.has(place)) break;
+    passed.push(place);
     if (ch === "\\") { i += 1; continue; }
     if (inClass) {
       if (ch === "]") inClass = false;
@@ -476,6 +491,7 @@ function regexEnd(content, slash, limit) {
       return end;
     }
   }
+  for (const place of passed) deadEnds.add(place);
   return -1;
 }
 
@@ -483,9 +499,10 @@ function regexEnd(content, slash, limit) {
  * When a comment, string, template literal or regex literal starts at
  * `i`, the index just past it (at most `limit`); otherwise -1. The block
  * and argument readers skip these, so a brace, parenthesis, quote or `//`
- * inside one is not read as code.
+ * inside one is not read as code. `deadEnds` is one set for a whole read
+ * of `content` up to `limit` (see regexEnd()).
  */
-function skipNonCode(content, i, limit) {
+function skipNonCode(content, i, limit, deadEnds) {
   const ch = content[i];
   const next = content[i + 1];
   if (ch === "/" && next === "/") {
@@ -505,7 +522,7 @@ function skipNonCode(content, i, limit) {
     }
     return limit;
   }
-  if (ch === "/" && next !== ">" && regexMayStart(content, i)) return regexEnd(content, i, limit);
+  if (ch === "/" && next !== ">" && regexMayStart(content, i)) return regexEnd(content, i, limit, deadEnds);
   return -1;
 }
 
@@ -517,9 +534,10 @@ function skipNonCode(content, i, limit) {
 function closingBracket(content, open, limit) {
   const opener = content[open];
   const closer = opener === "{" ? "}" : ")";
+  const deadEnds = new Set();
   let depth = 0;
   for (let i = open; i < limit;) {
-    const skipped = skipNonCode(content, i, limit);
+    const skipped = skipNonCode(content, i, limit, deadEnds);
     if (skipped !== -1) {
       i = skipped;
       continue;
@@ -1303,7 +1321,9 @@ function checkPyMissingObjectAuthz(content) {
 // order. Each value carries the request keys it was built from
 // ("params.name"). A containment check clears the keys it looks at, on
 // the branch where it held, so a check on one value never covers another.
-// A file call whose path still holds a live key is a finding.
+// A file call whose path still holds a live key is a finding. A slice, a
+// list item and a computed key get a key of their own under the parent's
+// ("params.name.~slice(-4)"), so a check on a part never covers the rest.
 //
 // A value survives member access, string building and the calls that build
 // a path or a string. The result of any other call does not hold it, so
@@ -1325,8 +1345,11 @@ function checkPyMissingObjectAuthz(content) {
  */
 const pathValue = (keys = [], kind = "text", extra = {}) => ({ keys: new Set(keys), kind, ...extra });
 const NO_VALUE = pathValue();
-const isPathText = (value) => value.kind === "text" || value.kind === "data";
 const holdsKeys = (value) => value.keys.size > 0;
+// `segments` are the parts between separators: none leads anywhere alone.
+const isPathText = (value) => (value.kind === "text" || value.kind === "data") && !value.segments;
+/** A part of a value, under a key of its own. */
+const partOf = (value, name) => ({ ...value, keys: new Set([...value.keys].map((key) => `${key}.~${name}`)), checks: undefined });
 
 const JS_PATH_READS = new Set(["readFile", "readFileSync", "createReadStream", "readdir", "readdirSync", "readlink", "readlinkSync",
   "open", "openSync", "opendir", "stat", "statSync", "lstat", "lstatSync", "access", "accessSync", "realpath", "realpathSync",
@@ -1353,11 +1376,12 @@ const JS_FLOW = {
   fileNames: ["originalname", "name"],
   fileMeta: ["path", "filename", "buffer", "size", "mimetype", "destination", "data", "stream", "encoding", "fieldname", "tempFilePath", "md5"],
   pass: new Set(["join", "resolve", "normalize", "dirname", "String", "decodeURIComponent", "decodeURI", "URL", "URLSearchParams",
-    "fileURLToPath", "concat", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "slice", "substring", "substr", "toString",
-    "realpath", "realpathSync"]),
+    "fileURLToPath", "concat", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toString", "realpath", "realpathSync"]),
   resolvers: new Set(["join", "resolve", "normalize", "realpath", "realpathSync"]),
+  slicers: new Set(["slice", "substring", "substr", "charAt", "at"]),
   same: new Set(["values", "flat", "from", "filter", "reverse"]),
   relative: "relative",
+  normalize: "normalize",
 };
 const PY_FLOW = {
   or: ["or"], and: ["and"], not: ["not"],
@@ -1373,8 +1397,10 @@ const PY_FLOW = {
     "rstrip", "lower", "upper", "unquote", "unquote_plus", "normpath", "abspath", "realpath", "expanduser", "resolve", "absolute",
     "with_suffix", "dirname", "commonpath"]),
   resolvers: new Set(["resolve", "abspath", "realpath", "normpath"]),
+  slicers: new Set(),
   same: new Set(["values", "enumerate", "list", "sorted", "reversed"]),
   relative: "relpath",
+  normalize: "normpath",
 };
 // Reading a key out of a request mapping.
 const PATH_KEY_READS = new Set(["get", "getAll", "getlist", "pop"]);
@@ -1408,6 +1434,7 @@ function pairBrackets(tokens) {
  */
 function jsTokens(src) {
   const tokens = [];
+  const deadEnds = new Set();
   let nl = false;
   const push = (k, v) => {
     tokens.push({ k, v, nl });
@@ -1424,9 +1451,13 @@ function jsTokens(src) {
       push("p", "(");
       push("s", "");
       i += 1;
+      let closes = true;
       while (i < src.length && src[i] !== "`") {
-        const end = src.startsWith("${", i) ? closingBracket(src, i + 1, src.length) : -1;
+        const opens = closes && src.startsWith("${", i);
+        const end = opens ? closingBracket(src, i + 1, src.length) : -1;
         if (end === -1) {
+          // One `${` that never closes leaves the rest of the template as text.
+          if (opens) closes = false;
           i += src[i] === "\\" ? 2 : 1;
           continue;
         }
@@ -1440,7 +1471,7 @@ function jsTokens(src) {
       i += 1;
       continue;
     }
-    const skipped = skipNonCode(src, i, src.length);
+    const skipped = skipNonCode(src, i, src.length, deadEnds);
     if (skipped !== -1) {
       const comment = ch === "/" && (src[i + 1] === "/" || src[i + 1] === "*");
       if (comment) nl = nl || src.slice(i, skipped).includes("\n");
@@ -1547,27 +1578,72 @@ function pyTokens(src) {
   return tokens;
 }
 
+const REGEX_CLASS = /\[(?:\\.|[^\]\\])*\]/g;
+
+/** Whether a character class of a regex matches "/". */
+function classMatchesSlash(cls) {
+  const negated = cls[1] === "^";
+  const items = cls.slice(negated ? 2 : 1, -1).match(/\\?[\s\S]/g) ?? [];
+  let found = false;
+  for (let n = 0; n < items.length; n++) {
+    if (/^\\[sdwSDW]$/.test(items[n])) {
+      found = found || /[SDW]/.test(items[n]);
+      continue;
+    }
+    const range = items[n + 1] === "-" && items[n + 2] !== undefined && !/^\\[sdwSDW]$/.test(items[n + 2]);
+    const last = range ? items[n + 2] : items[n];
+    found = found || (items[n].at(-1) <= "/" && last.at(-1) >= "/");
+    if (range) n += 2;
+  }
+  return found !== negated;
+}
+
+/** The alternatives of a regex source, read through one group around all of it. */
+function regexAlternatives(text) {
+  const parts = [""];
+  let depth = 0;
+  for (const [item] of text.matchAll(/\\.|\[(?:\\.|[^\]\\])*\]|[\s\S]/g)) {
+    if (item === "(") depth += 1;
+    if (item === ")") depth -= 1;
+    if (item === "|" && depth === 0) parts.push("");
+    else parts[parts.length - 1] += item;
+  }
+  const group = parts.length === 1 ? /^\((?:\?:)?((?:\\.|\[(?:\\.|[^\]\\])*\]|[^()\\[])*)\)$/.exec(text) : null;
+  return group ? regexAlternatives(group[1]) : parts;
+}
+
+// ".." on its own or between separators: `\.\.`, `(^|[/\\])\.\.([/\\]|$)`.
+const REGEX_DOTS = /^(?:\((?:\?:)?\^\|S\))?\\\.(?:\\\.|\{2,?\})\+?(?:S|\((?:\?:)?(?:S|\$)(?:\|(?:S|\$))*\))?$/;
+
 /**
  * What a match of the regex source `text` says about a path: "contains"
- * (the whole value is plain characters), "refuses" (it holds a separator,
- * ".." or a character outside a plain set), or null.
+ * (the whole value is plain characters), "refuses" (some alternative
+ * matches any separator or any ".."), or null. `whole` marks a match of
+ * the whole value, `start` one that begins at its start.
  */
-function pathPatternVerdict(text, whole = false) {
-  const CLASS = /\[(?:\\.|[^\]\\])*\]/g;
-  const classes = text.match(CLASS) ?? [];
-  const outside = text.replace(CLASS, "");
-  const slash = (s) => /\/|\\\\/.test(s);
-  const negated = (c) => c.startsWith("[^");
-  // `[^\w-]` matches a separator, and so does `[/\\]`.
-  const matchesSlash = slash(outside) || classes.some((c) => negated(c) !== slash(c));
-  if (whole || (/^\^/.test(text) && /(?:\$|\\Z)$/.test(text))) {
-    return matchesSlash || /(?<!\\)\.|\\[SDW]/.test(outside) ? null : "contains";
-  }
-  return matchesSlash || /\\\.\\\./.test(outside) ? "refuses" : null;
+function pathPatternVerdict(text, { whole = false, start = false, multiline = false } = {}) {
+  const alternatives = regexAlternatives(text);
+  const plain = (alt) => {
+    if (!whole && !((start || alt.startsWith("^")) && /(?:\$|\\Z)$/.test(alt))) return false;
+    const outside = alt.replace(REGEX_CLASS, "");
+    return !/(?<!\\)\.|\\[SDW]|\//.test(outside) && !(alt.match(REGEX_CLASS) ?? []).some(classMatchesSlash);
+  };
+  if (!multiline && alternatives.every(plain)) return "contains";
+  if (whole || start) return null;
+  const refuses = (alt) => {
+    if (/^\\?\/$/.test(alt)) return true;
+    if (/^\[(?:\\.|[^\]\\])*\]\+?$/.test(alt)) return classMatchesSlash(alt.replace(/\+$/, ""));
+    return REGEX_DOTS.test(alt.replace(REGEX_CLASS, (cls) => (classMatchesSlash(cls) ? "S" : "?")).replace(/\\?\/|\\\\/g, "S"));
+  };
+  return alternatives.some(refuses) ? "refuses" : null;
 }
 
 /** Whether taking out every match of the regex source `text` leaves no "/". */
-const stripsSeparators = (text) => /^(?:\[\^(?:\\.|[^\]\\/])*\]|\[(?!\^)[^\]]*\/[^\]]*\]|\\?\/)[+*]?$/.test(text);
+function stripsSeparators(text) {
+  if (/^\\?\/[+*]?$/.test(text)) return true;
+  const cls = /^(\[(?:\\.|[^\]\\])*\])[+*]?$/.exec(text)?.[1];
+  return cls !== undefined && classMatchesSlash(cls);
+}
 
 const regexBody = (literal) => literal.replace(/^\//, "").replace(/\/[a-z]*$/i, "");
 const NO_CHECKS = { yes: [], no: [] };
@@ -1622,10 +1698,12 @@ class PathFlow {
     return { ...first, checks: undefined, keys: new Set(held.flatMap((v) => [...v.keys])), resolved: held.every((v) => v.resolved) };
   }
 
-  /** Text built from several values. */
-  union(values) {
+  /** Text built from `values`; `joined` when it is built from more than one. */
+  union(values, joined = values.length > 1) {
     const held = values.filter((v) => holdsKeys(v) && isPathText(v));
-    return held.length === 0 ? NO_VALUE : pathValue(held.flatMap((v) => [...v.keys]), "text", { resolved: held.every((v) => v.resolved) });
+    if (held.length === 0) return NO_VALUE;
+    return pathValue(held.flatMap((v) => [...v.keys]), "text",
+      { resolved: held.every((v) => v.resolved), joined: joined || held.some((v) => v.joined) });
   }
 
   // --- Tokens ---
@@ -1641,6 +1719,8 @@ class PathFlow {
     }
     return -1;
   }
+
+  text(i, j) { return this.t.slice(i, j).map((t) => t.v).join(""); }
 
   findToken(i, j, value) { return this.find(i, j, (v) => v === value); }
 
@@ -1664,7 +1744,7 @@ class PathFlow {
     if (i >= j) return NO_VALUE;
     if (this.functionAt(i, j)) return this.runFunction(i, j, s, NO_VALUE);
 
-    const assign = this.find(i, j, (v) => ["=", "+=", "??=", "||=", ":="].includes(v));
+    const assign = this.find(i, j, (v) => ["=", "+=", "??=", "||=", ":="].includes(v) || (this.py && v === "/="));
     if (assign > i) {
       const right = this.eval(assign + 1, j, s);
       const value = this.is(assign, "=", ":=") ? right : this.union([this.eval(i, assign, s), right]);
@@ -1782,7 +1862,7 @@ class PathFlow {
         // A plain `name(...)` has no receiver.
         const receiver = base.k === "w" && names.length === 1 ? NO_VALUE : value;
         const args = this.split(n + 1, this.t[n].m, ",").map(([a, b]) => this.argument(a, b, receiver, s));
-        last = { name: names[names.length - 1] ?? "", names: [...names], args, receiver, base };
+        last = { name: names[names.length - 1] ?? "", names: [...names], args, receiver, at: i, text: this.text(n + 1, this.t[n].m) };
         value = this.call(last, s);
         if (last.name === "require" && /^(?:node:)?fs(?:\/promises)?$/.test(args[0]?.text ?? "")) names = ["fs"];
         n = this.t[n].m + 1;
@@ -1807,11 +1887,18 @@ class PathFlow {
     return { i, j, keyword, callback, text: literal?.v ?? null, regex: literal?.k === "r", value };
   }
 
-  /** One item of a collection. */
-  each(value) { return value.kind === "files" ? { ...value, kind: "file" } : value; }
+  /** One item of a collection, named by how it is reached. */
+  item(value, name) {
+    if (value.segments) return NO_VALUE;
+    if (!holdsKeys(value) || !["text", "data", "files"].includes(value.kind)) return value;
+    return { ...partOf(value, name), kind: value.kind === "files" ? "file" : value.kind };
+  }
+
+  /** Whichever item of a collection a loop or a callback is at. */
+  each(value) { return this.item(value, "*"); }
 
   member(value, name) {
-    if (!holdsKeys(value)) return NO_VALUE;
+    if (!holdsKeys(value) || value.segments) return NO_VALUE;
     const extend = (kind) => pathValue([...value.keys].map((key) => `${key}.${name}`), kind);
     switch (value.kind) {
       case "request":
@@ -1829,6 +1916,8 @@ class PathFlow {
         return name === "length" ? NO_VALUE : extend("data");
       default:
         if (name === "searchParams") return { ...value, kind: "data" };
+        if (this.py && name === "parts") return { ...value, segments: true };
+        if (this.py && name === "parents") return { ...value, parents: value.resolved === true };
         // A URL's pathname has no "..", and the last part of a pathlib path no separator.
         return (this.py ? ["name", "stem", "suffix", "suffixes"] : ["length", "pathname"]).includes(name) ? NO_VALUE : value;
     }
@@ -1839,7 +1928,7 @@ class PathFlow {
     if (!holdsKeys(value)) return NO_VALUE;
     const literal = j - i === 1 ? this.t[i] : null;
     if (value.parts) return literal?.v === "0" ? { ...value, parts: false } : NO_VALUE;
-    return literal?.k === "s" ? this.member(value, literal.v) : this.each(value);
+    return literal?.k === "s" ? this.member(value, literal.v) : this.item(value, `[${this.text(i, j)}]`);
   }
 
   call(c, s) {
@@ -1852,28 +1941,38 @@ class PathFlow {
       return pathValue([first?.text ? `${part}.${first.text}` : part], "data");
     }
     if (PATH_KEY_READS.has(name) && holdsKeys(receiver) && ["data", "file", "files"].includes(receiver.kind) && !receiver.parts) {
-      return first?.text ? this.member(receiver, first.text) : this.each(receiver);
+      return first?.text ? this.member(receiver, first.text) : this.item(receiver, `[${c.text}]`);
     }
-    const all = [receiver, ...args.map((a) => a.value)];
+    const all = [receiver, ...args.map((a) => a.value)].filter((v) => !v.segments);
     const given = all.find(holdsKeys);
     if (!given) return NO_VALUE;
+    if (lang.slicers.has(name)) return holdsKeys(receiver) ? partOf(receiver, `${name}(${c.text})`) : NO_VALUE;
+    if (name === "filter" && first?.callback) {
+      // What the callback lets through has passed its check.
+      const item = this.each(receiver);
+      const kept = new Set(this.callbackChecks(first, item, s).yes.map((check) => check.key));
+      return [...item.keys].every((key) => kept.has(key)) ? NO_VALUE : receiver;
+    }
     if (lang.same.has(name)) return given;
     if (name === lang.relative) return { ...this.union(all), relative: true };
     if (name === "replace" || name === "replaceAll") {
       const every = this.py || name === "replaceAll" || (first?.regex && /\/[a-z]*g[a-z]*$/.test(first.text));
       const pattern = first?.regex ? regexBody(first.text) : first?.text;
-      return every && pattern && stripsSeparators(pattern) ? NO_VALUE : this.union([receiver]);
+      if (every && pattern && stripsSeparators(pattern)) return NO_VALUE;
+      // normalize() moves every ".." to the front, so taking them off there is enough.
+      return receiver.normalized && /^\^.*\\\.\\\./.test(pattern ?? "") ? NO_VALUE : this.union([receiver]);
     }
     if (name === "sub" && names[0] === "re") return stripsSeparators(first?.text ?? "") ? NO_VALUE : this.union([args[2]?.value ?? NO_VALUE]);
     if (/^(?:r?split|r?partition|splitext)$/.test(name)) {
-      // Split on a separator, no part leads anywhere; split on anything else, the first part still can.
+      // Split on anything but a separator, the first part can still hold one.
       const onSeparator = names.includes("path") ? name === "split" : /[/\\]/.test(first?.text ?? "") || (first && this.is(first.j - 1, "sep"));
-      return onSeparator ? NO_VALUE : { ...this.union(all), parts: true };
+      return onSeparator ? { ...this.union(all), segments: true } : { ...partOf(this.union(all), `${name}(${c.text})`), parts: true };
     }
     if (name === "shift" && receiver.parts) return { ...receiver, parts: false };
     if (!lang.pass.has(name)) return NO_VALUE;
-    const value = this.union(all);
-    return holdsKeys(value) && lang.resolvers.has(name) ? { ...value, resolved: true } : value;
+    const value = this.union(all, args.length + (holdsKeys(receiver) ? 1 : 0) > 1);
+    if (!holdsKeys(value) || !lang.resolvers.has(name)) return value;
+    return { ...value, resolved: true, normalized: name === lang.normalize && !value.joined };
   }
 
   // --- File calls ---
@@ -1976,7 +2075,8 @@ class PathFlow {
     if (op === "in" || op === "not in") {
       const literal = at === i + 1 && this.t[i].k === "s" ? this.t[i].v : null;
       let found = NO_CHECKS;
-      if (literal !== null) found = PATH_REFUSED_TEXT.test(literal) ? { yes: [], no: keyChecks(right) } : NO_CHECKS;
+      if (literal !== null || left.refused) found = left.refused || PATH_REFUSED_TEXT.test(literal) ? { yes: [], no: keyChecks(right) } : NO_CHECKS;
+      else if (right.parents) found = holdsKeys(left) ? NO_CHECKS : { yes: keyChecks(right), no: [] };
       else if (!holdsKeys(right)) found = { yes: keyChecks(left), no: [] };
       return op === "in" ? found : flipChecks(found);
     }
@@ -2000,34 +2100,70 @@ class PathFlow {
     return op === "==" ? equal : flipChecks(equal);
   }
 
-  callChecks({ name, names, args, receiver, base }, s) {
+  /** The checks a callback with an expression for a body makes on the item it is given. */
+  callbackChecks(callback, item, s) {
+    const { params, body } = this.functionAt(callback.i, callback.j);
+    if (!body) return NO_CHECKS;
+    const inner = PathFlow.fork(s);
+    const [first] = this.split(...params, ",");
+    if (first) this.bind(...first, item, inner);
+    return this.checks(...body, inner);
+  }
+
+  /** What a test on some item (or on `every` one) proves about the collection the items come from. */
+  collectionChecks({ yes, no }, item, collection, every) {
+    const proves = (checks) => item.refused || (holdsKeys(item) && [...item.keys].every((key) => checks.some((c) => c.key === key)));
+    const others = (checks) => checks.filter((c) => !item.keys.has(c.key));
+    if (every) return { yes: [...others(yes), ...(proves(yes) ? keyChecks(collection) : [])], no: [] };
+    return { yes: others(yes), no: item.refused ? no : proves(no) ? keyChecks(collection, no.some((c) => c.guard && item.keys.has(c.key))) : [] };
+  }
+
+  /** An item of a literal list such as ["..", "/"], when one of its texts is refused; otherwise null. */
+  refusedItem(i) {
+    if (this.t[i]?.m === undefined || !this.is(i, "[", "(", "{")) return null;
+    const texts = this.split(i + 1, this.t[i].m, ",").map(([a, b]) => (b - a === 1 && this.t[a].k === "s" ? this.t[a].v : null));
+    return texts.every((v) => v !== null) && texts.some((v) => PATH_REFUSED_TEXT.test(v)) ? { ...NO_VALUE, refused: true } : null;
+  }
+
+  callChecks({ name, names, args, receiver, at }, s) {
+    const base = this.t[at];
     const given = args.map((a) => a.value).filter(holdsKeys);
     const givenKeys = given.flatMap((v) => keyChecks(v));
     if (/^(?:startsWith|startswith|is_relative_to)$/.test(name)) {
-      if (receiver.relative) return { yes: [], no: keyChecks(receiver) };
+      const text = args[0]?.text ?? "";
+      if (receiver.relative || (receiver.normalized && text.startsWith(".."))) return { yes: [], no: keyChecks(receiver) };
+      if (PATH_REFUSED_TEXT.test(text)) return NO_CHECKS;
       return receiver.resolved ? { yes: keyChecks(receiver), no: [] } : NO_CHECKS;
     }
     if (/^(?:includes|has|contains|hasOwn|hasOwnProperty)$/.test(name)) {
       if (given.length > 0) return holdsKeys(receiver) ? NO_CHECKS : { yes: givenKeys, no: [] };
-      return PATH_REFUSED_TEXT.test(args[0]?.text ?? "") ? { yes: [], no: keyChecks(receiver) } : NO_CHECKS;
+      return args[0]?.value.refused || PATH_REFUSED_TEXT.test(args[0]?.text ?? "") ? { yes: [], no: keyChecks(receiver) } : NO_CHECKS;
     }
-    if ((name === "some" || name === "find") && args[0]?.callback) {
-      const { body } = this.functionAt(args[0].i, args[0].j);
-      return body ? { yes: this.readChecks(...body, s).yes, no: [] } : NO_CHECKS;
+    if (["some", "find", "every"].includes(name) && args[0]?.callback) {
+      const item = (names.length === 1 && this.refusedItem(at)) || this.each(receiver);
+      return this.collectionChecks(this.callbackChecks(args[0], item, s), item, receiver, name === "every");
     }
-    if (this.py && (name === "next" || name === "any") && args[0]) {
-      // `next((s for s in SHOTS if s.key == key), None)`: the test after `if`, or the item any() reads.
+    if (this.py && ["next", "any", "all"].includes(name) && args[0]) {
+      // `next((s for s in SHOTS if s.key == key), None)`: the test after `if`, or the item any() and all() read.
       const [from, to] = this.is(args[0].i, "(") ? [args[0].i + 1, this.t[args[0].i].m] : [args[0].i, args[0].j];
       const [loop, filter] = [this.findToken(from, to, "for"), this.findToken(from, to, "if")];
-      if (loop === -1) return NO_CHECKS;
-      const test = filter > loop ? [filter + 1, to] : name === "any" ? [from, loop] : null;
-      return test ? { yes: this.readChecks(...test, s).yes, no: [] } : NO_CHECKS;
+      const source = loop === -1 ? -1 : this.findToken(loop, to, "in");
+      const test = filter > loop ? [filter + 1, to] : name === "next" ? null : [from, loop];
+      if (source === -1 || !test) return NO_CHECKS;
+      const collection = this.eval(source + 1, filter > loop ? filter : to, s);
+      const item = this.refusedItem(source + 1) ?? this.each(collection);
+      const inner = PathFlow.fork(s);
+      for (const [a, b] of this.split(loop + 1, source, ",")) this.bind(a, b, item, inner);
+      return this.collectionChecks(this.readChecks(...test, inner), item, collection, name === "all");
     }
     const pattern = /^(?:test|match|exec|fullmatch|search)$/.test(name) && (base.k === "r" ? base : args[0]?.text ? { k: args[0].regex ? "r" : "s", v: args[0].text } : null);
     if (pattern) {
-      const text = pattern.k === "r" ? regexBody(pattern.v) : pattern.v;
-      // Python's match() is anchored at the start.
-      const verdict = pathPatternVerdict(this.py && name === "match" ? `^${text.replace(/^\^/, "")}` : text, name === "fullmatch");
+      const verdict = pathPatternVerdict(pattern.k === "r" ? regexBody(pattern.v) : pattern.v, {
+        whole: name === "fullmatch",
+        // Python's match() is anchored at the start.
+        start: this.py && name === "match",
+        multiline: pattern.k === "r" ? /\/[a-z]*m[a-z]*$/.test(pattern.v) : args.some((a) => /\bre\.(?:M|MULTILINE)\b/.test(this.text(a.i, a.j))),
+      });
       const keys = [...keyChecks(receiver), ...givenKeys];
       return { yes: verdict === "contains" ? keys : [], no: verdict === "refuses" ? keys : [] };
     }
@@ -2091,10 +2227,10 @@ class PathFlow {
   /** Item `n` of a value that is unpacked: only the first part of a split still leads anywhere. */
   element(value, n) {
     if (value.parts) return n === 0 ? { ...value, parts: false } : NO_VALUE;
-    return this.each(value);
+    return this.item(value, `[${n}]`);
   }
 
-  // --- Statements: each reader returns whether the code always leaves ---
+  // --- Statements: each reader returns whether the code always leaves: true, or "break" for a break ---
 
   /** Follow an if: `yes` and `no` read the branches in the state given to them. */
   branch(cond, s, yes, no) {
@@ -2105,7 +2241,7 @@ class PathFlow {
     const yesLeaves = yes(a);
     this.clear(b, checks.no, yesLeaves);
     const noLeaves = no(b);
-    if (yesLeaves && noLeaves) return true;
+    if (yesLeaves && noLeaves) return yesLeaves === "break" ? yesLeaves : noLeaves;
     if (noLeaves) this.clear(a, checks.yes, true);
     if (yesLeaves || noLeaves) Object.assign(s, yesLeaves ? b : a);
     else this.join(s, a, b);
@@ -2129,7 +2265,7 @@ class PathFlow {
   block(i, j, s) {
     for (let n = i; n < j;) {
       const [next, leaves] = this.statement(n, j, s);
-      if (leaves) return true;
+      if (leaves) return leaves;
       n = Math.max(next, n + 1);
     }
     return false;
@@ -2152,7 +2288,7 @@ class PathFlow {
       return [end, false];
     }
     const end = this.statementEnd(i, j);
-    if (this.is(i, "break", "continue")) return [end, true];
+    if (this.is(i, "break", "continue")) return [end, this.is(i, "break") ? "break" : true];
     if (this.is(i, "const", "let", "var")) {
       for (const [a, b] of this.split(i + 1, end, ",")) {
         const equals = this.findToken(a, b, "=");
@@ -2216,7 +2352,11 @@ class PathFlow {
     return [n, leaves];
   }
 
-  /** Each case is code that may run; in a `case` the switched value equals a name the code spells out. */
+  /**
+   * Each case is read in the state the switch starts in, joined with the
+   * case that falls through to it; in a `case` the switched value equals a
+   * name the code spells out. What leaves for good does not reach the end.
+   */
   switchStatement(i, s) {
     const open = this.t[i + 1].m + 1;
     const close = this.t[open]?.m;
@@ -2227,15 +2367,22 @@ class PathFlow {
       if (this.is(n, "case", "default")) labels.push(n);
       if (this.t[n].m > n) n = this.t[n].m;
     }
+    const ends = labels.some((n) => this.is(n, "default")) ? [] : [PathFlow.fork(s)];
+    let above = null;
     labels.forEach((label, n) => {
-      const start = this.findToken(label, close, ":") + 1;
-      const end = labels[n + 1] ?? close;
-      const last = this.is(end - 1, ";") ? end - 2 : end - 1;
-      this.maybe(s, (inner) => {
-        if (this.is(label, "case")) this.clear(inner, keyChecks(value), false);
-        return this.block(start, end, inner) && !this.is(last, "break");
-      });
+      const inner = PathFlow.fork(s);
+      if (this.is(label, "case")) this.clear(inner, keyChecks(value), false);
+      if (above) this.join(inner, inner, above);
+      const leaves = this.block(this.findToken(label, close, ":") + 1, labels[n + 1] ?? close, inner);
+      above = leaves ? null : inner;
+      if (leaves === "break") ends.push(inner);
     });
+    if (above) ends.push(above);
+    if (ends.length === 0) return [close + 1, true];
+    Object.assign(s, ends.reduce((a, b) => {
+      this.join(a, a, b);
+      return a;
+    }));
     return [close + 1, false];
   }
 
