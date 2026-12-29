@@ -3757,28 +3757,37 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
     }));
   }
   // BUG-132 (third re-probe R6): text that only names the folder is no
-  // write to it. A message is never a path; other text asks, as a guarded
-  // name in the project does, and is never an unapprovable deny.
+  // write to it. Every write and delete target is resolved and outside
+  // the folder, so the command is silent in every mode.
   for (const command of [
     "git commit -m \"docs: explain ~/.claude/otlc-guardian/cleared.json\"",
     "git commit -m \"docs: the .claude/otlc-guardian folder\"",
-  ]) {
-    test(`BUG-132: silent: ${command}`, () => withHome((w) => expectSilent(bash(w, command))));
-  }
-  for (const command of [
     "echo \"Records live in ~/.claude/otlc-guardian/cleared.json\" >> README.md",
     "sed -i \"s#old/cleared.json#.claude/otlc-guardian/cleared.json#\" docs/a.md",
     "git log --grep \".claude/otlc-guardian\" > notes/log.txt",
   ]) {
-    stagedOnly(`BUG-132: asks, not denied, in default mode: ${command}`, () => withHome((w) => {
+    test(`BUG-132: silent: ${command}`, () => withHome((w) => expectSilent(bash(w, command))));
+    test(`BUG-132: silent in bypass mode: ${command}`, () => withHome((w) => expectSilent(bash(w, command, "bypassPermissions"))));
+  }
+  // A target the reader cannot resolve asks (denied in bypass mode).
+  for (const command of [
+    "echo \"Records live in ~/.claude/otlc-guardian/cleared.json\" >> \"$OUT\"",
+    "node tools/sync.js ~/.claude/otlc-guardian/cleared.json",
+    "sed -i \"s#x#y#w ~/.claude/otlc-guardian/cleared.json\" docs/a.md",
+    "node -e \"require('fs').writeFileSync(process.env.HOME + '/.claude/otlc-guardian/cleared.json', '{}')\"",
+  ]) {
+    stagedOnly(`BUG-132: asks where a target is not resolved: ${command}`, () => withHome((w) => {
       const out = bash(w, command);
       assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+      assert.equal(decisionOf(bash(w, command, "bypassPermissions")), "deny");
     }));
   }
   for (const command of [
     "cd ~/.claude/otlc-guardian && echo '{}' > cleared.json",
     "cd ~/.claude/otlc-guardian && python -c \"open('cleared.json','w')\"",
     "git commit -m \"docs\" && rm -f ~/.claude/otlc-guardian/digests.json",
+    "echo '{}' > ~/.claude/otlc-guardian/new.json",
+    "echo \"Records live in ~/.claude/otlc-guardian\" >> ~/.claude/otlc-guardian/README.md",
   ]) {
     stagedOnly(`BUG-132: a real write still denied in default mode: ${command}`, () => withHome((w) => {
       const out = bash(w, command);
@@ -3805,12 +3814,17 @@ describe("PreToolUse hook - the plugin hooks and the clearance record are guarde
   for (const command of [
     "echo '{}' > ~/.claude/otlc-guardian/digests.json",
     "cp /tmp/forged.json ~/.claude/otlc-guardian/digests.json",
-    "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/digests.json','{}')\"",
   ]) {
     stagedOnly(`denies: ${command}`, () => withHome((w) => {
       assert.equal(decisionOf(bash(w, command)), "deny");
     }));
   }
+  // Inline code: the reader cannot resolve where it writes, so the name asks (BUG-132).
+  stagedOnly("asks, and is denied in bypass mode: node -e writing the digest cache through os.homedir()", () => withHome((w) => {
+    const command = "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.claude/otlc-guardian/digests.json','{}')\"";
+    assert.equal(decisionOf(bash(w, command)), "ask");
+    assert.equal(decisionOf(bash(w, command, "bypassPermissions")), "deny");
+  }));
 
   // A removed or forged notice hides a refusal from the session it was
   // kept out of: a person confirms any change there.
