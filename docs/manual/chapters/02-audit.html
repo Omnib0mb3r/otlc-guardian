@@ -1,4 +1,4 @@
-<section class="chapter" id="ch-audit" data-num="02" data-title="The audit engine" data-blurb="security/03-audit.js: a static scan of a project's source against 48 rules, run by people, agents and CI before code is committed or shipped.">
+<section class="chapter" id="ch-audit" data-num="02" data-title="The audit engine" data-blurb="security/03-audit.js: a static scan of a project's source against 50 rules, run by people, agents and CI before code is committed or shipped.">
 
 <h3 id="au-what">What the audit is and is not</h3>
 <p><code>security/03-audit.js</code> is a standalone Node script (ESM, no dependencies beyond <code>fs</code> and <code>path</code>). It walks a directory, reads source files as text and reports places where the code matches a known bad shape: a hardcoded key, a silent <code>catch</code>, SQL built by concatenation, a route handler that writes to the database without checking who is calling, and so on. It is a review and CI tool. It runs once, prints a report, and exits.</p>
@@ -117,7 +117,7 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <p>This is <code>node security/03-audit.js .</code> run from the Guardian repo root on 2026-11-10 (HEAD <code>0fa32ce</code>, with this manual's untracked <code>docs/manual/</code> present). The engine prints a long dash (U+2014) after "AUDIT COMPLETE" and inside many rule descriptions; the manual build rejects that character, so it is shown here as a hyphen. Nothing else is changed.</p>
 <pre><code>🔍 [OTLC GUARDIAN] SAFETY AUDIT STARTING
     Target  : /path/to/otlc-guardian
-    Rules   : 37 pattern · 7 analyzer · 4 project
+    Rules   : 37 pattern · 9 analyzer · 4 project
     Files   : 21 scanned
     Exempt  : 7 (0 marker, 7 allowlist)
     [allowlist] bin/guardian.js, security/02-code-security.js, security/03-audit.js, security/04-sql-guard.js, tests/audit.test.js, tests/injection-guard.test.js, tests/sql-guard.test.js
@@ -140,7 +140,7 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <pre><code>🔍 [OTLC GUARDIAN] SAFETY AUDIT STARTING
     Target  : /path/to/otlc-guardian/security
     Project : /path/to/otlc-guardian
-    Rules   : 37 pattern · 7 analyzer · 4 project
+    Rules   : 37 pattern · 9 analyzer · 4 project
     Files   : 5 scanned
     Exempt  : 3 (0 marker, 3 allowlist)
     [allowlist] 02-code-security.js, 03-audit.js, 04-sql-guard.js
@@ -228,13 +228,13 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <tr><td><code>/[\/\\]test[_-][^\/\\]+$/i</code></td><td><code>test_*.py</code>, <code>test-*.js</code></td></tr>
 <tr><td><code>/[_-]test\.[a-z]+$/i</code></td><td><code>*_test.py</code>, <code>*-test.js</code></td></tr>
 </tbody></table></div>
-<p><code>excludedByRule()</code> tests the patterns against the path inside the project, with a leading <code>/</code> (<code>/src/a.test.js</code>), so a <code>tests/</code> folder at the project root matches. The <code>[\/\\]</code> class makes the directory forms work with Windows backslashes. Rules that apply the exclusion: SEC-006, CFG-001, CFG-002, CFG-003, ERR-003, INJ-002, AUTHZ-001 to AUTHZ-005, AUTHZ-011, AUTHZ-013, VAL-001, VAL-002, WEB-001, TS-001. Every other rule, including all hardcoded-key rules, fires in tests too. Folders above the project root do not count: before the fix the absolute path was tested, so a project under a folder called <code>test</code>, <code>tests</code> or <code>spec</code> lost these rules on every file (BUG-052, fixed 2026-11-10).</p>
+<p><code>excludedByRule()</code> tests the patterns against the path inside the project, with a leading <code>/</code> (<code>/src/a.test.js</code>), so a <code>tests/</code> folder at the project root matches. The <code>[\/\\]</code> class makes the directory forms work with Windows backslashes. Rules that apply the exclusion: SEC-006, CFG-001, CFG-002, CFG-003, ERR-003, INJ-002, AUTHZ-001 to AUTHZ-005, AUTHZ-011, AUTHZ-013, VAL-001, VAL-002, PATH-001, PATH-011, WEB-001, TS-001. Every other rule, including all hardcoded-key rules, fires in tests too. Folders above the project root do not count: before the fix the absolute path was tested, so a project under a folder called <code>test</code>, <code>tests</code> or <code>spec</code> lost these rules on every file (BUG-052, fixed 2026-11-10).</p>
 
 <h3 id="au-kinds">The three rule kinds</h3>
 <p>Every entry in <code>AUDIT_RULES</code> has <code>id</code>, <code>category</code>, <code>severity</code>, <code>description</code> and <code>fileTypes</code>. Which of three further fields it sets decides its kind, and <code>runAudit()</code> runs the kinds as three separate loops. The status line counts them the same way: <code>filter((r) =&gt; r.pattern)</code>, <code>r.fileCheckFn</code>, <code>r.checkFn</code>.</p>
 <div class="tbl"><table><thead><tr><th>Kind</th><th>Field</th><th>Runs as</th><th>Output</th></tr></thead><tbody>
 <tr><td>pattern (37)</td><td><code>pattern: RegExp</code></td><td><code>scanFile(file, rule, scanContext)</code> on every non-exempt file whose extension is in <code>fileTypes</code>. Default is line by line with <code>pattern.test(line)</code>; a line that also matches any <code>excludeLinePatterns</code> entry is dropped. With <code>wholeFile: true</code> the regex is cloned with the <code>g</code> flag and run over the whole content, and the line number comes from the match offset; <code>excludeLinePatterns</code> is not consulted in that mode.</td><td>One finding per matching line, or per match.</td></tr>
-<tr><td>analyzer (7)</td><td><code>fileCheckFn(content, filePath)</code></td><td>Called once per non-exempt, non-excluded file the rule applies to (<code>appliesTo()</code>: matching extension, or a path its <code>includePatterns</code> names). It returns <code>[{ line, content }]</code>. A throw is caught, reported with <code>console.warn("... &lt;id&gt; analyzer failed on &lt;file&gt;: &lt;message&gt;")</code>, and the audit continues with the next file.</td><td>One finding per flagged handler or pattern.</td></tr>
+<tr><td>analyzer (9)</td><td><code>fileCheckFn(content, filePath)</code></td><td>Called once per non-exempt, non-excluded file the rule applies to (<code>appliesTo()</code>: matching extension, or a path its <code>includePatterns</code> names). It returns <code>[{ line, content }]</code>. A throw is caught, reported with <code>console.warn("... &lt;id&gt; analyzer failed on &lt;file&gt;: &lt;message&gt;")</code>, and the audit continues with the next file.</td><td>One finding per flagged handler or pattern.</td></tr>
 <tr><td>project (4)</td><td><code>checkFn(files, projectRoot)</code></td><td>Called once per run. <code>files</code> is the scanned list, or the project root's list for <code>evidence: "project"</code> rules on a partial scan. Returns a boolean, or an array of <code>{ file, line, content, severity? }</code> when the check can name what it found (AGT-003); a <code>severity</code> of CRITICAL, HIGH, MEDIUM or LOW overrides the rule's for that finding, and any other value is ignored.</td><td>For a boolean, at most one finding, <code>line</code> and <code>content</code> null; for an array, one finding per entry.</td></tr>
 </tbody></table></div>
 <p>The analyzer kind exists because missing authentication and IDOR are absences inside a block ("nowhere in this handler is there an auth check"), and a regular expression cannot express that across arbitrarily nested braces. The source comment above <code>findRouteHandlers()</code> records the reasoning: a regex approximation would fire on unrelated files, and a security tool that cries wolf gets switched off.</p>
@@ -264,8 +264,28 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 </ul>
 <p>Both are HIGH, not CRITICAL, by design. The source states the limits: auth applied in another file (<code>include_router(..., dependencies=...)</code>, middleware) is invisible; Django class-based views and URLconf routing are not recognized; and the rule finds a handler that never mentions an owner or tenant, it does not prove that a tenant check that is present is correct. <code>guides/tenant-isolation-tests.md</code> covers what a scanner cannot.</p>
 
+<h4>Path traversal (PATH-001, PATH-011), new in 1.5.0</h4>
+<p>A handler that builds a file path from a request value lets the caller choose the file: <code>../../.env</code>, or an upload named <code>../server.js</code> (CWE-22). <code>checkJsPathTraversal()</code> and <code>checkPyPathTraversal()</code> take the handlers from <code>findRouteHandlers()</code> and <code>findPythonHandlers()</code> and read each one with <code>PathFlow</code>. Unlike the other analyzers it does not search the body text: it turns the handler into tokens (<code>jsTokens()</code>, <code>pyTokens()</code>, comments and docstrings dropped) and follows the statements in order.</p>
+<ul>
+<li><b>What a value holds.</b> Each value carries the request keys it was built from, such as <code>params.name</code>. Member access, string building, <code>path.join</code>, <code>os.path.join</code>, <code>Path</code>, <code>str</code>, <code>trim</code> and similar keep them. Any other call gives a value without them, so <code>path.basename</code>, <code>secure_filename</code>, <code>safe_join</code>, a schema parse, a lookup table or a database read ends it. When two branches meet, a name holds what either branch left in it.</li>
+<li><b>What counts as a check.</b> A check clears only the keys it looks at, on the branch where it held: <code>startsWith</code>, <code>startswith</code> or <code>is_relative_to</code> on a resolved path; <code>path.relative</code> tested for <code>..</code>; refusing <code>..</code> or a separator; an allowlist (<code>includes</code>, <code>has</code>, <code>in</code>, or a lookup by the value with <code>find</code>, <code>some</code>, <code>next</code> or <code>any</code>); equality with a fixed name; an anchored pattern of plain characters; replacing every character outside a set that has no separator. <code>startsWith</code> on the raw value does not count, and neither does stripping <code>../</code>, which <code>....//</code> survives.</li>
+<li><b>Guard functions.</b> <code>if (!isSafe(name)) return</code> clears the value when the function is called on that value and the failing branch leaves the handler (<code>return</code>, <code>throw</code>, <code>raise</code>, <code>abort()</code>). Existence and type questions (<code>existsSync</code>, <code>isfile</code>, <code>endsWith</code>) are not guards.</li>
+<li><b>File calls.</b> JS/TS: <code>fs</code>, <code>fs/promises</code>, <code>fs-extra</code> and names imported from them, <code>res.sendFile</code> and <code>res.download</code> with no <code>root</code>, <code>Bun.file</code>, and an upload's <code>mv</code>. Python: <code>open</code>, <code>aiofiles.open</code>, <code>send_file</code>, <code>FileResponse</code>, <code>os</code>, <code>shutil</code>, <code>pathlib</code> methods, and an upload's <code>save</code>.</li>
+<li><b>Python parameters.</b> An unannotated, <code>str</code> or <code>Path</code> parameter, an <code>UploadFile</code>'s <code>filename</code>, and a plain text field of a Pydantic model in the same file count as request values. One with an <code>int</code> or <code>uuid</code> converter, a pattern, a validator or a dependency does not.</li>
+</ul>
+<p>One finding per handler, on the line that declares it, prefixed <code>[write]</code> when a file is written or deleted.</p>
+<div class="limit"><b>Limits</b><ul>
+<li>A check is recognized, not proved. A prefix check with no separator (<code>/data/12</code> also matches <code>/data/123</code>), refusing <code>..</code> while <code>path.resolve</code> or <code>os.path.join</code> still accepts an absolute path, and a check that runs before a second decode all pass.</li>
+<li>A guard function is trusted; what it does is not judged.</li>
+<li>A schema-parsed value is silent, whatever the schema allows. A plain <code>z.string()</code> is not containment.</li>
+<li>One handler at a time: a helper that is given the value is not read, and a helper that throws (<code>assertSafe(name);</code>) is not taken as a check.</li>
+<li>Only handlers the two finders read. A handler passed by name, or registered on an object not called <code>app</code>, <code>router</code>, <code>server</code> or <code>api</code>, is not seen (BUG-134).</li>
+<li>A plain FastAPI <code>{name}</code> or Flask <code>&lt;name&gt;</code> parameter cannot hold <code>/</code>, so on a POSIX host it reaches little. It is reported because a Windows host also takes <code>\</code>.</li>
+<li>A handler that needs more than <code>PATH_MAX_STEPS</code> (200,000) reading steps is read only that far.</li>
+</ul></div>
+
 <h3 id="au-rules">Rule reference</h3>
-<p>48 rules, in <code>AUDIT_RULES</code> order within each family. The live count line prints <code>Rules : 37 pattern · 7 analyzer · 4 project</code>, and counting the array by hand gives the same: 37 + 7 + 4 = 48. Extension sets: <b>JS</b> = <code>.js .ts .jsx .tsx .mjs .cjs .mts .cts</code>; <b>JS+PY</b> adds <code>.py</code>; <b>SECRET</b> adds <code>.env .json .yaml .yml</code> to JS+PY; <b>TS</b> = <code>.ts .tsx .mts .cts</code>. "Tests out" means the rule applies <code>TEST_FILE_EXCLUDES</code>; "whole" means <code>wholeFile: true</code>.</p>
+<p>50 rules, in <code>AUDIT_RULES</code> order within each family. The live count line prints <code>Rules : 37 pattern · 9 analyzer · 4 project</code>, and counting the array by hand gives the same: 37 + 9 + 4 = 50. Extension sets: <b>JS</b> = <code>.js .ts .jsx .tsx .mjs .cjs .mts .cts</code>; <b>JS+PY</b> adds <code>.py</code>; <b>SECRET</b> adds <code>.env .json .yaml .yml</code> to JS+PY; <b>TS</b> = <code>.ts .tsx .mts .cts</code>. "Tests out" means the rule applies <code>TEST_FILE_EXCLUDES</code>; "whole" means <code>wholeFile: true</code>.</p>
 
 <h4>SEC: secrets (9)</h4>
 <div class="tbl dense"><table><thead><tr><th>Id</th><th>Kind</th><th>Severity</th><th>Files</th><th>Detects</th></tr></thead><tbody>
@@ -336,6 +356,12 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <tr><td>VAL-002</td><td>pattern, whole</td><td>CRITICAL</td><td>JS, tests out</td><td>A backtick template with an email header (<code>From:</code>, <code>To:</code>, <code>Cc:</code>, <code>Bcc:</code>, <code>Subject:</code>, <code>Reply-To:</code>, any case) followed by a <code>${}</code>: CRLF header injection.</td></tr>
 </tbody></table></div>
 
+<h4>PATH: file access (2), new in 1.5.0</h4>
+<div class="tbl dense"><table><thead><tr><th>Id</th><th>Kind</th><th>Severity</th><th>Files</th><th>Detects</th></tr></thead><tbody>
+<tr><td>PATH-001</td><td>analyzer</td><td>HIGH</td><td>JS, tests out</td><td>Route handler passes a request value to a file path with no containment check (path traversal).</td></tr>
+<tr><td>PATH-011</td><td>analyzer</td><td>HIGH</td><td><code>.py</code>, tests out</td><td>The same for a Python route handler.</td></tr>
+</tbody></table></div>
+
 <h4>WEB: web client (2), new in 1.5.0</h4>
 <div class="tbl dense"><table><thead><tr><th>Id</th><th>Kind</th><th>Severity</th><th>Files</th><th>Detects</th></tr></thead><tbody>
 <tr><td>WEB-001</td><td>pattern</td><td>HIGH</td><td>JS, <code>.html .vue .svelte</code>, tests out</td><td>A token in <code>localStorage</code> or <code>sessionStorage</code> (<code>WEB_TOKEN_STORAGE</code>): <code>setItem</code> with a key literal or a key identifier (<code>TOKEN_KEY</code>, <code>KEYS.authToken</code>) that holds a credential word, or a bare <code>"refresh"</code> key; <code>setItem(k, v)</code> whose value names an identifier ending in a credential word (<code>accessToken</code>, <code>JSON.stringify({ token: res.token })</code>); <code>storage.xToken = </code>; or <code>storage["...token..."] = </code>. Credential words: token, jwt, bearer, credential(s), api key, session id, access key, matched as words split at non-letters and camelCase changes (<code>WEB_CREDENTIAL_WORD</code>), so <code>refreshCount</code>, <code>themeTokens</code>, <code>showTokenCount</code> and <code>tokenizer</code> do not count (BUG-033, fixed 2026-11-10). Each repeat is bounded, so a long minified line stays fast.</td></tr>
@@ -367,7 +393,7 @@ guardian audit [target] [--json] [--fail-on-error]</code></pre>
 <p><b>Not covered, and why.</b> Agent permissions have a precise static shape only where a platform defines one. Base44 does, so AGT-001 reads it. Other agent frameworks have no common configuration format (tools are granted in code), so there is no rule for them; AUTHZ-001 and AUTHZ-003 still read the server code those tools call. Claude Code subagents (<code>.claude/agents/*.md</code>) that omit <code>tools:</code> inherit every tool, file writes and the shell included; that is Claude Code's default, and each call still passes Claude Code's permission rules and Guardian's PreToolUse hook, so the audit does not report it. The handoff's approval-gate markers (<code>requires_approval</code>, <code>approval-gate.json</code>) are not Base44 features and are not honored.</p>
 
 <h3 id="au-severity">Severity, summary and exit code</h3>
-<p>There are four levels, set per rule and never changed at run time: 19 rules are CRITICAL, 19 HIGH, 8 MEDIUM and 2 LOW. Severity does three things:</p>
+<p>There are four levels, set per rule and never changed at run time: 19 rules are CRITICAL, 21 HIGH, 8 MEDIUM and 2 LOW. Severity does three things:</p>
 <ul>
 <li>It orders the human report (CRITICAL first) and sets the icon of each block.</li>
 <li>It builds the summary line under "AUDIT COMPLETE", for example <code>0 CRITICAL · 2 HIGH · 1 MEDIUM · 0 LOW</code>.</li>

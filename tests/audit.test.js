@@ -3917,6 +3917,61 @@ const PATH001_FIRING = {
     `  const name = req.query.f.replace(/\\.\\.\\//g, "");`,
     `  res.download(path.join(FILES, name));`,
     `});`),
+  "binding split over lines (Prettier)": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const target = path.join(`,
+    `    DIR,`,
+    `    req.params.name`,
+    `    );`,
+    `  res.sendFile(target);`,
+    `});`),
+  "default, then overwritten in an if": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  let file = "index.html";`,
+    `  if (req.query.f) file = req.query.f;`,
+    `  res.send(fs.readFileSync(path.join(DIR, file)));`,
+    `});`),
+  "check on a different request value": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  if (!TYPES.includes(req.query.type)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, req.params.name));`,
+    `});`),
+  "startsWith(\"/\") on the raw value": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n.startsWith("/")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "require('fs').readFile": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  require('fs').readFile(path.join(DIR, req.params.name), cb);`,
+    `});`),
+  "express-fileupload mv": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const f = req.files.doc;`,
+    `  await f.mv("./uploads/" + f.name);`,
+    `});`),
+  "loop over req.files originalname": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  for (const f of req.files) {`,
+    `    fs.writeFileSync(path.join(DIR, f.originalname), f.buffer);`,
+    `  }`,
+    `});`),
+  "Next formData file.name": js(
+    `export async function POST(request) {`,
+    `  const form = await request.formData();`,
+    `  const file = form.get("file");`,
+    `  await fs.writeFile(path.join(DIR, file.name), buf);`,
+    `}`),
+  "sendFile whose root is the request's": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  res.sendFile('a.txt', { root: req.query.dir });`,
+    `});`),
+  "optional chaining": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.query?.f;`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
 };
 
 const PATH001_SILENT = {
@@ -3976,6 +4031,71 @@ const PATH001_SILENT = {
   "a file API outside any route handler": js(
     `const name = process.argv[2];`,
     `console.info(fs.readFileSync(path.join("data", name), "utf8"));`),
+  "refuses \"..\" by includes": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n.includes("..")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "character allowlist replace": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    "  const n = req.params.name.replace(/[^\\w-]/g, \"\");",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "lookup table by key": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const file = FILES[req.params.name];`,
+    `  if (!file) return res.sendStatus(404);`,
+    `  res.sendFile(path.join(DIR, file));`,
+    `});`),
+  "regex.exec / match guard": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!n.match(/^[a-z]+$/)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "validator helper guard": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (!isUuid(n)) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "path.relative check": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const t = path.resolve(DIR, req.params.name);`,
+    `  const rel = path.relative(DIR, t);`,
+    `  if (rel.startsWith("..") || path.isAbsolute(rel)) return res.sendStatus(400);`,
+    `  res.sendFile(t);`,
+    `});`),
+  "only a comment holds the call": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  // fs.readFile(req.query.f)`,
+    `  res.json(await list(req.query.f));`,
+    `});`),
+  "equality to fixed names": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n !== "a.txt" && n !== "b.txt") return res.sendStatus(404);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "ternary between fixed files": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const f = req.query.lang === "fr" ? "fr.html" : "en.html";`,
+    `  res.sendFile(path.join(DIR, f));`,
+    `});`),
+  "path.parse(x).base": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  res.sendFile(path.join(DIR, path.parse(req.params.name).base));`,
+    `});`),
+  "request data written to a fixed file": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  fs.writeFileSync(path.join(DIR, "log.txt"), req.body.text);`,
+    `});`),
+  "a schema-parsed value, whatever the schema allows": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const { file } = Body.parse(req.body);`,
+    `  res.send(fs.readFileSync(path.join(DIR, file)));`,
+    `});`),
 };
 
 const PATH011_FIRING = {
@@ -4012,6 +4132,60 @@ const PATH011_FIRING = {
     `def drop(key: str, user = Depends(get_current_user)):`,
     `    target = os.path.join(CACHE_DIR, key)`,
     `    os.remove(target)`),
+  "call split over lines (Black)": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    return FileResponse(`,
+    `        os.path.join(DIR, name)`,
+    `    )`),
+  "binding split over lines": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    target = os.path.join(`,
+    `        DIR, name`,
+    `    )`,
+    `    return FileResponse(target)`),
+  "Flask upload f.save(f.filename)": py(
+    `@router.get("/f/{name}")`,
+    `def f():`,
+    `    f = request.files['file']`,
+    `    f.save(os.path.join(UPLOADS, f.filename))`),
+  "Pydantic body field": py(
+    `class ReadRequest(BaseModel):`,
+    `    path: str`,
+    ``,
+    `@router.get("/f/{name}")`,
+    `def f(body: ReadRequest):`,
+    `    return FileResponse(os.path.join(DIR, body.path))`),
+  "default, then overwritten in an if": py(
+    `@router.get("/f/{name}")`,
+    `def f():`,
+    `    name = "index.html"`,
+    `    if request.args.get('f'):`,
+    `        name = request.args['f']`,
+    `    return send_file(os.path.join(DIR, name))`),
+  "check on a different value": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str, kind: str):`,
+    `    if kind not in KINDS:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "with Path(...).open": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    with Path(DIR, name).open() as fh:`,
+    `        return fh.read()`),
+  "Annotated str": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: Annotated[str, Query()]):`,
+    `    return FileResponse(DIR / name)`),
+  "a next() lookup by another value": py(
+    `@router.post("/shots/{kind}/{key}")`,
+    `async def shot(kind: str, key: str, file: UploadFile):`,
+    `    shot = next((s for s in SHOTS if s.get("kind") == kind), None)`,
+    `    if not shot:`,
+    `        raise HTTPException(404)`,
+    `    (UPLOADS / f"{key}.jpg").write_bytes(await file.read())`),
 };
 
 const PATH011_SILENT = {
@@ -4063,6 +4237,66 @@ const PATH011_SILENT = {
     `def profile(user_id: str):`,
     `    with open("templates/profile.html") as fh:`,
     `        return fh.read().replace("{{id}}", html.escape(user_id))`),
+  "Path(x).name, the basename idiom": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    return FileResponse(DIR / Path(name).name)`),
+  "\"..\" in name refused": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if ".." in name:`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "pattern= on the parameter": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str = Path(pattern="^[a-z]+$")):`,
+    `    return FileResponse(os.path.join(DIR, name))`),
+  "lookup table by key": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    return FileResponse(FILES[name])`),
+  "re.sub character allowlist": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    "    safe = re.sub(r\"[^\\w-]\", \"\", name)",
+    `    return FileResponse(DIR / safe)`),
+  "copyfileobj from the upload stream": py(
+    `@router.get("/f/{name}")`,
+    `def f():`,
+    `    with open(TMP, 'wb') as out:`,
+    `        shutil.copyfileobj(request.files['f'].stream, out)`),
+  "FileResponse with filename= first": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    return FileResponse(filename=name, path=FIXED)`),
+  "a docstring holds the call": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    """Never open(name) here."""`,
+    `    return lookup(name)`),
+  "Annotated str from Depends": py(
+    `@router.get("/f/{name}")`,
+    `def f(key: Annotated[str, Depends(server_key)]):`,
+    `    return FileResponse(DIR / key)`),
+  "isalnum guard": py(
+    `@router.get("/f/{name}")`,
+    `def f(name: str):`,
+    `    if not name.isalnum():`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(DIR / name)`),
+  "a next() lookup by the value": py(
+    `@router.post("/shots/{key}")`,
+    `async def shot(key: str, file: UploadFile):`,
+    `    shot = next((s for s in SHOTS if s.get("key") == key), None)`,
+    `    if not shot:`,
+    `        raise HTTPException(404)`,
+    `    (UPLOADS / f"{key}.jpg").write_bytes(await file.read())`),
+  "any() over the allowed names": py(
+    `@router.get("/files/{name}")`,
+    `def get_file(name: str):`,
+    `    if not any(name == n for n in ALLOWED):`,
+    `        raise HTTPException(404)`,
+    `    return FileResponse(DIR / name)`),
 };
 
 describe("PATH-001 - JS/TS route handler passes a request value to a file API (path traversal)", () => {

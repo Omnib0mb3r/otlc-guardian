@@ -255,6 +255,13 @@ project (each project picks it up when `guardian update` is run there).
   (`include_router(dependencies=...)`, middleware) is invisible to a
   per-file analyzer. Tested on fixtures only; not yet run on a real
   Python project.
+- **`PATH-001`, `PATH-011`: path traversal rules (CWE-22).** HIGH. A JS/TS
+  or Python route handler that passes a request value, or an upload's own
+  name, to a file call with no containment check. The analyzer follows each
+  value through the handler in statement order, so a check clears only the
+  value it looks at, on the branch where it held. A check is recognized,
+  not proved correct, and a schema-parsed value is silent; the manual's
+  chapter 02 lists the limits. 50 rules: 37 pattern, 9 analyzer, 4 project.
 - **`WEB-001`: auth token in `localStorage` / `sessionStorage`.** CLAUDE.md
   has always banned this; nothing enforced it.
 - **`WEB-002`: nginx server block with no Content-Security-Policy** in

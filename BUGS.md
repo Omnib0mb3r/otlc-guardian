@@ -145,6 +145,8 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-131 | SMOKE-TESTING | HIGH (staged regression): a PowerShell WebClient kept in a variable loses its download (`$wc = New-Object Net.WebClient; $wc.DownloadString(URL) > CLAUDE.md` and `| iex` are silent; the live hook asks) |
 | BUG-132 | SMOKE-TESTING | LOW (staged): text that only names `.claude/otlc-guardian` is denied with no way to approve (a commit message, `echo ... >> README.md`, `sed -i` on a doc, `git log --grep`) |
 | BUG-133 | SMOKE-TESTING | HIGH: the route-handler analyzers lose any JS/TS handler that holds a regex literal with `//` or a quote, so AUTHZ-001, AUTHZ-003 and VAL-001 are silent on it |
+| BUG-134 | OPEN | HIGH: the JS/TS route analyzers read a handler only on an object named `app`, `router`, `server` or `api`; `usersRouter.post(...)` or `admin.delete(...)` is not seen |
+| BUG-135 | OPEN | MEDIUM: one very large HTML file makes `REP-001` throw, and the whole audit ends with no report |
 
 <!-- INDEX END -->
 
@@ -3342,5 +3344,21 @@ Found while building a path traversal rule: a fixture handler holding `req.query
 **Fix.** One reader, `closingBracket()` with `skipNonCode()`, serves both functions and skips regex literals: a `/` where an operand is expected (start, after an operator, an opening bracket, `,`, `;`, `}` or `=>`, or after `return`, `typeof` and the like) runs to its closing `/` outside a character class; one that meets the end of its line is division. A `/` after `<` or before `>` is a JSX or HTML tag, never a regex. Stated limit: a regex after `)` (`if (x) /re/.test(y)`) is still read as division.
 
 Tests "BUG-133 - ..." in `tests/audit.test.js`: AUTHZ-001 through six regex shapes (`//`, a double quote, a single quote, braces and parentheses, an escaped slash in a class, a regex after `return`), VAL-001 through a quoted regex, division that must not open a regex, JSX closing tags, and an authenticated handler that stays silent. Five failed before the fix. Audit suite 432 passed, 0 failed. Manual chapter 02 updated.
+
+### BUG-134: A handler on a router with another name is not read
+
+**Status:** OPEN · **Found:** 2026-12-29
+
+`HANDLER_SIGNATURES` in `security/03-audit.js` matches `\b(?:app|router|server|api)\.(?:get|post|...)(`. An Express, Fastify or Hono router with any other name (`usersRouter`, `admin`, `media`, `fastify`) gives no handler, so AUTHZ-001, AUTHZ-003, VAL-001 and PATH-001 say nothing about its routes. Found by an independent set of handlers written to test the path traversal rules: 3 of 16 JS/TS files were never read.
+
+A fix changes what four rules report, so it needs its own fixtures: a router bound in the same file (`const x = Router()`, `express()`, `fastify()`, `new Hono()`) can be recognized by its constructor, and `cache.get(...)` or `client.delete(...)` must stay silent.
+
+### BUG-135: A very large HTML file ends the audit
+
+**Status:** OPEN · **Found:** 2026-12-29
+
+A project with a generated 13 MB `.html` file stops `guardian audit` with `RangeError: Maximum call stack size exceeded` and exit code 1: no findings are printed, for that file or any other. The throw comes from `globalRe.exec(content)` in `scanFile()` (`security/03-audit.js`) while it runs the whole-file pattern of `REP-001`.
+
+An analyzer that throws is caught, reported by name and skipped; a pattern rule is not. A fix handles the throw the same way, so the audit names the file and rule it could not read and still reports the rest, and looks at whether the `REP-001` pattern can be written without the deep backtracking.
 
 <!-- DETAILS END -->

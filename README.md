@@ -256,9 +256,9 @@ after pulling a new release; until you do, that project keeps its old scanner an
 guardian update
 ```
 
-**`guardian audit`** - Scan your project for security and quality problems. 48 rules
+**`guardian audit`** - Scan your project for security and quality problems. 50 rules
 in 1.5.x: 37 regex patterns, 7 per-file analyzers, 4 project-level checks. The audit
-prints the live breakdown on every run (`Rules : 37 pattern · 7 analyzer · 4 project`), so
+prints the live breakdown on every run (`Rules : 37 pattern · 9 analyzer · 4 project`), so
 that line is always the authoritative count.
 Run regularly.
 ```bash
@@ -334,7 +334,7 @@ Claude Code.
 
 **Audit CLI - scan any codebase:**
 - `guardian audit` scans for hardcoded secrets, silent errors, raw SQL, console.log in
-  prod paths, missing `/health`, and more (48 rules in 1.5.x - every finding should be
+  prod paths, missing `/health`, and more (50 rules in 1.5.x - every finding should be
   reviewed; the tool is advisory)
 - Finds the two bugs AI coding tools generate most, which no regex can express:
   endpoints that perform side effects with no authentication (`AUTHZ-001`) and

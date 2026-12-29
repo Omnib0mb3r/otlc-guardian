@@ -4,7 +4,7 @@
 |---|---|
 | Date | 2026-12-01 |
 | Source | github.com/elementalsouls/Claude-BugHunter, commit `04abf749b2d0d04ef7d5a96e14a88bd1955a721e`. Read at that commit as untrusted data. Never installed, never run |
-| Read against | `security/03-audit.js` (48 rules). The runtime `GUARD-INJ` filter and the `security/02-code-security.js` helpers earn no coverage. Field guides are listed but never make a class covered |
+| Read against | `security/03-audit.js` (50 rules; path traversal rows updated 2026-12-29). The runtime `GUARD-INJ` filter and the `security/02-code-security.js` helpers earn no coverage. Field guides are listed but never make a class covered |
 | Grades | **covered**: a rule catches the common forms. **partly**: a rule catches some forms. **missing**: nothing fires. **out of scope**: the audit cannot reach it (stack, deploy/infra, methodology) |
 | Cross-references | `#N` is a row of `docs/ATTACK-COVERAGE-20.md`; that row's grade and reasoning stand and are not repeated here |
 | Bundle size | 85 skill dirs: 47 in-scope code classes, 7 out of scope (stack), 13 out of scope (deploy/infra), 18 out of scope (methodology). 16 commands |
@@ -61,7 +61,7 @@ Pattern groups are graded inline. Languages: JS/TS and Python, what the audit re
 | hunt-spa-api | partly | AUTHZ-001, SEC-* | backend route with no auth: covered. Secret in shipped bundle: covered. Secret behind `NEXT_PUBLIC_` or `VITE_`: missing | #14 | securing-endpoints |
 | hunt-exceptional-conditions | partly | ERR-001, ERR-002 | swallowed errors: covered. `err.stack` or `err.message` sent to the client: missing. Debug mode in production: missing | | |
 | hunt-nextjs | partly | AUTHZ-001, INJ-003 | App Router handler with no auth: covered. `x-middleware-subrequest` trust: missing (#1). Source maps: missing (#17). Image `remotePatterns` wildcard: missing. Server Actions authz: missing | #1, #17 | |
-| hunt-nodejs | partly | INJ-001 | `eval`: covered. `child_process` injection: missing. Prototype pollution: missing. `trust proxy` misconfig: missing. `require(var)`: missing. File-server traversal: missing (#15). SSTI: see hunt-ssti | #15 | |
+| hunt-nodejs | partly | INJ-001, PATH-001 | `eval`: covered. `child_process` injection: missing. Prototype pollution: missing. `trust proxy` misconfig: missing. `require(var)`: missing. File-server traversal: partly (#15). SSTI: see hunt-ssti | #15 | |
 | hunt-source-leak | partly | DEP-002, SEC-* | `.env` committed: covered. Secrets in code: covered. Source maps in build config: missing (#17). `.git` served: out of scope (#2) | #2, #17 | |
 | hunt-llm-ai | partly | AGT-002, SEC-*, INJ-002, INJ-003 | injection in committed instruction files: covered. Provider keys: covered. Model output into HTML sinks: partly. User text reaching a model call with no guard: missing (#9). Tool fetch and exec scope: missing. Unicode Tag stripping: missing | #9 | |
 | hunt-business-logic | partly | AUTHZ-001 | unauthenticated side effect: covered. Price or amount from the request: missing (#4). Webhook with no HMAC check: missing. Coupon reuse: out of scope (#11) | #4, #11 | securing-endpoints |
@@ -76,9 +76,9 @@ Pattern groups are graded inline. Languages: JS/TS and Python, what the audit re
 | hunt-ldap | missing | none | LDAP filter built by interpolation: missing. XPath built by interpolation: missing | | |
 | hunt-ssti | missing | none | `render_template_string` or `jinja2.Template` on request data: missing. `ejs.render`, `pug.compile`, `Handlebars.compile` on request data: missing | | |
 | hunt-deserialization | missing | none | `pickle.loads`, `yaml.load` without SafeLoader, `marshal.loads`: missing. `node-serialize` unserialize: missing. Java, PHP, .NET, Ruby gadgets: out of scope (stack) | | |
-| hunt-lfi | missing | none | request value into `fs` read or `sendFile` with no containment check: missing (#15). Python `open()` on request data: missing (#15). PHP wrappers: out of scope (stack) | #15 | |
+| hunt-lfi | partly | PATH-001, PATH-011 | request value into `fs` read or `sendFile` with no containment check: covered (#15). Python `open()` on request data: covered (#15). A containment check that is wrong: missing. PHP wrappers: out of scope (stack) | #15 | |
 | hunt-xxe | missing | none | libxmljs `noent: true`: missing. lxml `resolve_entities` on, or no defusedxml: missing | | |
-| hunt-file-upload | missing | none | upload written to a served folder: missing (#3). No type or size check: missing (#3). Filename used as a path: missing | #3 | |
+| hunt-file-upload | partly | PATH-001, PATH-011 | upload written to a served folder: missing (#3). No type or size check: missing (#3). Filename used as a path: covered | #3 | |
 | hunt-ssrf | missing | none | `fetch`, `axios`, `requests` with a request-supplied URL and no allowlist: missing | | |
 | hunt-host-header | missing | none | link or redirect built from `Host` or `X-Forwarded-Host`: missing (#16). Cache poisoning: out of scope (deploy) | #16 | |
 | hunt-open-redirect | missing | none | redirect target from the request with no allowlist: missing (#19) | #19 | |
@@ -94,7 +94,7 @@ Pattern groups are graded inline. Languages: JS/TS and Python, what the audit re
 | hunt-rag-vector | missing | none | vector query not filtered by tenant: missing. User documents ingested with no guard: missing | | |
 | hunt-race-condition | missing | none | check-then-act with no transaction or lock: missing. Single-use redemption: out of scope (#11) | #11 | |
 
-**Counts: covered 2, partly 18, missing 27.**
+**Counts: covered 2, partly 20, missing 25.**
 
 ### B2. Out of scope: stack (7)
 
@@ -170,7 +170,7 @@ Every in-scope row graded partly or missing. Kind: **pattern** (line regex), **a
 | hunt-spa-api | partly | Secret-shaped names behind `NEXT_PUBLIC_` or `VITE_` (#14) | pattern |
 | hunt-exceptional-conditions | partly | `err.stack` or `err.message` in a response; `debug=True` or `DEBUG = True` outside dev config | pattern |
 | hunt-nextjs | partly | `x-middleware-subrequest` trust (#1); `productionBrowserSourceMaps` (#17); wildcard image `remotePatterns`; Server Action with no auth | pattern, analyzer |
-| hunt-nodejs | partly | `trust proxy` set to `true`; traversal (#15); rest shared with hunt-rce and hunt-api-misconfig | pattern, analyzer |
+| hunt-nodejs | partly | `trust proxy` set to `true`; rest shared with hunt-rce and hunt-api-misconfig | pattern, analyzer |
 | hunt-source-leak | partly | `sourcemap: true` in production build config (#17) | pattern |
 | hunt-llm-ai | partly | Request input reaches a model call with no `guardInput` (#9) | analyzer |
 | hunt-business-logic | partly | Money field from the request into a payment or order (#4); webhook handler with no signature verify | pattern, analyzer |
@@ -185,9 +185,9 @@ Every in-scope row graded partly or missing. Kind: **pattern** (line regex), **a
 | hunt-ldap | missing | LDAP filter or XPath built by interpolation | pattern |
 | hunt-ssti | missing | Template compiled from request data (Jinja2, EJS, Pug, Handlebars) | pattern |
 | hunt-deserialization | missing | `pickle.loads`, `marshal.loads`, `yaml.load` unsafe, `node-serialize` | pattern |
-| hunt-lfi | missing | Request value into a file API with no containment check (#15) | analyzer |
+| hunt-lfi | partly | A containment check that is present but wrong, such as a prefix check with no separator (#15) | analyzer |
 | hunt-xxe | missing | XML parser with entity resolution on | pattern |
-| hunt-file-upload | missing | Upload to a served folder or with no type check (#3) | analyzer |
+| hunt-file-upload | partly | Upload to a served folder or with no type check (#3) | analyzer |
 | hunt-ssrf | missing | Request-supplied URL into an HTTP client with no allowlist | analyzer |
 | hunt-host-header | missing | Link or redirect from `Host` or `X-Forwarded-Host` (#16) | pattern |
 | hunt-open-redirect | missing | Redirect target from the request with no allowlist (#19) | pattern, analyzer |

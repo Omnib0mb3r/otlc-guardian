@@ -1,7 +1,7 @@
 # OTLC Guardian coverage map
 
-State of 1.5.0 (unreleased), commit `759d5c2` plus this update, 2026-11-10: 48 audit rules
-(37 pattern, 7 analyzer, 4 project). Gate plan step 0, item 4.
+State of 1.5.0 (unreleased), updated 2026-12-29: 50 audit rules
+(37 pattern, 9 analyzer, 4 project). Gate plan step 0, item 4.
 
 This map says what Guardian checks, by language and against two public lists:
 OWASP ASVS 5.0 (chapters V1 to V17) and the CWE Top 25 for 2025. It is a
@@ -31,9 +31,9 @@ project.
 
 | Language or file type | Extensions | Rule families that apply |
 |---|---|---|
-| JavaScript and TypeScript | `.js .ts .jsx .tsx .mjs .cjs .mts .cts` | SEC, CFG, ERR, API-001, INJ-001 to INJ-005b, AUTHZ-001 to AUTHZ-005, VAL, WEB-001, REP-005; REP-002 on `.js .mjs .cjs`; REP-004 on `.js` |
+| JavaScript and TypeScript | `.js .ts .jsx .tsx .mjs .cjs .mts .cts` | SEC, CFG, ERR, API-001, INJ-001 to INJ-005b, AUTHZ-001 to AUTHZ-005, VAL, PATH-001, WEB-001, REP-005; REP-002 on `.js .mjs .cjs`; REP-004 on `.js` |
 | TypeScript only | `.ts .tsx .mts .cts` | TS-001 |
-| Python | `.py` | SEC, CFG, INJ-004, INJ-006, AUTHZ-011, AUTHZ-013 |
+| Python | `.py` | SEC, CFG, INJ-004, INJ-006, AUTHZ-011, AUTHZ-013, PATH-011 |
 | HTML and components | `.html .htm .vue .svelte` | WEB-001 (`.html .vue .svelte`); REP-001, REP-003, REP-004 (`.html .htm`) |
 | Data and config | `.env .json .yaml .yml` | SEC (all secret rules, not on a bare `.env`). A bare `.env` is collected by name for DEP-002 only (BUG-039) |
 | nginx config | read by the project check | WEB-002 (no Content-Security-Policy anywhere in the project) |
@@ -55,7 +55,7 @@ configurations of frameworks other than Base44 have no common format and no rule
 | V2 Validation and Business Logic | partial | VAL-001 (request body reaches a side effect without schema validation, JS/TS) | Python not covered; business logic rules are out of reach for a static pattern |
 | V3 Web Frontend Security | partial | WEB-001 (token in browser storage), WEB-002 (no CSP, nginx), REP-003, REP-004, INJ-002, INJ-003 | CSP is only checked for nginx; no cookie flag, frame, CORS or subresource-integrity rules. BUG-038 |
 | V4 API and Web Service | needs check | API-001 (no `/api/v1` prefix) | API-001 is a house style rule; whether any ASVS V4 requirement maps to it needs check. No rules for HTTP method handling, GraphQL or WebSocket |
-| V5 File Handling | not covered | none | Upload type, size and path checks |
+| V5 File Handling | partial | PATH-001 (JS/TS), PATH-011 (Python): a request value or an upload's own name reaches a file path with no containment check | Upload type and size checks; archive extraction |
 | V6 Authentication | partial | AUTHZ-001 (JS/TS), AUTHZ-011 (Python): side effect with no authentication check; AUTHZ-004 (secret compared with `===`) | Password storage, MFA, credential recovery |
 | V7 Session Management | partial | WEB-001 (session token in localStorage or sessionStorage) | Session lifetime, rotation, logout |
 | V8 Authorization | partial | AUTHZ-002 (identity from request), AUTHZ-003 and AUTHZ-013 (IDOR, no ownership check), AUTHZ-005 (cache key not scoped to the user) | Per-file analyzers cannot see authorization wired in another file. |
@@ -78,7 +78,7 @@ configurations of frameworks other than Base44 have no common format and no rule
 | 3 | CWE-352 | Cross-Site Request Forgery | not covered | none | |
 | 4 | CWE-862 | Missing Authorization | partial | AUTHZ-003, AUTHZ-013, AUTHZ-005 | Per-file analyzers |
 | 5 | CWE-787 | Out-of-bounds Write | not covered | none | Memory safety; no C or C++ rules |
-| 6 | CWE-22 | Path Traversal | not covered | none | |
+| 6 | CWE-22 | Path Traversal | partial | PATH-001, PATH-011 | Inside one route handler. A check is recognized, not proved correct, and a helper given the value is not read |
 | 7 | CWE-416 | Use After Free | not covered | none | Memory safety |
 | 8 | CWE-125 | Out-of-bounds Read | not covered | none | Memory safety |
 | 9 | CWE-78 | OS Command Injection | not covered | none | No `exec`/`spawn` with input rule |
@@ -99,7 +99,7 @@ configurations of frameworks other than Base44 have no common format and no rule
 | 24 | CWE-639 | Authorization Bypass Through User-Controlled Key | partial | AUTHZ-003, AUTHZ-013 | AUTHZ-013 requires the check to name the caller (BUG-030) |
 | 25 | CWE-770 | Allocation of Resources Without Limits | not covered | none | The runtime guard caps its own input (`GUARD-INJ-OVERSIZE`); no rule checks the application |
 
-Totals: 0 covered, 10 partial, 15 not covered. Seven of the 15 (the six
+Totals: 0 covered, 11 partial, 14 not covered. Seven of the 14 (the six
 buffer, bounds and use-after-free entries plus NULL pointer dereference) are
 memory safety weaknesses in languages Guardian does not scan.
 
@@ -169,6 +169,8 @@ added or removed changes this table in the same commit; the test in
 | VAL-002 | V1 |
 | AUTHZ-011 | V6; CWE-306; CWE-284 |
 | AUTHZ-013 | V8; CWE-862; CWE-639; CWE-284 |
+| PATH-001 | V5; CWE-22 |
+| PATH-011 | V5; CWE-22 |
 | WEB-001 | V3; V7; CWE-200 |
 | WEB-002 | V3 |
 | TS-001 | V15 |
