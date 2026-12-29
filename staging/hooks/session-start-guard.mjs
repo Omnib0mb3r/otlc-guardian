@@ -16,8 +16,8 @@
  * current ones, within a time budget, and listed only if they hold it.
  *
  * It also records what each settings file holds now, so the
- * ConfigChange hook judges only what is added after this point, and
- * each folder's digest at its listing, so a folder whose files' names,
+ * ConfigChange hook judges only what is added after this point and what
+ * it refused before, and each folder's digest at its listing, so a folder whose files' names,
  * sizes and times are unchanged is not read again at the next start.
  * ============================================================
  */
@@ -42,13 +42,18 @@ try {
     `so the plugins in this session were not checked. Repair Guardian with "guardian update".`);
 }
 const { claudeConfigDir, knownMarketplaces, leastRecentlyTried, marketplaceFolder, openDigestCache, pluginFolders, printable,
-  readCleared, sessionState, settingsEntries, settingsFiles, writeBaseline } = clearance;
+  readCleared, sessionState, settingsEntries, settingsFiles, writeStartBaseline } = clearance;
 
 // Time this start may spend judging again what Guardian cleared under
 // older rules, a check under way included; the rest is listed and judged
 // at a later start. Claude Code stops a SessionStart hook after 60 s
 // unless its registration says more.
 const REJUDGE_BUDGET_MS = 20_000;
+// Time for reading the folders of plugins and marketplaces, in all and for
+// one of them, so one with very many files does not keep the rest from
+// being read. What is not read is listed as such.
+const READ_BUDGET_MS = 45_000;
+const READ_ONE_MS = 15_000;
 
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -86,16 +91,17 @@ function main(data, notes) {
       continue;
     }
     try {
-      writeBaseline(file, entries);
+      writeStartBaseline(file, entries);
     } catch (error) {
       notes.push(`what ${printable(file, 160)} enables could not be recorded (${printable(error?.message ?? error, 200)}), ` +
         `so the next change to it is judged against an older record`);
     }
     for (const key of entries.plugins) if (!enabledIn.has(key)) enabledIn.set(key, file);
-    for (const name of entries.marketplaces) added.add(name);
+    for (const name of entries.marketplaces.keys()) added.add(name);
   }
 
   const deadline = Date.now() + REJUDGE_BUDGET_MS;
+  const readBy = Date.now() + READ_BUDGET_MS;
   const candidates = [...enabledIn].map(([key, file]) =>
     ({ kind: "plugin", key, folders: pluginFolders(key, projectRoot), name: `plugin ${printable(key)} (enabled in ${printable(file, 160)})` }));
   for (const key of new Set([...Object.keys(knownMarketplaces()), ...added])) {
@@ -108,7 +114,7 @@ function main(data, notes) {
     let why;
     try {
       why = sessionState(store, kind, key, folders,
-        { digestOf: (f, k) => digests.foldersDigest(f, k), deadline, budgetMs: REJUDGE_BUDGET_MS });
+        { digestOf: (f, k) => digests.foldersDigest(f, k, Math.min(readBy, Date.now() + READ_ONE_MS)), deadline, budgetMs: REJUDGE_BUDGET_MS });
     } catch (error) {
       why = `it could not be checked (${printable(error?.message ?? error, 200)})`;
     }

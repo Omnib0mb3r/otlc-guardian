@@ -26,21 +26,25 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
-**Pending: every fix staged since `e9aa65d`, 26 bugs, none of them live.**
+**Pending: every fix staged since `e9aa65d`, 31 bugs, none of them live.**
 
 - The PreToolUse hook, the three plugin hooks, the settings reader and the
   clearance module: BUG-089, BUG-090 (its hook half), BUG-091, BUG-093,
   BUG-096, BUG-100, BUG-101, BUG-104 to BUG-111, BUG-117, BUG-119 to
-  BUG-125, BUG-131 and BUG-132. Steps: "Pending apply: the plugin hooks".
+  BUG-125, BUG-131, BUG-132 and BUG-137 to BUG-141. Steps: "Pending
+  apply: the plugin hooks".
 - The scanner: BUG-029 (its Node half). Steps: "Pending apply: the scanner".
 
-**Not clear to apply.** The re-probe at `c134eec` (2026-12-29) found the
-plugin hooks and the folder check wanting: BUG-112 and BUG-137 to BUG-142
-are being fixed. The scanner came back clean.
+**Not clear to apply yet.** The re-probe at `c134eec` (2026-12-29) found
+the PreToolUse hook, the plugin hooks and the folder check wanting; the
+scanner came back clean. All of its High and Medium findings are fixed
+since, and BUG-143, found while fixing them. Those fixes wait for their own
+independent review.
 
 They are applied only after an independent re-probe of the commit being
-applied is clear. BUG-112, BUG-113 and BUG-126 have rows below because they
-belong to the same work, but their files are not protected and are live.
+applied is clear. BUG-112, BUG-113, BUG-126, BUG-142, BUG-143 and the
+folder check's half of BUG-139 have rows below because they belong to the
+same work, but their files are not protected and are live.
 "Rollback of the pending apply" undoes both. The older steps further down
 are the record of the 1.5.0 apply.
 
@@ -724,7 +728,15 @@ Behavior a user will notice after the apply:
 | BUG-132 | 0b6aad4 | hook | a command that only names the `.claude/otlc-guardian` folder as text is silent when every write and delete target is resolved outside it (`clearanceMentionText()`: a commit message, `echo ... >> README.md`, a `sed` that only substitutes); a resolved write into the folder is denied in every mode; a name left where a target is not resolved asks (deny in bypass mode) |
 | BUG-100 | see `git log --grep BUG-100` | clearance, SessionStart hook | each `cleared.json` entry records `rules` (`clearanceRules()`: the inbound `RULESET_VERSION` plus a sha256 over the scanner and every file under `security/inbound`); a Guardian entry under other rules, or with none, is not cleared (`clearanceOf()` gives `rules-changed`), so `judge()` checks it again; SessionStart's `sessionState()` checks such an entry again within `REJUDGE_BUDGET_MS` (20 s), clears it again when clean, lists it with the reasons and records it when held (`recordHeld()`, not a clearance), gives each check only the time left in the budget, notes one that could not be done and tries it after the others (`recordTried()`, `leastRecentlyTried()`), and lists any past the budget for the next start; an owner's entry stands under any rules |
 
-Order: the three `security/` files first, then the hooks, so no hook
+| BUG-096 | see `git log --grep BUG-143` | hook | a command nested past the stack asks (deny in bypass mode); before, the hook crashed with exit 1 and the command ran unscanned |
+| BUG-137 | see `git log --grep BUG-143` | clearance, ConfigChange hook, SessionStart hook | `baselines.json` keeps what ConfigChange `refused` for each settings file; SessionStart (`writeStartBaseline()`) leaves it out of the baseline while it is still enabled; an item whose check throws is refused by name |
+| BUG-138 | see `git log --grep BUG-143` | clearance, ConfigChange hook | the baseline keeps a digest of each marketplace's entry (`sources`), and a changed entry is judged again; a marketplace whose folder came from another source than the settings name is refused as not fetched yet (`fetchedFromSource()`) |
+| BUG-139 | see `git log --grep BUG-143` | clearance, ConfigChange hook, SessionStart hook; `security/inbound/index.js` (not protected, live) | reading a folder takes a deadline: 60 s for everything one ConfigChange judges, and at a session start 45 s in all and 15 s for one item; what is not finished is refused, or listed as not read |
+| BUG-140 | see `git log --grep BUG-143` | clearance | `takeLock()` always reaches its wait limit, and gives up after 2 s when no lock can be created |
+| BUG-141 | see `git log --grep BUG-143` | clearance | an entry keeps the last 10 digests its owner cleared (`owned`), each still cleared when the entry moves to another version |
+| BUG-112, BUG-142, BUG-143 | see `git log --grep BUG-143` | not protected, live | a session marker is matched as text, so a duplicate key is not one; commands in a plugin's Markdown and `settings.json` hold as `plugin-runs-command`, and `.tsx` and `.jsx` as `plugin-script`; a run of options in a plugin's text no longer hangs the check |
+
+Order: the two `security/` files first, then the hooks, so no hook
 loads a module that is not there yet:
 
 ```bash
@@ -809,7 +821,8 @@ after `guardian update`:
   real plugins need the owner's clearance. Off Windows there is no
   antivirus engine, so every folder holds there. The open session shows
   the refusal at its next prompt, with the `guardian plugin clear`
-  command for each item.
+  command for each item. A refused item that stays enabled is refused
+  again at every later change to that settings file.
 - A `/plugin install` typed in a session is not stopped; the next session
   start lists it.
 - A command that downloads an install script and runs it, or pipes a

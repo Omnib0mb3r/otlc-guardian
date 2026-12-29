@@ -28,9 +28,12 @@
  *   "owner" through `guardian plugin clear` (ownerClear()), which keeps
  *   the verdict the owner overruled. An entry with no `by` is Guardian's.
  *   `rules` is clearanceRules() when it was recorded: Guardian's verdict
- *   stands only under the same rules, the owner's under any.
- *   baselines.json: { "<settings file>": { plugins, marketplaces } }, what
- *   each settings file held when it was last judged
+ *   stands only under the same rules, the owner's under any. `owned` has
+ *   the last digests its owner cleared, which stay cleared when the entry
+ *   moves on to another version
+ *   baselines.json: { "<settings file>": { plugins, marketplaces, sources,
+ *   refused } }, what each settings file held when it was last judged, a
+ *   digest of each marketplace's entry, and what ConfigChange refused
  *   digests.json: { "<folder>": { listing, digest, pluginFolder } }, the
  *   SessionStart hook's record of each folder's digest at its listing
  *   (treeListing), so an unchanged folder is not read again at the next
@@ -54,7 +57,10 @@ import { fileURLToPath } from "node:url";
 
 import { RULESET_VERSION, checkInboundTree, treeDigest, treeListing } from "./inbound/index.js";
 
-const CASE_INSENSITIVE = process.platform === "win32" || process.platform === "darwin";
+// The code of the error the folder readers throw past their deadline.
+const OUT_OF_TIME = "limit-time";
+
+const CASE_INSENSITIVE =process.platform === "win32" || process.platform === "darwin";
 
 /** Claude Code's config folder. */
 export function claudeConfigDir(env = process.env) {
@@ -104,6 +110,10 @@ function isObject(v) {
 // which is longer, so a dead holder's lock is always taken over first.
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 15_000;
+// Windows also refuses a new lock for a moment while the last one is being
+// deleted. Refused for this long with no lock there, the folder itself
+// cannot be written.
+const NO_LOCK_WAIT_MS = 2_000;
 // Windows refuses a rename onto a file another process has open for a
 // moment (another writer, an antivirus or an indexer).
 const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -117,20 +127,29 @@ function takeLock(file) {
   const lock = `${file}.lock`;
   const owner = randomUUID();
   const until = Date.now() + LOCK_WAIT_MS;
+  let refusedSince = null;
   mkdirSync(path.dirname(file), { recursive: true });
   for (let wait = 5; ; wait = Math.min(wait * 2, 200)) {
+    let refused = null;
     try {
       writeFileSync(lock, `${JSON.stringify({ pid: process.pid, owner })}\n`, { flag: "wx" });
       return { lock, owner };
     } catch (error) {
-      if (error.code !== "EEXIST" && !BUSY.has(error.code)) throw error;
+      if (BUSY.has(error.code)) refused = error.code;
+      else if (error.code !== "EEXIST") throw error;
     }
     let age = 0;
+    let there = true;
     try {
       age = Date.now() - statSync(lock).mtimeMs;
     } catch (error) {
-      if (error.code === "ENOENT") continue;
-      if (!BUSY.has(error.code)) throw error;
+      if (error.code === "ENOENT") there = false;
+      else if (!BUSY.has(error.code)) throw error;
+    }
+    if (there || refused === null) refusedSince = null;
+    else refusedSince ??= Date.now();
+    if (refusedSince !== null && Date.now() - refusedSince >= NO_LOCK_WAIT_MS) {
+      throw new Error(`the lock ${lock} cannot be created (${refused}); check that its folder can be written`);
     }
     if (age > LOCK_STALE_MS) {
       try {
@@ -138,7 +157,6 @@ function takeLock(file) {
       } catch (error) {
         if (error.code !== "ENOENT" && !BUSY.has(error.code)) throw error;
       }
-      continue;
     }
     if (Date.now() >= until) {
       throw new Error(`the lock ${lock} is held by another Guardian process for more than ${LOCK_WAIT_MS / 1000} s; ` +
@@ -207,8 +225,21 @@ export function updateJson(file, change) {
   }
 }
 
+/** A value as JSON with its keys sorted, so two that differ only in key order give the same text. */
+function canonical(value) {
+  return JSON.stringify(value, (_key, v) =>
+    (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+}
+
+/** A digest of a marketplace's entry in a settings file: its source and what is set beside it. */
+export function marketplaceEntryDigest(entry) {
+  return createHash("sha256").update(canonical(entry)).digest("hex");
+}
+
 /**
- * The plugins a settings file enables and the marketplaces it adds.
+ * The plugins a settings file enables and the marketplaces it adds, by
+ * name, each with its entry.
+ * @returns {{ plugins: string[], marketplaces: Map<string, unknown> }}
  * @throws {Error} when the file cannot be read or is not a JSON object
  */
 export function settingsEntries(file) {
@@ -223,7 +254,7 @@ export function settingsEntries(file) {
   const markets = isObject(parsed.extraKnownMarketplaces) ? parsed.extraKnownMarketplaces : {};
   return {
     plugins: Object.keys(enabled).filter((key) => enabled[key] !== false && enabled[key] !== null),
-    marketplaces: Object.keys(markets),
+    marketplaces: new Map(Object.entries(markets)),
   };
 }
 
@@ -259,6 +290,20 @@ export function marketplaceFolder(name, env = process.env) {
   return isObject(entry) && typeof entry.installLocation === "string" ? path.resolve(entry.installLocation) : null;
 }
 
+/**
+ * Whether the folder Claude Code has for a marketplace came from the
+ * source its settings entry names. After a change of source the old
+ * folder stays on disk until the new one is fetched.
+ */
+export function fetchedFromSource(name, entry, projectRoot, env = process.env) {
+  if (!isObject(entry) || !isObject(entry.source)) return true;
+  const known = knownMarketplaces(env)[name];
+  // A local path may be written relative to the project.
+  const located = (source) => (isObject(source) && typeof source.path === "string" && ["directory", "file"].includes(source.source)
+    ? { ...source, path: pathKey(path.resolve(projectRoot, source.path)) } : source);
+  return isObject(known) && canonical(located(known.source)) === canonical(located(entry.source));
+}
+
 function combine(digests) {
   if (digests.length === 1) return digests[0];
   return createHash("sha256").update([...digests].sort().join("\n")).digest("hex");
@@ -273,9 +318,12 @@ function treeOptions(kind) {
   return { pluginFolder: kind === "plugin" };
 }
 
-/** One digest over a plugin's or a marketplace's folders. */
-export function foldersDigest(folders, kind) {
-  const tree = treeOptions(kind);
+/**
+ * One digest over a plugin's or a marketplace's folders.
+ * @throws an error with code "limit-time" past `deadline`, a time in ms
+ */
+export function foldersDigest(folders, kind, deadline = Infinity) {
+  const tree = { ...treeOptions(kind), deadline };
   return combine(folders.map((f) => treeDigest(f, tree)));
 }
 
@@ -290,8 +338,9 @@ function digestCacheFile(env) {
  * recorded with it; any other folder is read in full. The listing is
  * taken before the files are read, so a change made while they are read
  * shows at the next start. A record that cannot be read counts as empty.
- * `save()` keeps only the folders seen since the cache was opened, and
- * writes only when that differs from the record. judge() and
+ * `save()` keeps only the folders seen since the cache was opened, one
+ * not read in time with what was recorded for it before, and writes only
+ * when that differs from the record. judge() and
  * ownerClear() never use it: they always read the files.
  */
 export function openDigestCache(env = process.env) {
@@ -304,27 +353,34 @@ export function openDigestCache(env = process.env) {
     recorded = {};
   }
   const seen = {};
+  const unread = {};
   const digestOf = (folder, tree) => {
     const key = pathKey(folder);
     if (seen[key]?.pluginFolder !== tree.pluginFolder) {
-      const listing = treeListing(folder, tree);
       const old = recorded[key];
-      const reuse = isObject(old) && old.pluginFolder === tree.pluginFolder && old.listing === listing &&
-        typeof old.digest === "string";
-      seen[key] = { listing, digest: reuse ? old.digest : treeDigest(folder, tree), pluginFolder: tree.pluginFolder };
+      try {
+        const listing = treeListing(folder, tree);
+        const reuse = isObject(old) && old.pluginFolder === tree.pluginFolder && old.listing === listing &&
+          typeof old.digest === "string";
+        seen[key] = { listing, digest: reuse ? old.digest : treeDigest(folder, tree), pluginFolder: tree.pluginFolder };
+      } catch (error) {
+        if (error.code === OUT_OF_TIME && isObject(old)) unread[key] = old;
+        throw error;
+      }
     }
     return seen[key].digest;
   };
   return {
-    foldersDigest(folders, kind) {
-      const tree = treeOptions(kind);
+    foldersDigest(folders, kind, deadline = Infinity) {
+      const tree = { ...treeOptions(kind), deadline };
       return combine(folders.map((f) => digestOf(f, tree)));
     },
     save() {
-      const same = Object.keys(seen).length === Object.keys(recorded).length &&
-        Object.entries(seen).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest &&
+      const next = { ...unread, ...seen };
+      const same = Object.keys(next).length === Object.keys(recorded).length &&
+        Object.entries(next).every(([k, v]) => recorded[k]?.listing === v.listing && recorded[k]?.digest === v.digest &&
           recorded[k]?.pluginFolder === v.pluginFolder);
-      if (!same) updateJson(file, () => seen);
+      if (!same) updateJson(file, () => next);
     },
   };
 }
@@ -376,9 +432,19 @@ export function readCleared(env = process.env) {
   }
 }
 
+const OWNED_KEPT = 10;
+
+/** The digests a record entry's owner cleared, the latest last. */
+function ownedDigests(entry) {
+  if (!isObject(entry)) return [];
+  const owned = Array.isArray(entry.owned) ? entry.owned.filter((d) => typeof d === "string") : [];
+  return entry.by === "owner" && typeof entry.digest === "string" && !owned.includes(entry.digest) ? [...owned, entry.digest] : owned;
+}
+
 /**
  * How a plugin or marketplace at this digest stands in the record:
- * "cleared" (by its owner, or by Guardian under the current rules),
+ * "cleared" (by its owner, now or before the entry's latest change, or
+ * by Guardian under the current rules),
  * "rules-changed" (Guardian judged these files under other rules, or
  * before rules were recorded), "held" (a session start judged them under
  * the current rules and did not clear them), "changed" (cleared at other
@@ -387,8 +453,8 @@ export function readCleared(env = process.env) {
 export function clearanceOf(store, kind, key, digest) {
   const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
   if (!isObject(entry)) return "never";
+  if (ownedDigests(entry).includes(digest)) return "cleared";
   if (entry.digest !== digest) return "changed";
-  if (entry.by === "owner") return "cleared";
   if (!["clean", "hold", "block"].includes(entry.verdict)) return "never";
   if (entry.rules !== clearanceRules()) return "rules-changed";
   return entry.verdict === "clean" ? "cleared" : "held";
@@ -405,10 +471,13 @@ function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
       plugins: isObject(store.plugins) ? store.plugins : {},
       marketplaces: isObject(store.marketplaces) ? store.marketplaces : {},
     };
-    // An owner's clearance of these files outlives a rule change; Guardian's does not.
-    const current = next[kind === "plugin" ? "plugins" : "marketplaces"][key];
-    if (by === "guardian" && isObject(current) && current.by === "owner" && current.digest === digest) return store;
-    next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, rules: clearanceRules(), at: now.toISOString() };
+    // An owner's clearance outlives a rule change and another version
+    // cleared for another project; Guardian's does not.
+    const entries = next[kind === "plugin" ? "plugins" : "marketplaces"];
+    const owned = ownedDigests(entries[key]);
+    if (by === "guardian" && owned.includes(digest)) return store;
+    const kept = (by === "owner" ? [...owned.filter((d) => d !== digest), digest] : owned).slice(-OWNED_KEPT);
+    entries[key] = { digest, verdict, by, rules: clearanceRules(), at: now.toISOString(), ...(kept.length > 0 ? { owned: kept } : {}) };
     return next;
   });
 }
@@ -430,8 +499,8 @@ function updateWaiting(kind, key, digest, change, env) {
 
 /** Keeps a verdict other than clean, with its reasons, so a session start does not run the same check again. */
 function recordHeld(kind, key, { digest, verdict, reasons }, env) {
-  updateWaiting(kind, key, digest, () =>
-    ({ digest, verdict, by: "guardian", rules: clearanceRules(), reasons: reasons.slice(0, 3), at: new Date().toISOString() }), env);
+  updateWaiting(kind, key, digest, ({ owned }) =>
+    ({ digest, verdict, by: "guardian", rules: clearanceRules(), reasons: reasons.slice(0, 3), at: new Date().toISOString(), ...(owned ? { owned } : {}) }), env);
 }
 
 /** Notes that a check could not be finished, and whether it was `slow`: used up half of a session start's time. */
@@ -468,19 +537,58 @@ function readBaselines(env) {
   }
 }
 
-/** What a settings file held when it was last judged, or null when it never was. */
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+
+/**
+ * What a settings file held when it was last judged, or null when it
+ * never was. `sources` has marketplaceEntryDigest() of each marketplace.
+ * @returns {{ plugins: string[], marketplaces: string[], sources: Map<string, string> }|null}
+ */
 export function readBaseline(file, env = process.env) {
   const entry = readBaselines(env)[pathKey(file)];
   if (!isObject(entry)) return null;
-  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
-  return { plugins: list(entry.plugins), marketplaces: list(entry.marketplaces) };
+  return {
+    plugins: strings(entry.plugins),
+    marketplaces: strings(entry.marketplaces),
+    sources: new Map(isObject(entry.sources) ? Object.entries(entry.sources) : []),
+  };
 }
 
-export function writeBaseline(file, entries, env = process.env) {
-  updateJson(baselineFile(env), (all) => ({
-    ...all,
-    [pathKey(file)]: { plugins: [...entries.plugins].sort(), marketplaces: [...entries.marketplaces].sort() },
-  }));
+/** A baseline entry: what the settings hold, less what was refused, which is kept beside it. */
+function baselineEntry({ plugins, marketplaces }, refused) {
+  const kept = [...marketplaces.keys()].filter((name) => !refused.marketplaces.includes(name)).sort();
+  return {
+    plugins: plugins.filter((key) => !refused.plugins.includes(key)).sort(),
+    marketplaces: kept,
+    ...(kept.length > 0 ? { sources: Object.fromEntries(kept.map((name) => [name, marketplaceEntryDigest(marketplaces.get(name))])) } : {}),
+    ...(refused.plugins.length + refused.marketplaces.length > 0 ? { refused } : {}),
+  };
+}
+
+/**
+ * Records what a settings file held when ConfigChange judged it, and what
+ * it refused, which the next change is judged on again.
+ * @param {ReturnType<typeof settingsEntries>} entries
+ * @param {{ plugins: string[], marketplaces: string[] }} refused
+ */
+export function writeBaseline(file, entries, refused, env = process.env) {
+  updateJson(baselineFile(env), (all) => ({ ...all, [pathKey(file)]: baselineEntry(entries, refused) }));
+}
+
+/**
+ * Records what a settings file holds at a session start, which lets
+ * everything in it in. What ConfigChange refused and is still there stays
+ * refused.
+ */
+export function writeStartBaseline(file, entries, env = process.env) {
+  updateJson(baselineFile(env), (all) => {
+    const was = all[pathKey(file)]?.refused;
+    const refused = {
+      plugins: strings(was?.plugins).filter((key) => entries.plugins.includes(key)),
+      marketplaces: strings(was?.marketplaces).filter((name) => entries.marketplaces.has(name)),
+    };
+    return { ...all, [pathKey(file)]: baselineEntry(entries, refused) };
+  });
 }
 
 /**
@@ -488,6 +596,8 @@ export function writeBaseline(file, entries, env = process.env) {
  * @param {"plugin"|"marketplace"} kind
  * @param {string} key - "<p>@<m>" or the marketplace name
  * @param {string[]} folders - empty when Claude Code has none on disk
+ * @param {object} [options] - for the folder check; `deadline` is a time
+ *   in ms that everything done here shares
  * @returns {{ verdict: "clean"|"hold"|"block"|"missing", digest: string|null, reasons: string[], cleared: boolean, finished?: boolean }}
  *   `finished` is false when the verdict rests only on checks that could not be done
  */
@@ -495,9 +605,11 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
   if (folders.length === 0) return { verdict: "missing", digest: null, cleared: false, reasons: [missingReason(kind)] };
   let digest;
   try {
-    digest = foldersDigest(folders, kind);
+    digest = foldersDigest(folders, kind, options.deadline);
   } catch (error) {
-    return { verdict: "hold", digest: null, cleared: false, reasons: [`cannot read its folder: ${printable(error.code ?? error.message)}`] };
+    const why = error.code === OUT_OF_TIME ? "its folder was not read in the time the check has, so nothing in it was judged"
+      : `cannot read its folder: ${printable(error.code ?? error.message)}`;
+    return { verdict: "hold", digest: null, cleared: false, reasons: [why], finished: false };
   }
   if (isCleared(readCleared(env), kind, key, digest)) return { verdict: "clean", digest, reasons: [], cleared: true };
 
@@ -508,7 +620,7 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
 }
 
 // Reasons that say a check could not be done, not what the files hold.
-const UNFINISHED = new Set(["limit-time", "tree-changed", "tree-unreadable", "internal-error",
+const UNFINISHED = new Set([OUT_OF_TIME,"tree-changed", "tree-unreadable", "internal-error",
   "antivirus-error", "antivirus-unavailable", "antivirus-disabled"]);
 
 const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -534,6 +646,7 @@ export function sessionState(store, kind, key, folders,
   try {
     digest = digestOf(folders, kind);
   } catch (error) {
+    if (error.code === OUT_OF_TIME) return "not read in the time a session start has, so whether it was cleared is not known";
     return `its folder cannot be read (${printable(error.code ?? error.message, 60)})`;
   }
   const state = clearanceOf(store, kind, key, digest);
@@ -555,7 +668,7 @@ export function sessionState(store, kind, key, folders,
   const slow = Date.now() - started >= budgetMs / 2;
   try {
     if (result.finished) recordHeld(kind, key, result, env);
-    else if (result.digest !== null) recordTried(kind, key, result.digest, slow, env);
+    else recordTried(kind, key, digest, slow, env);
   } catch (error) {
     result.reasons.push(`this could not be recorded (${printable(error.code ?? error.message, 60)})`);
   }
@@ -585,27 +698,32 @@ function checkFolders(kind, folders, digest, options) {
     // Every folder shares the time before the deadline, the antivirus included.
     const limits = Number.isFinite(deadline) ? { ...treeCheck.limits, timeMs: Math.max(1, deadline - Date.now()) } : treeCheck.limits;
     try {
-      result = checkInboundTree(folder, {}, { ...treeCheck, limits, ...treeOptions(kind) });
+      result = checkInboundTree(folder, {}, { ...treeCheck, limits, deadline, ...treeOptions(kind) });
     } catch (error) {
-      const code = error.code === "limit-time" ? error.code : "tree-unreadable";
+      const code = error.code === OUT_OF_TIME ? error.code : "tree-unreadable";
       result = { verdict: "hold", reasons: [{ severity: "hold", code, detail: error.message }] };
     }
     if (rank[result.verdict] > rank[verdict]) verdict = result.verdict;
     reasons.push(...result.reasons);
   }
-  if (verdict === "clean" && changedSince(kind, folders, digest)) {
+  const since = verdict === "clean" ? changedSince(kind, folders, digest, deadline) : null;
+  if (since !== null) {
     verdict = "hold";
-    reasons.push({ severity: "hold", code: "tree-changed", detail: "the files changed while they were checked" });
+    reasons.push({ severity: "hold", ...since });
   }
   return { verdict, reasons };
 }
 
-function changedSince(kind, folders, digest) {
+/** Why the files at `digest` do not count as unchanged, as a reason's code and detail; null when they do. */
+function changedSince(kind, folders, digest, deadline) {
   try {
-    return foldersDigest(folders, kind) !== digest;
-  } catch {
-    return true;
+    if (foldersDigest(folders, kind, deadline) === digest) return null;
+  } catch (error) {
+    if (error.code === OUT_OF_TIME) {
+      return { code: OUT_OF_TIME, detail: "there was no time left to see whether the files changed while they were checked" };
+    }
   }
+  return { code: "tree-changed", detail: "the files changed while they were checked" };
 }
 
 function reasonLine(r) {
@@ -665,7 +783,7 @@ export async function ownerClear(target, projectRoot, { env = process.env, optio
     return refused("the files changed while they were checked; run the command again", report);
   }
   if (!(await confirm(report))) return { outcome: "declined", report };
-  if (changedSince(kind, folders, digest)) {
+  if (changedSince(kind, folders, digest) !== null) {
     return refused("the files changed after they were checked, so what was confirmed is not what is on disk; " +
       "run the command again", report);
   }

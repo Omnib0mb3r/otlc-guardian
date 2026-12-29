@@ -324,25 +324,21 @@ const IN_USE = ".in_use";
 const IN_USE_NAME = /^\d+$/;
 const IN_USE_MAX_BYTES = 256;
 
+const PID = String.raw`"pid"\s*:\s*\d+`;
+const STARTED = String.raw`"procStartFt"\s*:\s*"[0-9a-fA-F]+"`;
+const MARKER = new RegExp(String.raw`^\s*\{\s*(?:${PID}\s*,\s*${STARTED}|${STARTED}\s*,\s*${PID})\s*\}\s*$`);
+
 /**
  * Whether a file's bytes are exactly a session marker,
  * {"pid":<integer>,"procStartFt":"<hex>"}, after a leading UTF-8 BOM, or
- * empty: a marker made but not yet written carries nothing.
+ * empty: a marker made but not yet written carries nothing. The text is
+ * matched, not the parsed value: JSON.parse drops all but the last of two
+ * equal keys, and what it drops could hold anything.
  */
 function isMarker(buf) {
   const decoded = buf.toString("utf8");
   const text = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
-  if (text === "") return true;
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return false;
-  }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const keys = Object.keys(value).sort();
-  return keys.length === 2 && keys[0] === "pid" && keys[1] === "procStartFt" &&
-    Number.isInteger(value.pid) && typeof value.procStartFt === "string" && /^[0-9a-f]+$/i.test(value.procStartFt);
+  return text === "" || MARKER.test(text);
 }
 
 /**
@@ -376,18 +372,25 @@ function inUseShape(dir, entry) {
   return "markers";
 }
 
+/** Throws a `limit-time` LimitError once `deadline`, a time in ms, has passed. */
+function inTime(deadline) {
+  if (Date.now() > deadline) throw new LimitError("limit-time", "reading the folder did not finish in the time it had");
+}
+
 /**
  * Every regular file under `dir` as { rel, abs }, sorted by its path in
  * the folder ("/" separated), and the path of every link or special file.
  * Links, junctions included, are not followed. With `pluginFolder`, a
  * top-level .in_use of Claude Code's shape is left out; `inUse` says what
  * was found there: "markers", "unexpected" (counted in full) or null.
+ * @throws {LimitError} `limit-time`, past `deadline`
  */
-function listTree(dir, { pluginFolder = false } = {}) {
+function listTree(dir, { pluginFolder = false, deadline = Infinity } = {}) {
   const files = [];
   const others = [];
   let inUse = null;
   const walk = (abs, rel) => {
+    inTime(deadline);
     for (const entry of readdirSync(abs, { withFileTypes: true })) {
       if (pluginFolder && rel === "" && entry.name === IN_USE) {
         inUse = inUseShape(dir, entry);
@@ -413,14 +416,16 @@ function listTree(dir, { pluginFolder = false } = {}) {
  * path. Two folders get the same digest only when they hold the same
  * files with the same bytes under the same names.
  * @param {string} dirPath
- * @param {{ pluginFolder?: boolean }} [options] - pluginFolder: an
- *   installed Claude Code plugin, whose session markers are left out
+ * @param {{ pluginFolder?: boolean, deadline?: number }} [options] -
+ *   pluginFolder: an installed Claude Code plugin, whose session markers
+ *   are left out; deadline: a time in ms to stop at, none by default
  * @returns {string}
+ * @throws {LimitError} `limit-time`, past the deadline
  */
 export function treeDigest(dirPath, options = {}) {
   const { files, others } = listTree(dirPath, options);
   const hash = createHash("sha256");
-  for (const f of files) hash.update(`file\0${f.rel}\0${hashFile(f.abs)}\n`);
+  for (const f of files) hash.update(`file\0${f.rel}\0${hashFile(f.abs, options.deadline)}\n`);
   for (const rel of others) hash.update(`other\0${rel}\0\n`);
   return hash.digest("hex");
 }
@@ -432,13 +437,15 @@ export function treeDigest(dirPath, options = {}) {
  * and restores both its mtime and ctime leaves it unchanged, so it marks
  * a folder to read again and never stands in for treeDigest.
  * @param {string} dirPath
- * @param {{ pluginFolder?: boolean }} [options] as for treeDigest
+ * @param {{ pluginFolder?: boolean, deadline?: number }} [options] as for treeDigest
  * @returns {string}
+ * @throws {LimitError} as for treeDigest
  */
 export function treeListing(dirPath, options = {}) {
   const { files, others } = listTree(dirPath, options);
   const hash = createHash("sha256");
   for (const f of files) {
+    inTime(options.deadline ?? Infinity);
     const s = statSync(f.abs);
     hash.update(`file\0${f.rel}\0${s.size}\0${s.mtimeMs}\0${s.ctimeMs}\n`);
   }
@@ -458,19 +465,22 @@ export function treeListing(dirPath, options = {}) {
  * @param {object} [options] as for checkInbound, and `pluginFolder` as
  *   for treeDigest: an .in_use that is not Claude Code's shape holds, and
  *   so do the plugin's scripts and the commands its config registers
- *   (checks/plugin.js)
+ *   (checks/plugin.js). `deadline`, a time in ms, stops the listing and
+ *   the digest, which `limits.timeMs` does not cover; none by default
  * @returns {object} the contract v1 verdict object; `file.detected_type`
  *   is "directory" and `file.inner` lists every file read, by its path
  * @throws {UsageError} when the path is not a readable folder
+ * @throws {LimitError} when the folder cannot be listed before `deadline`
  */
 export function checkInboundTree(dirPath, meta = {}, options = {}) {
   if (typeof dirPath !== "string" || dirPath === "") throw new UsageError("a folder path is required");
+  const tree = { pluginFolder: options.pluginFolder === true, deadline: options.deadline };
   let listing;
   try {
     if (!statSync(dirPath).isDirectory()) throw new UsageError(`${dirPath} is not a folder`);
-    listing = listTree(dirPath, { pluginFolder: options.pluginFolder === true });
+    listing = listTree(dirPath, tree);
   } catch (error) {
-    if (error instanceof UsageError) throw error;
+    if (error instanceof UsageError || error instanceof LimitError) throw error;
     throw new UsageError(`cannot read ${dirPath}: ${error.code ?? error.message}`);
   }
 
@@ -527,7 +537,14 @@ export function checkInboundTree(dirPath, meta = {}, options = {}) {
     ctx.notRun("antivirus", "the antivirus check runs only on Windows (Windows Defender or an AMSI provider); the folder was not scanned for malware");
   }
 
-  return ctx.result({ sha256: treeDigest(dirPath, { pluginFolder: options.pluginFolder === true }), size, ext: "", detected_type: "directory" });
+  let digest = null;
+  try {
+    digest = treeDigest(dirPath, tree);
+  } catch (error) {
+    if (!(error instanceof LimitError)) throw error;
+    ctx.report("type", error.severity, error.code, error.message);
+  }
+  return ctx.result({ sha256: digest, size, ext: "", detected_type: "directory" });
 }
 
 /** Keeps the known meta fields that are strings. Everything in meta is untrusted text. */
@@ -550,13 +567,17 @@ function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-function hashFile(filePath) {
+function hashFile(filePath, deadline = Infinity) {
   const hash = createHash("sha256");
   const chunk = Buffer.allocUnsafe(1024 * 1024);
   const fd = openSync(filePath, "r");
   try {
-    let n;
-    while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, n));
+    for (;;) {
+      inTime(deadline);
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      hash.update(chunk.subarray(0, n));
+    }
   } finally {
     closeSync(fd);
   }

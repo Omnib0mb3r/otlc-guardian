@@ -11,10 +11,12 @@
  * plugin marketplace add` runs in another terminal. The file is already
  * written; exit 2 keeps the change out of the running session.
  *
- * A plugin enabled (enabledPlugins) or a marketplace added
- * (extraKnownMarketplaces) since the file was last judged is checked
+ * A plugin enabled (enabledPlugins), or a marketplace added or changed
+ * (extraKnownMarketplaces), since the file was last judged is checked
  * with Guardian's folder check (security/inbound) on what Claude Code
- * put on disk for it. Only a clean verdict, or its owner's clearance at
+ * put on disk for it, and so is one refused before that is still there.
+ * All of them share JUDGE_BUDGET_MS, and one not finished in it is
+ * refused. Only a clean verdict, or its owner's clearance at
  * the same digest (guardian plugin clear), lets the change through; a
  * clean verdict is recorded at the folder's digest. A block, a hold, a plugin that
  * is not installed for this project and a marketplace that was not
@@ -44,6 +46,9 @@ const TAG = "[OTLC GUARDIAN]";
 const JUDGED_SOURCES = new Set(["user_settings", "project_settings", "local_settings"]);
 const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
 const NOTICE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+// Time for everything one change is judged on. Claude Code kills the hook
+// at its registered 90 s, and lets the change in when it does.
+const JUDGE_BUDGET_MS = 60_000;
 
 let sessionId = null;
 
@@ -152,7 +157,9 @@ process.stdin.on("end", async () => {
 });
 
 function main(data, file, clearance) {
-  const { judge, marketplaceFolder, pluginFolders, printable, readBaseline, settingsEntries, writeBaseline } = clearance;
+  const { fetchedFromSource, marketplaceEntryDigest, marketplaceFolder, pluginFolders, printable, readBaseline, settingsEntries,
+    writeBaseline } = clearance;
+  const deadline = Date.now() + JUDGE_BUDGET_MS;
   if (!file) {
     const what = `a ${printable(data.source, 30)} change came with no file path`;
     refuse(`${what}, so it cannot be checked and is kept out of the session.`, { file: null, problem: `${what}, so it could not be checked.` });
@@ -169,25 +176,33 @@ function main(data, file, clearance) {
   }
 
   const before = readBaseline(file);
-  const added = (list, old) => (old ? list.filter((k) => !old.includes(k)) : list);
   const refused = [];
-  const kept = { plugins: [...now.plugins], marketplaces: [...now.marketplaces] };
+  // One that cannot be judged is refused by name, so the baseline keeps it out too.
+  const judge = (kind, key, foldersOf) => {
+    let result;
+    try {
+      result = clearance.judge(kind, key, foldersOf(), process.env, { deadline });
+    } catch (error) {
+      result = { verdict: "hold", reasons: [`it could not be judged (${printable(error?.message ?? error, 200)})`] };
+    }
+    if (result.verdict !== "clean") refused.push({ kind, key, result });
+  };
 
-  for (const name of added(now.marketplaces, before?.marketplaces)) {
-    const folder = marketplaceFolder(name);
-    const result = judge("marketplace", name, folder ? [folder] : []);
-    if (result.verdict === "clean") continue;
-    refused.push({ kind: "marketplace", key: name, result });
-    kept.marketplaces = kept.marketplaces.filter((k) => k !== name);
+  for (const [name, entry] of now.marketplaces) {
+    if (before?.marketplaces.includes(name) && before.sources.get(name) === marketplaceEntryDigest(entry)) continue;
+    if (!fetchedFromSource(name, entry, projectRoot) && marketplaceFolder(name)) {
+      refused.push({ kind: "marketplace", key: name, result: { verdict: "missing",
+        reasons: ["what is on disk for it came from another source than the settings name now, so there is nothing to check yet"] } });
+      continue;
+    }
+    judge("marketplace", name, () => [marketplaceFolder(name)].filter(Boolean));
   }
-  for (const key of added(now.plugins, before?.plugins)) {
-    const result = judge("plugin", key, pluginFolders(key, projectRoot));
-    if (result.verdict === "clean") continue;
-    refused.push({ kind: "plugin", key, result });
-    kept.plugins = kept.plugins.filter((k) => k !== key);
+  for (const key of now.plugins) {
+    if (!before?.plugins.includes(key)) judge("plugin", key, () => pluginFolders(key, projectRoot));
   }
 
-  writeBaseline(file, kept);
+  const keysOf = (kind) => refused.filter((r) => r.kind === kind).map((r) => r.key);
+  writeBaseline(file, now, { plugins: keysOf("plugin"), marketplaces: keysOf("marketplace") });
   if (refused.length === 0) process.exit(0);
 
   const lines = refused.map(({ kind, key, result }) =>

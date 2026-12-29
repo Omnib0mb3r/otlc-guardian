@@ -13,10 +13,15 @@
 //   - its config makes Claude Code start a command: a hook, an MCP
 //     server, an LSP server or a monitor, from hooks/hooks.json,
 //     .mcp.json, .lsp.json, monitors/monitors.json, or the hooks,
-//     mcpServers, lspServers and monitors fields of
-//     .claude-plugin/plugin.json (inline, a path, or a list of both).
-//     What that command runs or fetches when it starts is not in the
-//     folder, so each one holds as plugin-runs-command, named.
+//     mcpServers, lspServers, monitors and settings fields of
+//     .claude-plugin/plugin.json (inline, a path, or a list of both), or
+//     a status line, from settings.json. What that command runs or
+//     fetches when it starts is not in the folder, so each one holds as
+//     plugin-runs-command, named.
+//   - its Markdown makes Claude Code run a command when a skill or a
+//     command is loaded: `hooks` in the frontmatter, an exclamation mark
+//     before a backtick span, or a fenced block that opens with one.
+//     Each holds as plugin-runs-command too.
 //   - a script those commands call, in a language the executable list
 //     leaves out because Windows does not run it on a double-click
 //     (.mjs, .py, ...), any file in bin/, which Claude Code puts on
@@ -33,7 +38,7 @@ import { extOf } from "./type.js";
 
 /** Script languages a plugin's commands run that the executable list does not name. */
 export const PLUGIN_SCRIPT_EXTENSIONS = new Set([
-  "mjs", "cjs", "ts", "mts", "cts", "py", "pyw", "rb", "pl", "php", "lua",
+  "mjs", "cjs", "ts", "mts", "cts", "tsx", "jsx", "py", "pyw", "rb", "pl", "php", "lua",
 ]);
 
 const BIN = "bin/";
@@ -46,10 +51,11 @@ const KINDS = {
   mcp: { file: ".mcp.json", what: "an MCP server" },
   lsp: { file: ".lsp.json", what: "an LSP server" },
   monitors: { file: "monitors/monitors.json", what: "a monitor" },
+  settings: { file: "settings.json", what: "a setting" },
 };
 
 // Manifest field -> kind. `experimental.monitors` is read as well.
-const MANIFEST_FIELDS = { hooks: "hooks", mcpServers: "mcp", lspServers: "lsp", monitors: "monitors" };
+const MANIFEST_FIELDS = { hooks: "hooks", mcpServers: "mcp", lspServers: "lsp", monitors: "monitors", settings: "settings" };
 
 /**
  * Per file, from checkExecutable, when `alreadyBlocked` is false.
@@ -129,6 +135,9 @@ export function checkPluginConfig(ctx, listed) {
     }
   }
 
+  for (const { rel, data } of byPath.values()) {
+    if (data !== undefined && extOf(rel) === "md") markdownCommands(data.toString("utf8"), rel, found);
+  }
   heldAsRun(ctx, byPath);
 
   for (const c of found.slice(0, MAX_COMMANDS)) {
@@ -142,11 +151,47 @@ export function checkPluginConfig(ctx, listed) {
   }
 }
 
+// Claude Code's own patterns for the two forms.
+const INLINE_COMMAND = /(?<=^|\s)!`([^`]+)`/;
+const COMMAND_BLOCK = /```!\s*([^\n]*)/;
+
+// A `hooks` key in YAML: at the start of a line or in a flow collection,
+// after a list dash, an explicit key's `?`, a tag or an anchor, quoted or
+// not. Each repeat ends where the next can begin, so the match takes
+// linear time on any input.
+const HOOKS_KEY = /(?:^|[{,[])[ \t]*(?:(?:[-?]|[&!][^\s,{}[\]&]*)[ \t]+)*["']?hooks["']?\s*:/m;
+// An anchor on the word, which an alias can make a key elsewhere.
+const HOOKS_ANCHOR = /&[^\s,{}[\]&]+[ \t]+["']?hooks["']?[ \t]*(?:$|[,}\]#])/m;
+const YAML_ESCAPE = /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8}))/g;
+
+/** The YAML that opens a Markdown file, its character escapes read; "" when there is none. */
+function frontmatter(text) {
+  const lines = text.replace(/^\ufeff/, "").split(/\r\n|\r|\n/);
+  if (!lines[0].startsWith("---")) return "";
+  const end = lines.findIndex((line, i) => i > 0 && line.startsWith("---"));
+  return lines.slice(1, end === -1 ? undefined : end).join("\n").replace(YAML_ESCAPE, (all, x, u, U) => {
+    const code = parseInt(x ?? u ?? U, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
+/** What Claude Code runs when it loads this file as a skill, a command or an agent, one entry for each form. */
+function markdownCommands(text, rel, found) {
+  const yaml = frontmatter(text);
+  if (HOOKS_KEY.test(yaml) || HOOKS_ANCHOR.test(yaml)) {
+    found.push({ rel, what: "hooks", where: "frontmatter", does: "run when it is loaded" });
+  }
+  for (const [form, what] of [[INLINE_COMMAND, "an inline command"], [COMMAND_BLOCK, "a command block"]]) {
+    const m = form.exec(text);
+    if (m) found.push({ rel, what, where: `line ${text.slice(0, m.index).split("\n").length}`, does: `runs ${shown(m[1].trim())}` });
+  }
+}
+
 // A shell or interpreter, its options, then a path under the plugin's
 // root: `sh ${CLAUDE_PLUGIN_ROOT}/data/4242`, `. "$CLAUDE_PLUGIN_ROOT/x"`.
 const RUN_FROM_ROOT = new RegExp(
   String.raw`(?:^|[\s;&|(\x60'"])(?:sh|bash|zsh|dash|ksh|source|\.|node|bun|deno(?:\s+run)?|python[\d.]*|py|ruby|perl|php|pwsh|powershell)` +
-  String.raw`(?:\s+-{1,2}[\w-]+)*\s+["']?\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)[\\/]([^\s"'\x60;|&()<>]+)`, "gi");
+  String.raw`(?:\s+-[\w-]+)*\s+["']?\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)[\\/]([^\s"'\x60;|&()<>]+)`, "gi");
 
 /**
  * A file with no script extension and no #! line still runs when the

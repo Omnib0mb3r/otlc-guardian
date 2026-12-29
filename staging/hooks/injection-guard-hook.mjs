@@ -7614,9 +7614,11 @@ process.stdin.on("end", () => {
   const record = (decision, reason) => {
     if (!findings.some((f) => f.reason === reason)) findings.push({ decision, reason });
   };
+  let noPrompts = false;
 
   try {
     const data      = JSON.parse(input);
+    noPrompts       = data.permission_mode === "bypassPermissions";
     const toolName  = data.tool_name;
     const toolInput = data.tool_input && typeof data.tool_input === "object" ? data.tool_input : {};
 
@@ -7655,7 +7657,6 @@ process.stdin.on("end", () => {
     // has switched confirmation prompts off, so there is nobody to ask and
     // the documented behavior of "ask" there is not something this hook
     // should lean on. Anything that would have asked is denied instead.
-    const noPrompts    = data.permission_mode === "bypassPermissions";
     const confirmOrDeny = noPrompts ? "deny" : "ask";
     const bypassNote    = noPrompts
       ? " Denied because this session runs with permission prompts bypassed; make this change by hand or leave bypass mode."
@@ -8211,6 +8212,14 @@ process.stdin.on("end", () => {
     }
     emitVerdict(findings);
   } catch (err) {
+    // The input decides how deep the readers recurse, so running out of
+    // stack is a call that could not be read, not a broken hook.
+    if (err instanceof RangeError) {
+      record(noPrompts ? "deny" : "ask",
+        `${TAG} Guardian could not read this tool call to its end (${err.message}): it is nested too deeply or too long, ` +
+        `and what it holds past that point is not known. Split it into smaller calls, or approve only if you know what it ` +
+        `does.${noPrompts ? " Denied because this session runs with permission prompts bypassed." : ""}`);
+    }
     // What was found before the error still stands: a later check
     // failing must not turn an ask or a deny into silence.
     if (findings.length > 0) {

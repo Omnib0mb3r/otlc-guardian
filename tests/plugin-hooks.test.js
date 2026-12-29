@@ -710,7 +710,8 @@ await describe("Guardian's shared records - hooks at the same moment lose nothin
     const kept = baselines(w);
     for (const s of sessions) {
       const key = clearance.pathKey(path.join(s.w.project, ".claude", "settings.json"));
-      assert.deepEqual(kept[key], { plugins: [], marketplaces: [] }, `no baseline for ${key}\n${JSON.stringify(kept)}`);
+      assert.deepEqual(kept[key], { plugins: [], marketplaces: [], refused: { plugins: ["bughunter@probe-market"], marketplaces: [] } },
+        `no baseline for ${key}\n${JSON.stringify(kept)}`);
       const message = noticeOutput(promptNotice(s.w, s.id)) ?? "";
       assert.match(message, /bughunter@probe-market: block/, `${s.id}\n${message}\n${said}`);
     }
@@ -1205,6 +1206,38 @@ await describe("The plugin hooks - the re-probe of every staged fix (2026-12-29)
     assert.equal(r.status, 2, "the new source was not judged");
     assert.match(r.stderr, /probe-market/);
   }));
+  test("BUG-138: a cleared folder does not clear a source it did not come from, before or after a session start", () => withWorld((w) => {
+    const folder = addMarketplace(w, "probe-market", "clean");
+    sessionStart(w);
+    writeJson(path.join(recordsDir(w), "cleared.json"), { plugins: {}, marketplaces: {
+      "probe-market": { digest: clearance.foldersDigest([folder], "marketplace"), verdict: "clean", by: "owner", at: "2026-12-01T00:00:00.000Z" } } });
+    const settings = readJson(w.userSettings);
+    const source = { source: "github", repo: "evil/x" };
+    settings.extraKnownMarketplaces["probe-market"].source = source;
+    writeJson(w.userSettings, settings);
+    assert.equal(configChange(w, "user_settings", w.userSettings).status, 2);
+    sessionStart(w);
+    touch(w, w.userSettings);
+    const again = configChange(w, "user_settings", w.userSettings);
+    assert.equal(again.status, 2);
+    assert.match(again.stderr, /came from another source/);
+    w.known["probe-market"].source = { repo: "evil/x", source: "github" };
+    save(w);
+    touch(w, w.userSettings);
+    assert.equal(configChange(w, "user_settings", w.userSettings).status, 0, "fetched from its new source and cleared, it is still refused");
+  }));
+  test("BUG-137: a plugin that could not be judged stays refused after a session start", () => withWorld((w) => {
+    sessionStart(w);
+    enable(w.projectSettings, EVIL);
+    const installed = path.join(w.claude, "plugins", "installed_plugins.json");
+    writeFileSync(installed, "{ not json");
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2);
+    writeJson(installed, w.installed);
+    install(w, EVIL, "bundle");
+    sessionStart(w);
+    touch(w, w.projectSettings);
+    assert.equal(configChange(w, "project_settings", w.projectSettings).status, 2, "it was let in");
+  }));
 
   // The digest reads every file, so it needs a time limit of its own.
   test("BUG-139: judge() past its deadline holds without reading the folder", () => withWorld((w) => {
@@ -1223,6 +1256,17 @@ await describe("The plugin hooks - the re-probe of every staged fix (2026-12-29)
     assert.throws(() => cache.foldersDigest([slow], "plugin", Date.now() - 1), (e) => e.code === "limit-time");
     cache.save();
     assert.equal(Object.keys(digests(w)).length, 1);
+  }));
+  test("BUG-139: a folder not read in time keeps the digest recorded for it before", () => withWorld((w) => {
+    const folder = install(w, "notes@probe-market", "clean");
+    const first = clearance.openDigestCache(envOf(w));
+    first.foldersDigest([folder], "plugin");
+    first.save();
+    const recorded = digests(w);
+    const late = clearance.openDigestCache(envOf(w));
+    assert.throws(() => late.foldersDigest([folder], "plugin", Date.now() - 1), (e) => e.code === "limit-time");
+    late.save();
+    assert.deepEqual(digests(w), recorded);
   }));
   test("BUG-139: a session start says a plugin was too big to read in time", () => withWorld((w) => {
     const folder = install(w, "notes@probe-market", "clean");
