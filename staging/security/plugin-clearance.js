@@ -405,23 +405,54 @@ function recordCleared(kind, key, digest, verdict, by, env, now = new Date()) {
       plugins: isObject(store.plugins) ? store.plugins : {},
       marketplaces: isObject(store.marketplaces) ? store.marketplaces : {},
     };
+    // An owner's clearance of these files outlives a rule change; Guardian's does not.
+    const current = next[kind === "plugin" ? "plugins" : "marketplaces"][key];
+    if (by === "guardian" && isObject(current) && current.by === "owner" && current.digest === digest) return store;
     next[kind === "plugin" ? "plugins" : "marketplaces"][key] = { digest, verdict, by, rules: clearanceRules(), at: now.toISOString() };
     return next;
   });
 }
 
 /**
- * Keeps a verdict other than clean, with its reasons, so a session start
- * does not run the same check again. It never replaces an owner's entry.
+ * Changes the entry of a plugin or marketplace that is waiting to be
+ * judged under the current rules at this digest. An entry its owner made,
+ * or one another session judged meanwhile, is left alone.
  */
-function recordHeld(kind, key, { digest, verdict, reasons }, env) {
+function updateWaiting(kind, key, digest, change, env) {
   updateJson(clearedFile(env), (store) => {
     const name = kind === "plugin" ? "plugins" : "marketplaces";
     const entries = isObject(store[name]) ? store[name] : {};
-    if (isObject(entries[key]) && entries[key].by === "owner") return store;
-    const entry = { digest, verdict, by: "guardian", rules: clearanceRules(), reasons: reasons.slice(0, 3), at: new Date().toISOString() };
-    return { ...store, [name]: { ...entries, [key]: entry } };
+    const entry = entries[key];
+    if (!isObject(entry) || entry.digest !== digest || entry.by === "owner" || entry.rules === clearanceRules()) return store;
+    return { ...store, [name]: { ...entries, [key]: change(entry) } };
   });
+}
+
+/** Keeps a verdict other than clean, with its reasons, so a session start does not run the same check again. */
+function recordHeld(kind, key, { digest, verdict, reasons }, env) {
+  updateWaiting(kind, key, digest, () =>
+    ({ digest, verdict, by: "guardian", rules: clearanceRules(), reasons: reasons.slice(0, 3), at: new Date().toISOString() }), env);
+}
+
+/** Notes that a check could not be finished, and whether it was `slow`: used up half of a session start's time. */
+function recordTried(kind, key, digest, slow, env) {
+  updateWaiting(kind, key, digest, (entry) => ({ ...entry, tried: new Date().toISOString(), slow }), env);
+}
+
+/** When a session start last tried an entry and could not finish, in ms; 0 when none did. */
+function triedAt(entry) {
+  const at = isObject(entry) && typeof entry.tried === "string" ? Date.parse(entry.tried) : NaN;
+  return at <= Date.now() ? at : 0;
+}
+
+/**
+ * Items (`{ kind, key }`) in the order a session start judges them: those
+ * an earlier start could not finish come last, the most recent at the
+ * end, so none of them keeps the others from being checked.
+ */
+export function leastRecentlyTried(store, items) {
+  const at = ({ kind, key }) => triedAt(store[kind === "plugin" ? "plugins" : "marketplaces"][key]);
+  return [...items].sort((a, b) => at(a) - at(b));
 }
 
 function baselineFile(env) {
@@ -472,7 +503,7 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
 
   const { verdict, reasons } = checkFolders(kind, folders, digest, options);
   if (verdict === "clean") recordCleared(kind, key, digest, "clean", "guardian", env);
-  const finished = verdict === "clean" || reasons.some((r) => !UNFINISHED.has(r.code));
+  const finished = verdict === "clean" || reasons.some((r) => r.severity !== "info" && !UNFINISHED.has(r.code));
   return { verdict, digest, reasons: reasons.map(reasonLine), cleared: false, finished };
 }
 
@@ -480,18 +511,19 @@ export function judge(kind, key, folders, env = process.env, options = {}) {
 const UNFINISHED = new Set(["limit-time", "tree-changed", "tree-unreadable", "internal-error",
   "antivirus-error", "antivirus-unavailable", "antivirus-disabled"]);
 
-const heldLine = (verdict, reasons) => `cleared under older Guardian rules, and the current rules ${verdict} it` +
-  (reasons.length > 0 ? `: ${reasons.slice(0, 3).join("; ")}` : "");
+const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
+
+const OLDER = "cleared under older Guardian rules";
+const withReasons = (text, reasons) => (reasons.length > 0 ? `${text}: ${reasons.slice(0, 3).join("; ")}` : text);
 
 /**
  * Why the SessionStart hook lists a plugin or marketplace, or null when
  * it is cleared. One Guardian cleared under other rules is judged again
  * now, in the time left before `deadline` (a time in ms), and cleared
  * again when still clean. One the current rules hold is recorded, so the
- * next start lists it without checking it again. A check cut short waits
- * for the next start, unless it had at least half of `budgetMs` (what a
- * start has in all): that one is recorded too, or it would use up every
- * start and the plugins after it would never be reached.
+ * next start lists it without checking it again. A check that could not
+ * be done is not a verdict: it is tried again at the next start, or after
+ * a day when it used up half of `budgetMs`, what a start has in all.
  * @param {{ digestOf?: (folders: string[], kind: string) => string, deadline?: number, budgetMs?: number, env?: object, options?: object }} how
  * @returns {string|null}
  */
@@ -508,24 +540,29 @@ export function sessionState(store, kind, key, folders,
   if (state === "cleared") return null;
   if (state === "changed") return "changed since it was cleared";
   if (state === "never") return "not cleared";
+  const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
   if (state === "held") {
-    const entry = store[kind === "plugin" ? "plugins" : "marketplaces"][key];
     const reasons = Array.isArray(entry.reasons) ? entry.reasons.filter((r) => typeof r === "string") : [];
-    return heldLine(entry.verdict, reasons.map((r) => printable(r, 300)));
+    return withReasons(`${OLDER}, and the current rules ${entry.verdict} it`, reasons.map((r) => printable(r, 300)));
   }
-  const later = "cleared under older Guardian rules; judged again at the next session start";
-  const left = deadline - Date.now();
-  if (left <= 0) return later;
+  const tooSlow = `${OLDER}; its check did not finish in the time a session start has, and is tried again after a day ` +
+    `("guardian plugin clear" runs it in full)`;
+  if (entry.slow === true && Date.now() - triedAt(entry) < SLOW_RETRY_MS) return tooSlow;
+  const started = Date.now();
+  if (started >= deadline) return `${OLDER}; judged again at the next session start`;
   const result = judge(kind, key, folders, env, { ...options, deadline });
   if (result.verdict === "clean") return null;
-  if (!result.finished && Date.now() >= deadline) {
-    if (left < budgetMs / 2) return later;
-    result.reasons = ["the check did not finish in the time a session start has"];
-  } else if (!result.finished) {
-    return heldLine(result.verdict, result.reasons);
+  const slow = Date.now() - started >= budgetMs / 2;
+  try {
+    if (result.finished) recordHeld(kind, key, result, env);
+    else if (result.digest !== null) recordTried(kind, key, result.digest, slow, env);
+  } catch (error) {
+    result.reasons.push(`this could not be recorded (${printable(error.code ?? error.message, 60)})`);
   }
-  if (result.digest !== null) recordHeld(kind, key, result, env);
-  return heldLine(result.verdict, result.reasons);
+  if (result.finished) return withReasons(`${OLDER}, and the current rules ${result.verdict} it`, result.reasons);
+  if (slow) return tooSlow;
+  if (Date.now() >= deadline) return `${OLDER}; judged again at the next session start`;
+  return withReasons(`${OLDER}, and it could not be checked again now`, result.reasons);
 }
 
 function missingReason(kind) {

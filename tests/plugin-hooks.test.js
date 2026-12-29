@@ -1326,6 +1326,70 @@ await describe("Clearance records the rules it was made under (BUG-100)", () => 
     assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }), null);
   }));
 
+  test("sessionState(): an information line does not make an antivirus failure a verdict", () => withWorld((w) => {
+    const installPath = install(w, "notes@probe-market", "clean");
+    addFiles(installPath, { "notes.md": "caf\u200be notes\u200d\n" });
+    assert.equal(clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), cleanScan).verdict, "clean");
+    recordEntry(w, "plugin", "notes@probe-market", {
+      digest: clearance.foldersDigest([installPath], "plugin"), verdict: "clean", by: "guardian", rules: "inbound-1+older", at: "2026-12-01T00:00:00.000Z",
+    });
+    assert.match(stateOf(w, "notes@probe-market", installPath, { options: countingScan({ status: "unavailable" }).options }) ?? "", /antivirus-unavailable/);
+    assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }), null);
+  }));
+
+  test("sessionState(): a slow start does not undo another session's clean verdict", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const options = { platform: "win32", antivirus: () => {
+      clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), cleanScan);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+      return { engine: "Test engine", status: "error", detail: "test" };
+    } };
+    stateOf(w, "notes@probe-market", installPath, { options, deadline: Date.now() + 1000, budgetMs: 1000 });
+    assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan, deadline: 0 }), null);
+  }));
+
+  test("sessionState(): a check that did not finish is tried again a day later", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const slow = countingScan({ status: "error" }, 1100);
+    stateOf(w, "notes@probe-market", installPath, { options: slow.options, deadline: Date.now() + 1000, budgetMs: 1000 });
+    assert.match(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }) ?? "", /did not finish/);
+    const file = path.join(w.claude, "otlc-guardian", "cleared.json");
+    const store = readJson(file);
+    store.plugins["notes@probe-market"].tried = new Date(Date.now() - 25 * 3600 * 1000).toISOString();
+    writeJson(file, store);
+    assert.equal(stateOf(w, "notes@probe-market", installPath, { options: cleanScan }), null);
+  }));
+
+  test("leastRecentlyTried() puts what an earlier start could not finish after the rest", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    stateOf(w, "notes@probe-market", installPath, { options: countingScan({ status: "error" }).options });
+    const order = clearance.leastRecentlyTried(clearance.readCleared(envOf(w)), [
+      { kind: "plugin", key: "notes@probe-market" }, { kind: "plugin", key: "other@probe-market" }, { kind: "marketplace", key: "m" },
+    ]);
+    assert.deepEqual(order.map((o) => o.key), ["other@probe-market", "m", "notes@probe-market"]);
+  }));
+
+  test("sessionState(): a record that cannot be written still gives the reason", () => withWorld((w) => {
+    const installPath = heldByNewerRules(w);
+    const store = clearance.readCleared(envOf(w));
+    const file = path.join(w.claude, "otlc-guardian", "cleared.json");
+    rmSync(file);
+    mkdirSync(file);
+    const why = clearance.sessionState(store, "plugin", "runner@probe-market", [installPath], { env: envOf(w), options: cleanScan });
+    assert.match(why ?? "", /plugin-runs-command/);
+  }));
+
+  test("judge(): a clean verdict does not replace the clearance its owner made meanwhile", () => withWorld((w) => {
+    const installPath = stalePlugin(w);
+    const digest = clearance.foldersDigest([installPath], "plugin");
+    const options = { platform: "win32", antivirus: () => {
+      recordEntry(w, "plugin", "notes@probe-market", { digest, verdict: "clean", by: "owner", rules: clearance.clearanceRules(), at: "2026-12-29T00:00:00.000Z" });
+      return { engine: "Test engine", status: "clean", detail: "test" };
+    } };
+    clearance.judge("plugin", "notes@probe-market", [installPath], envOf(w), options);
+    assert.equal(cleared(w).plugins["notes@probe-market"].by, "owner");
+  }));
+
   test("sessionState() keeps the other answers: not cleared, changed since, cleared", () => withWorld((w) => {
     const installPath = install(w, "notes@probe-market", "clean");
     const state = () => clearance.sessionState(clearance.readCleared(envOf(w)), "plugin", "notes@probe-market", [installPath], { env: envOf(w), options: cleanScan });

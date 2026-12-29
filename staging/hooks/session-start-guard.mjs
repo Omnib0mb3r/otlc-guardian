@@ -41,7 +41,7 @@ try {
   say(`${TAG} session-start-guard cannot load security/plugin-clearance.js (${String(error?.message ?? error).slice(0, 200)}), ` +
     `so the plugins in this session were not checked. Repair Guardian with "guardian update".`);
 }
-const { claudeConfigDir, knownMarketplaces, marketplaceFolder, openDigestCache, pluginFolders, printable,
+const { claudeConfigDir, knownMarketplaces, leastRecentlyTried, marketplaceFolder, openDigestCache, pluginFolders, printable,
   readCleared, sessionState, settingsEntries, settingsFiles, writeBaseline } = clearance;
 
 // Time this start may spend judging again what Guardian cleared under
@@ -96,19 +96,25 @@ function main(data, notes) {
   }
 
   const deadline = Date.now() + REJUDGE_BUDGET_MS;
-  const state = (kind, key, folders) => sessionState(store, kind, key, folders,
-    { digestOf: (f, k) => digests.foldersDigest(f, k), deadline, budgetMs: REJUDGE_BUDGET_MS });
-
-  for (const [key, file] of enabledIn) {
-    const why = state("plugin", key, pluginFolders(key, projectRoot));
-    if (why) items.push(`plugin ${printable(key)} (enabled in ${printable(file, 160)}): ${why}`);
+  const candidates = [...enabledIn].map(([key, file]) =>
+    ({ kind: "plugin", key, folders: pluginFolders(key, projectRoot), name: `plugin ${printable(key)} (enabled in ${printable(file, 160)})` }));
+  for (const key of new Set([...Object.keys(knownMarketplaces()), ...added])) {
+    const folder = marketplaceFolder(key);
+    candidates.push({ kind: "marketplace", key, folders: folder ? [folder] : [], name: `marketplace ${printable(key)}` });
   }
-  const markets = new Set([...Object.keys(knownMarketplaces()), ...added]);
-  for (const name of markets) {
-    const folder = marketplaceFolder(name);
-    const why = state("marketplace", name, folder ? [folder] : []);
-    if (why) items.push(`marketplace ${printable(name)}: ${why}`);
+  const listed = new Map();
+  for (const candidate of leastRecentlyTried(store, candidates)) {
+    const { kind, key, folders } = candidate;
+    let why;
+    try {
+      why = sessionState(store, kind, key, folders,
+        { digestOf: (f, k) => digests.foldersDigest(f, k), deadline, budgetMs: REJUDGE_BUDGET_MS });
+    } catch (error) {
+      why = `it could not be checked (${printable(error?.message ?? error, 200)})`;
+    }
+    if (why) listed.set(candidate, why);
   }
+  for (const candidate of candidates) if (listed.has(candidate)) items.push(`${candidate.name}: ${listed.get(candidate)}`);
   try {
     digests.save();
   } catch (error) {

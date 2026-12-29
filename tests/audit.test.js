@@ -4086,6 +4086,158 @@ const PATH001_FIRING = {
     `  switch (n) { case "a": break; default: log(n); }`,
     `  res.sendFile(path.join(DIR, n));`,
     `});`),
+  "a break inside an if, in a switch whose default leaves": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (req.query.kind) {`,
+    `    case "raw":`,
+    `      if (!req.query.dl) break;`,
+    `      return res.json({});`,
+    `    default:`,
+    `      return res.sendStatus(400);`,
+    `  }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a break in a catch, in a switch whose default leaves": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (req.query.kind) {`,
+    `    case "a": try { await x(); return res.end(); } catch (e) { break; }`,
+    `    default: return res.end();`,
+    `  }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a switch with a conditional break inside a loop": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  for (const f of req.query.names) {`,
+    `    switch (f) { case "a": break; default: if (x) break; continue; }`,
+    `    fs.unlinkSync(path.join(DIR, f));`,
+    `  }`,
+    `});`),
+  "a value assigned before a conditional break": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  let p;`,
+    `  switch (req.query.kind) {`,
+    `    case "raw":`,
+    `      if (req.query.dl) { p = n; break; }`,
+    `      p = "x.txt";`,
+    `      break;`,
+    `    default: return res.end();`,
+    `  }`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "a value assigned before a break out of a loop": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  let p = "x.txt";`,
+    `  for (const t of TYPES) { if (t === req.query.type) { p = n; break; } }`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "a case label that is itself a request value": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (n) { case req.query.other: break; default: return res.end(); }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a switch case that reads a module's .default": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (req.query.fmt) {`,
+    `    case "csv":`,
+    `      render = (await import("./csv.js")).default`,
+    `      break`,
+    `  }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a normalized path that already has a folder": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const p = path.normalize("uploads/".concat(n));`,
+    `  if (p.startsWith("..")) return res.sendStatus(400);`,
+    `  res.send(fs.readFileSync(p));`,
+    `});`),
+  "a path normalized on one branch only": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  let p = decodeURIComponent(n);`,
+    `  if (p.startsWith("./")) p = path.normalize(p);`,
+    `  if (p.startsWith("..")) return res.sendStatus(400);`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "one leading ../ stripped from a normalized path": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const p = path.normalize(n).replace(/^\\.\\.\\//, \"\");",
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "one leading group of .. stripped, not repeated": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const p = path.normalize(n).replace(/^(\\.\\.[\\/\\\\])/, \"\");",
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "segments spread back into a join": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  res.sendFile(path.join(DIR, ...n.split("/")));`,
+    `});`),
+  "segments cut and joined again": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const p = n.split("/").slice(1).join("/");`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "empty segments dropped and the rest joined": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const p = n.split("/").filter(Boolean).join("/");`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "empty segments dropped by a callback": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const p = n.split("/").filter((s) => s).join("/");`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "segments joined one by one in a loop": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  let p = DIR;`,
+    `  for (const s of n.split("/")) p = path.join(p, s);`,
+    `  res.sendFile(p);`,
+    `});`),
+  "slashes collapsed, not removed": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const p = n.replace(/\\/+/g, \"/\");",
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "separators replaced by a slash": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const p = n.replace(/[\\\\/]+/g, \"/\");",
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "a class of any punctuation": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^[\\p{L}\\p{P}]+$/u.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a class with an escaped code for the slash": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^[\\w.\\x2f]+$/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a pattern that ends in a literal dollar": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^[a-z]+\\$/.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
 };
 
 const PATH001_SILENT = {
@@ -4292,6 +4444,45 @@ const PATH001_SILENT = {
     `  if (n.split("/").includes("..")) return res.sendStatus(400);`,
     `  res.sendFile(path.join(DIR, n));`,
     `});`),
+  "the last segment only": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  res.sendFile(path.join(DIR, n.split("/").pop()));`,
+    `});`),
+  ".. filtered out of the segments": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  const p = n.split("/").filter((s) => s !== "..").join("/");`,
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "the segments refused when one is ..": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  if (n.split("/").some((s) => s === "..")) return res.sendStatus(400);`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "every leading .. stripped from a normalized path": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  const p = path.normalize(n).replace(/^(\\.\\.[\\/\\\\])+/, \"\");",
+    `  res.send(fs.readFileSync(path.join(DIR, p)));`,
+    `});`),
+  "a class of letters in any script": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    "  if (!/^[\\p{L}\\p{N}_-]+$/u.test(n)) return res.sendStatus(400);",
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
+  "a switch allowlist with a break in each case": js(
+    `app.get("/f/:name", async (req, res) => {`,
+    `  const n = req.params.name;`,
+    `  switch (n) {`,
+    `    case "a": { log(n); break; }`,
+    `    case "b": if (x) break; log(n); break;`,
+    `    default: return res.end();`,
+    `  }`,
+    `  res.sendFile(path.join(DIR, n));`,
+    `});`),
 };
 
 const PATH011_FIRING = {
@@ -4425,6 +4616,76 @@ const PATH011_FIRING = {
     `    if DIR not in t.parents:`,
     `        raise HTTPException(400)`,
     `    return FileResponse(t)`),
+  "the parts of a path joined again": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return FileResponse(os.path.join("/srv/files", *Path(name).parts))`),
+  "the parts of a path given to joinpath": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return FileResponse(ROOT.joinpath(*Path(name).parts))`),
+  "the parts after the first joined again": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    rel = Path(*Path(name).parts[1:])`,
+    `    return FileResponse(ROOT / rel)`),
+  "normpath of a path under a root": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    p = os.path.normpath(ROOT.joinpath(name))`,
+    `    if p.startswith(".."):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(p)`),
+  "normpath of a formatted path": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    p = os.path.normpath("uploads/{}".format(name))`,
+    `    if p.startswith(".."):`,
+    `        raise HTTPException(400)`,
+    `    return FileResponse(p)`),
+  "the rest after the first separator": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    kind, rest = name.split("/", 1)`,
+    `    return FileResponse(ROOT / rest)`),
+  "the rest after a partition": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    kind, _, rest = name.partition("/")`,
+    `    return FileResponse(ROOT / rest)`),
+  "the folder before the last separator": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return os.listdir(os.path.join(ROOT, name.rsplit("/", 1)[0]))`),
+  "slashes collapsed by re.sub": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return FileResponse(os.path.join(ROOT, re.sub(r"/+", "/", name)))`),
+  "any() with a filter that is not the test": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    names = request.query_params.getlist("n")`,
+    `    if any(n.endswith(".exe") for n in names if ".." in n):`,
+    `        raise HTTPException(400)`,
+    `    for n in names:`,
+    `        open(os.path.join("/srv", n)).read()`),
+  "all() over the known names only": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    names = request.query_params.getlist("n")`,
+    `    if not all(sizes[n] < 100 for n in names if n in KNOWN):`,
+    `        raise HTTPException(400)`,
+    `    for n in names:`,
+    `        open(os.path.join("/srv", n)).read()`),
+  "a value assigned before a break": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    p = DEFAULT`,
+    `    for t in TYPES:`,
+    `        if t == request.query_params.get('t'):`,
+    `            p = name`,
+    `            break`,
+    `    return FileResponse(ROOT / p)`),
 };
 
 const PATH011_SILENT = {
@@ -4569,6 +4830,27 @@ const PATH011_SILENT = {
     `    if '..' in Path(name).parts:`,
     `        raise HTTPException(400)`,
     `    return FileResponse(os.path.join(DIR, name))`),
+  "the last part after rsplit": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return FileResponse(ROOT / name.rsplit("/", 1)[-1])`),
+  "the first segment only": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    kind, rest = name.split("/", 1)`,
+    `    return os.listdir(ROOT / kind)`),
+  "separators replaced": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    return FileResponse(ROOT / name.replace("/", "_"))`),
+  "any() that refuses each name": py(
+    `@router.get("/f/{name:path}")`,
+    `def f(name: str, names: list, request: Request):`,
+    `    names = request.query_params.getlist("n")`,
+    `    if any(".." in n or n.startswith("/") for n in names):`,
+    `        raise HTTPException(400)`,
+    `    for n in names:`,
+    `        open(os.path.join("/srv", n)).read()`),
 };
 
 describe("Route handlers - regex literals read in bounded time, and division after a postfix operator", () => {
@@ -4584,10 +4866,12 @@ describe("Route handlers - regex literals read in bounded time, and division aft
     `const pct = used! / total!; res.setHeader("Location", "/x");`,
     `const r = n++ / 2; const u = "/x";`,
     `const r = n-- / 2; const u = "/x";`,
+    `const r = total()! / 2; const u = "/x";`,
   ]) {
     test(`AUTHZ-001 fires past a division: ${line}`, () => assert.ok(auditFires({ "src/x.ts": handler(line) }, "AUTHZ-001")));
   }
   test("a regex after a logical not is still a regex", () => {
+    assert.ok(auditFires({ "src/x.ts": handler(`if (ok)!/['"{]/.test(name) && next();`) }, "AUTHZ-001"));
     assert.ok(auditFires({ "src/x.ts": handler(`if (!/"/.test(name)) next();`) }, "AUTHZ-001"));
     assert.ok(auditFires({ "src/x.ts": handler(`const ok = () => { return!/"/.test(name); };`) }, "AUTHZ-001"));
   });
@@ -4609,6 +4893,14 @@ describe("PATH-001 - JS/TS route handler passes a request value to a file API (p
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+  test("a value cut again and again on separate branches is read in bounded time", () => {
+    const cuts = Array.from({ length: 23 }, (_, i) => `  if (p.startsWith(PREFIX[${i}])) p = p.slice(PREFIX[${i}].length);`);
+    const content = js("app.get('/f', (req, res) => {", "  let p = String(req.query.name);", ...cuts, "  res.sendFile(path.join(DIR, p));", "});");
+    const started = performance.now();
+    const hits = AUDIT_RULES.find((r) => r.id === "PATH-001").fileCheckFn(content, "x.js");
+    assert.equal(hits.length, 1);
+    assert.ok(performance.now() - started < 1500);
   });
   test("silent in a test file", () => {
     assert.ok(!auditFires({ "src/routes/files.test.js": PATH001_FIRING["sendFile of a joined route parameter"] }, "PATH-001"));
