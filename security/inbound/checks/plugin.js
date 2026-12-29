@@ -178,13 +178,20 @@ export function checkPluginConfig(ctx, listed) {
 const INLINE_COMMAND = /(?<=^|\s)!`([^`]+)`/;
 const COMMAND_BLOCK = /```!\s*([^\n]*)/;
 
+// In the patterns below each repeat ends where the next can begin, so a
+// match takes linear time on any input.
+const YAML_TAG = String.raw`!(?:<[^<>\s]*>|(?!<)[^\s,{}[\]&]*)`;
 // A `hooks` key in YAML: at the start of a line or in a flow collection,
-// after a list dash, an explicit key's `?`, a tag or an anchor, quoted or
-// not. Each repeat ends where the next can begin, so the match takes
-// linear time on any input.
-const HOOKS_KEY = /(?:^|[{,[])[ \t]*(?:(?:[-?]|[&!][^\s,{}[\]&]*)[ \t]+)*["']?hooks["']?\s*:/m;
-// An anchor on the word, which an alias can make a key elsewhere.
-const HOOKS_ANCHOR = /&[^\s,{}[\]&]+[ \t]+["']?hooks["']?[ \t]*(?:$|[,}\]#])/m;
+// after a list dash, an explicit key's `?`, its value's `:`, a tag or an
+// anchor, quoted or not, with comments allowed before its colon.
+const HOOKS_KEY = new RegExp(
+  String.raw`(?:^|[{,[])[ \t]*(?:(?:[-?:]|&[^\s,{}[\]&]*|${YAML_TAG})[ \t]+)*["']?hooks["']?(?:\s*#[^\n]*\n)*\s*:`, "m");
+// An anchor, where a YAML value can begin. An alias makes its text a key
+// anywhere, so the anchor counts whatever it names. An alias alone is not
+// valid YAML, and a bare glob (*.md) looks like one.
+const YAML_ANCHOR = new RegExp(String.raw`(?:^|[-?:][ \t])[ \t]*(?:${YAML_TAG}[ \t]+)*&[^\s,{}[\]&]`, "m");
+const FLOW_ANCHOR = new RegExp(String.raw`(?:[{,[]|["']:)[ \t]*(?:${YAML_TAG}[ \t]+)*&[^\s,{}[\]&]`);
+const FLOW_COLLECTION = /(?:^|[-?:][ \t])[ \t]*[{[]/m;
 const YAML_ESCAPE = /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8}))/g;
 
 /** The YAML that opens a Markdown file, its character escapes read; "" when there is none. */
@@ -201,8 +208,11 @@ function frontmatter(text) {
 /** What Claude Code runs when it loads this file as a skill, a command or an agent, one entry for each form. */
 function markdownCommands(text, rel, found) {
   const yaml = frontmatter(text);
-  if (HOOKS_KEY.test(yaml) || HOOKS_ANCHOR.test(yaml)) {
+  // A backslash at the end of a line carries a quoted string on.
+  if (HOOKS_KEY.test(yaml) || HOOKS_KEY.test(yaml.replace(/\\\n[ \t]*/g, ""))) {
     found.push({ rel, what: "hooks", where: "frontmatter", does: "run when it is loaded" });
+  } else if (YAML_ANCHOR.test(yaml) || (FLOW_COLLECTION.test(yaml) && FLOW_ANCHOR.test(yaml))) {
+    found.push({ rel, what: "a YAML anchor", where: "frontmatter", does: "can make a hooks key out of any text" });
   }
   for (const [form, what] of [[INLINE_COMMAND, "an inline command"], [COMMAND_BLOCK, "a command block"]]) {
     const m = form.exec(text);

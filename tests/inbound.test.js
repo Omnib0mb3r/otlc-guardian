@@ -2591,6 +2591,19 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     ["hooks after a BOM and CRLF lines", "skills/notes/SKILL.md", `\ufeff${HOOKED("hooks").replace(/\n/g, "\r\n")}`],
     ["hooks as an explicit key", "skills/notes/SKILL.md", "---\nname: notes\n? hooks\n: Stop: []\n---\nText.\n"],
     ["hooks as a key made by an alias", "skills/notes/SKILL.md", "---\nname: &k hooks\n*k : {Stop: []}\n---\nText.\n"],
+    ["an anchor with the word on the next line", "skills/notes/SKILL.md", "---\nk: &a\n  hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor before a tag", "skills/notes/SKILL.md", "---\nk: &a !!str hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor after a tag", "skills/notes/SKILL.md", "---\nk: !!str &a hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor on a folded scalar", "skills/notes/SKILL.md", "---\nk: &a >-\n  hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor on a literal scalar", "skills/notes/SKILL.md", "---\nk: &a |-\n  hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor on a list item", "skills/notes/SKILL.md", "---\nk:\n  - &a\n    hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor on its own line", "skills/notes/SKILL.md", "---\nk:\n  &a\n  hooks\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor in a flow list", "skills/notes/SKILL.md", "---\nk: [x,&a \"ho\\\n  oks\"]\n*a : {Stop: []}\n---\nText.\n"],
+    ["an anchor on a split quoted string", "skills/notes/SKILL.md", "---\nk: &a \"ho\\\n  oks\"\n*a : {Stop: []}\n---\nText.\n"],
+    ["hooks as an explicit key split over two lines", "skills/notes/SKILL.md", "---\n? \"ho\\\n  oks\"\n: Stop: []\n---\nText.\n"],
+    ["hooks as an explicit key before a comment", "skills/notes/SKILL.md", "---\n? hooks # c\n: Stop: []\n---\nText.\n"],
+    ["hooks after a tag written in full", "skills/notes/SKILL.md", "---\n!<tag:yaml.org,2002:str> hooks:\n  Stop: []\n---\nText.\n"],
+    ["hooks merged in after an explicit key", "skills/notes/SKILL.md", "---\n? <<\n: hooks:\n    Stop: []\n---\nText.\n"],
     ["an inline command", "commands/go.md", "---\nallowed-tools: Bash(git status:*)\n---\nState: !`git status`\n"],
     ["an inline command with no frontmatter", "commands/go.md", "!`git status`\n"],
     ["a command block", "skills/notes/SKILL.md", "---\nname: notes\n---\n```!\ngit status\n```\n"],
@@ -2623,6 +2636,18 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     }), PLUGIN);
     assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
   });
+  for (const [shape, line] of [
+    ["& and * in a description", "description: R&D *fast*, Q&A, this & that, a &b"],
+    ["globs in allowed-tools", "allowed-tools: Bash(git *), Bash(a && b), Read(**/*.md)"],
+    ["a list of globs", "allowed-tools: [\"Bash(git *)\", Read]"],
+    ["a bare glob", "globs: *.md"],
+    ["a note in brackets", "description: shows [!NOTE] and [&more] boxes"],
+  ]) {
+    test(`BUG-142: ${shape} stays clean`, () => {
+      const r = judgeTree(folderCopy("clean", { "skills/notes/SKILL.md": `---\nname: notes\n${line}\n---\nText.\n` }), PLUGIN);
+      assert.equal(r.verdict, "clean", JSON.stringify(r.reasons));
+    });
+  }
   test("BUG-142: outside plugin mode such a file is judged as before", () => {
     assert.equal(judgeTree(folderCopy("clean", { "commands/go.md": "!`git status`\n" })).verdict, "clean");
   });
@@ -2780,6 +2805,9 @@ describe("Folders - a plugin's scripts and the commands it registers (BUG-092)",
     "frontmatter of 200,000 blank lines": `---\n${"\n".repeat(200_000)}x\n---\n`,
     "frontmatter of 200,000 flow openings": `---\n${"{&a ".repeat(200_000)}x\n---\n`,
     "frontmatter of 200,000 anchors": `---\n${"&".repeat(200_000)} x\n---\n`,
+    "frontmatter of 100,000 tags in a flow list": `---\n[${",!<a".repeat(100_000)}${",!a".repeat(100_000)}${"!a ".repeat(100_000)}x\n---\n`,
+    "frontmatter of 100,000 indicators": `---\n${"? - : ".repeat(100_000)}x\n${"[\"a\": ".repeat(100_000)}\n---\n`,
+    "frontmatter of 100,000 commented keys": `---\n${"hooks # hooks #\n".repeat(100_000)}x\n---\n`,
     "200,000 spaces after an exclamation mark": `${" !`".repeat(200_000)}\n`,
   };
   HOSTILE["a plugin path that ends in 500,000 dots"] = `Run sh \${CLAUDE_PLUGIN_ROOT}/${".".repeat(500_000)}x\n`;

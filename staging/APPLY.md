@@ -40,9 +40,7 @@ the PreToolUse hook, the plugin hooks and the folder check wanting; the
 scanner came back clean. The review of the fixes at `bb585b6` found more in
 the same places, and so did the review of those fixes at `529d48e`. Their
 High and Medium findings are fixed or stated as limits in chapter 04 of the
-manual, except BUG-142, which is open again: a `hooks` key made by a YAML
-alias passes the folder check. After that fix the whole change waits for
-its own independent review.
+manual. The fixes since `529d48e` wait for their own independent review.
 
 They are applied only after an independent re-probe of the commit being
 applied is clear. BUG-112, BUG-113, BUG-126, BUG-142, BUG-143 and the
@@ -741,6 +739,9 @@ Behavior a user will notice after the apply:
 
 | BUG-096, BUG-109, BUG-120, BUG-121 | see `git log --grep "review of bb585b6"` | hook | a stopped download, a write that may not have run, a renamed clone and Git Bash's `/tmp` keep the mark; `read` loops, `echo "$S" \| bash` and a whole program from a substitution; a download inside a longer string given to `iex`; inline code behind a script or a module is read again as the live hook reads it |
 | BUG-096, BUG-099, BUG-107, BUG-109, BUG-120 | see `git log --grep "review of 529d48e"` | hook | a PowerShell block stuck to its braces is read (`& {irm URL \| iex}`); a line break after a pipe carries on the pipeline; a file copied through a folder no longer marks the folder, and a second fetch into a clone no longer releases it; PowerShell multiplication is not a glob |
+| BUG-096, BUG-109 | see `git log --grep "any YAML anchor"` | hook | a clone named like a file (`mv next.js vendor`) keeps its mark; a download copied to the project root no longer marks the project on Windows; `echo "$S" \| sudo -E bash -` is read |
+| BUG-099 | see `git log --grep "any YAML anchor"` | hook | a pattern given to a reader after a variable is set is no path (`F=a.js; grep -n 'x *=' $F`), nor in a loop (`for f in src/*.js; do grep -n 'x *=' $f; done`) |
+| BUG-142 | see `git log --grep "any YAML anchor"` | not protected, live | any YAML anchor in a plugin's frontmatter holds, and so do four more spellings of the `hooks` key |
 | BUG-137, BUG-138, BUG-142, BUG-143 | see `git log --grep "review of bb585b6"` | clearance, ConfigChange hook, SessionStart hook; the folder check (not protected, live) | what a session start finds new is still judged for two minutes in a session already open; the change is judged in a worker thread and refused at 75 s; commands written in the manifest hold |
 
 Order: the two `security/` files first, then the hooks, so no hook

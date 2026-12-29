@@ -681,13 +681,18 @@ function missingMoveSource(ctx, dir, src) {
 /**
  * Whether a copy or a move onto `dest` lands inside it: it is a folder. An
  * earlier call read again finds the folder it made itself (mv kit tools),
- * so there the source must be inside it by name, unless it was a file (by
- * its extension) or `dest` holds the project: neither makes a folder.
+ * so there the source must be inside it by name, unless `dest` holds the
+ * project, or the source has a file's extension and `dest` was made before
+ * the source was fetched. A folder can have an extension too (next.js),
+ * and a rename keeps the time it was made.
  */
-function landsInside(ctx, dest, src = "") {
-  if (!statSync(dest, { throwIfNoEntry: false })?.isDirectory()) return false;
-  const root = foldPath(ctx.root ?? "");
-  return !ctx.history || /\.[A-Za-z]\w{0,9}$/.test(src) || root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
+function landsInside(ctx, dir, to, src = "") {
+  const dest = ctx.abs(dir, to);
+  const folder = statSync(dest, { throwIfNoEntry: false });
+  if (!folder?.isDirectory()) return false;
+  const root = foldPath((ctx.root ?? "").replace(/\\/g, "/"));
+  return !ctx.history || root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
+    (/\.[A-Za-z]\w{0,9}$/.test(src) && folder.birthtimeMs < ctx.fetchedAt(ctx.abs(dir, src))) ||
     existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
 }
 
@@ -2642,6 +2647,8 @@ const SPECIAL_BUILTINS = new Set([":", ".", "source", "break", "continue", "eval
 // those is complete. These are the names known to carry nothing a
 // program runs; a command that sets any other is not plain (H6).
 const HARMLESS_ENVIRONMENT = new Set(["NODE_ENV", "CI", "FORCE_COLOR", "NO_COLOR", "TERM", "TZ", "LANG", "LC_ALL", "DEBUG", "PORT"]);
+// The names that change which program a known reader is, or what it runs.
+const READER_ENVIRONMENT = /^(?:PATH|IFS|ENV|HOME|PAGER|MANPAGER|EDITOR|VISUAL|SHELLOPTS|BASHOPTS|CDPATH|(?:BASH|LD|DYLD|GIT|LESS|RIPGREP|MSYS)\w*)$/i;
 // A program spelled with a relative path is the one its name says only
 // in the folders package managers and virtual environments fill.
 const PROGRAM_FOLDER = /^(?:\.[\\/])?(?:node_modules[\\/]\.bin|\.?venv[\\/](?:bin|Scripts))[\\/][^\\/]+$/i;
@@ -2815,8 +2822,12 @@ const PS_VARIABLE_SETTERS = new Set(["set-variable", "sv", "set", "new-variable"
  *   a place in the text is plain; `replacedFrom`, the place from
  *   which a command word may run something else; and `prefixed`, the
  *   place of each assignment that is in one command's environment only
+ * @param {boolean} forReaders - judge for stages that only read: a variable
+ *   no reader takes a program from (READER_ENVIRONMENT), an argument that
+ *   holds one the command sets, and a compound command that sends what it
+ *   prints nowhere (sendsOn()) leave a statement plain
  */
-function plainCommand(text, tokens, dialect, outside = null) {
+function plainCommand(text, tokens, dialect, outside = null, forReaders = false) {
   // A PowerShell ( ) is an expression. It is no hazard when the statement
   // it stands in only reads, and that statement is then text as a whole.
   const reads = [];
@@ -2984,6 +2995,10 @@ function plainCommand(text, tokens, dialect, outside = null) {
         if (!HARMLESS_ENVIRONMENT.has(assigned[1])) prefixed.push(tok.start);
         continue;
       }
+      if (assigned && forReaders && !READER_ENVIRONMENT.test(assigned[1])) {
+        if (pattern || sub) opens.push({ start: tok.start, end: tok.end, word: tok.word, sub, loose: false });
+        continue;
+      }
       if (assigned && !HARMLESS_ENVIRONMENT.has(assigned[1])) spoils(tok, true);
     }
     // Set when the reader cannot say what the word is: it holds a
@@ -3015,13 +3030,16 @@ function plainCommand(text, tokens, dialect, outside = null) {
       if (dialect === "bash" && raw === tok.word) {
         const closes = BLOCK_CLOSERS.has(raw);
         if (BLOCK_OPENERS.has(raw) || closes) {
-          current.plain = false;
+          if (!forReaders || (closes && sendsOn(tokens, i + 1))) current.plain = false;
           depth += closes ? -1 : 1;
           if (depth < 0) return null;
         }
         // for NAME, select NAME: the loop sets NAME, and it stays set
         // after the loop (for PATH in ./bin; do :; done; git commit).
-        if ((raw === "for" || raw === "select") && !LOOP_NAME.test(tokens[i + 1]?.word ?? "")) replacedFrom = Math.min(replacedFrom, tok.start);
+        const loopName = tokens[i + 1]?.word ?? "";
+        if ((raw === "for" || raw === "select") && !(forReaders ? /^[A-Za-z_]\w*$/.test(loopName) && !READER_ENVIRONMENT.test(loopName) : LOOP_NAME.test(loopName))) {
+          replacedFrom = Math.min(replacedFrom, tok.start);
+        }
         // The word after one of these is a command too.
         if (COMMAND_PREFIXES.has(raw)) {
           first = true;
@@ -3055,7 +3073,7 @@ function plainCommand(text, tokens, dialect, outside = null) {
       // {NAME}>file sets NAME to the number of the descriptor it opens.
       spoils(tok, true);
     } else if (setsOneOf(raw) || (redirected && (pattern || sub))) {
-      if (spoils(tok)) return null;
+      if (!(forReaders && !redirected) && spoils(tok)) return null;
       const words = redirected || sub ? null : loopWords(raw, tok.word);
       for (const word of words ?? []) opens.push({ start: tok.start, end: tok.end, word, sub: false, loose: false, expanded: true });
       loose = words === null;
@@ -3069,6 +3087,17 @@ function plainCommand(text, tokens, dialect, outside = null) {
   if (replacedFrom < Infinity && tokens.some((tok) => tok.op === "&")) replacedFrom = -1;
   const at = (pos) => whole || statements.some((st) => pos >= st.start && pos < st.end && st.plain && st.start < replacedFrom);
   return { opens, reads, redirects, at, replacedFrom: whole ? Infinity : replacedFrom, prefixed };
+}
+
+/** Whether a compound command's output is piped or written on: `i` is the token after its closing word. */
+function sendsOn(tokens, i) {
+  for (let k = i; k < tokens.length; k++) {
+    const { op } = tokens[k];
+    if (PIPE_OPERATORS.has(op) || op === "(") return true;
+    if (CONTROL_OPERATORS.has(op)) return false;
+    if (WRITE_REDIRECTS.has(op) && !NULL_SINK.test(tokens[k + 1]?.word ?? "")) return true;
+  }
+  return false;
 }
 
 /**
@@ -3219,8 +3248,10 @@ function substitutionText(sub, dialect) {
  * @param {((spelled: string) => string[]|null)|null} matched - the names
  *   of the files on disk that a path whose last segment is a glob
  *   matches, or null when they cannot be listed
+ * @param {boolean} forReaders - blank the stages that only read and
+ *   nothing else, and keep them so after a variable is set (plainCommand())
  */
-function bareWordText(text, dialect, plainSink = null, outside = null, hooksFolder = null, matched = null) {
+function bareWordText(text, dialect, plainSink = null, outside = null, hooksFolder = null, matched = null, forReaders = false) {
   const { tokens, heredocs, comments, uncertain } = lexShell(text, dialect);
   if (uncertain) return { text, unplaced: [] };
   /** Whether a path, as spelled, is a file git runs: in .git, .husky or .githooks, or in the configured hooks folder (J1). */
@@ -3231,7 +3262,7 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
     for (const [a, b] of blank) out = `${out.slice(0, a)}${" ".repeat(b - a)}${out.slice(b)}`;
     return out;
   };
-  const plain = plainCommand(text, tokens, dialect, outside);
+  const plain = plainCommand(text, tokens, dialect, outside, forReaders);
   // Nothing is plain: text is run in the shell itself (eval, source,
   // trap), and it can define what any other command word runs. A stage
   // that runs such text is judged by the text, from the folder the shell
@@ -3383,7 +3414,8 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
   // reads into a file a redirect may write.
   const quiets = new Map();
   const quiet = (s) => {
-    if (!quiets.has(s)) quiets.set(s, moves(s) || entersVenv(s) || assigns(s) || onlyReads(text.slice(...place(s)), dialect, 0, null, outside));
+    // for NAME in WORDS only sets NAME.
+    if (!quiets.has(s)) quiets.set(s, (forReaders && s[0].word === "for") || moves(s) || entersVenv(s) || assigns(s) || onlyReads(text.slice(...place(s)), dialect, 0, null, outside));
     return quiets.get(s);
   };
   const kinds = new Map();
@@ -3611,7 +3643,7 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
     // does something else with what it prints (git commit -m security |
     // xargs rm -rf), so it earns nothing (G2b).
     const s = line[reading - 1];
-    if (s && !prefixedStage(s)) {
+    if (s && !forReaders && !prefixedStage(s)) {
       const words = s.map((tok) => tok.word);
       const whole = place(s);
       const runs = isTestRun(words);
@@ -3862,7 +3894,11 @@ function guardedNameIn(texts, dialect, cwd, root, watches = () => false) {
     // from every folder the command can be in. A regex a stage that only
     // reads is given (npm test | grep ".*"), or a commit message, is not
     // a path (BUG-087).
-    for (const view of nameViews(dialect === "powershell" ? withoutProducts(left) : left, PATH_RUN_CHAR, dialect)) {
+    // So a pattern is no path after a variable is set either: F=a.js; grep
+    // -n 'x *=' $F (BUG-099). Blanking keeps every place in the text.
+    const read = dialect === "bash" ? bareWordText(text, dialect, plainSink, outside, hooksFolder, matched, true).text : left;
+    const globbed = left.replace(/[\s\S]/g, (ch, at) => (read[at] === " " ? " " : ch));
+    for (const view of nameViews(dialect === "powershell" ? withoutProducts(globbed) : globbed, PATH_RUN_CHAR, dialect)) {
       for (const run of view.split(/[\s;|&<>()=,]+/)) {
         if (!/[*?[]/.test(run)) continue;
         for (const base of bases) {
@@ -5228,7 +5264,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     if (files.length > 0) found.fileVars.set(name, files);
   };
   const ctx = { assign, add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
-    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), launches: found.launches, switches: found.switches, substituted: [] };
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), fetchedAt: found.fetchedAt, launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, subsAt, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
@@ -5350,10 +5386,14 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   let heredocsSeen = 0;
   let place = 0; // the token that ends the stage being read
   let continues = false; // whether nothing but line breaks came after a pipe
-  /** The program the pipe after this stage feeds, behind sudo and env. */
+  /** The program the pipe after this stage feeds, behind sudo, env and NAME=value words. */
   const follower = () => {
-    const next = tokens.slice(place + 1, place + 6).filter((tok) => tok.word !== undefined).map((tok) => commandName(tok.word));
-    return next.find((name) => name !== "sudo" && name !== "env" && name !== "exec" && name !== "command") ?? "";
+    const start = tokens.findIndex((tok, k) => k > place && tok.op !== "\n");
+    if (start < 0) return "";
+    const end = tokens.findIndex((tok, k) => k > start && tok.word === undefined);
+    let next = tokens.slice(start, end < 0 ? undefined : end).map((tok) => tok.word ?? "");
+    while (/^[A-Za-z_]\w*=/.test(next[0] ?? "")) next = next.slice(1);
+    return commandName(unwrapped(next).words[0] ?? "");
   };
   // PowerShell assignments whose value starts with a group ($s = (irm URL),
   // $s = (iwr URL).Content): the variable takes what the statement gives
@@ -6148,7 +6188,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
     const intoDir = target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
-      || Boolean(dest && landsInside(ctx, abs(dir, dest), sources[0]));
+      || Boolean(dest && landsInside(ctx, dir, dest, sources[0]));
     const recursive = name === "mv" || args.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive" || a === "--archive" ||
       (cut && (longOption(a, "--recursive") || longOption(a, "--archive"))));
     // A symbolic link keeps its source as spelled, and a relative one is
@@ -6763,7 +6803,7 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
     const sources = psPaths(args, name, ["path", "literalpath"], 0);
     const dest = psPaths(args, name, ["destination"], 1)[0];
     if (dest) {
-      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || landsInside(ctx, abs(dir, dest), sources[0]);
+      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || landsInside(ctx, dir, dest, sources[0]);
       const recursive = PS_MOVERS.has(name) || named.has("recurse");
       for (const src of sources) {
         const gone = PS_MOVERS.has(name) ? missingMoveSource(ctx, dir, src) : null;
@@ -7677,7 +7717,9 @@ function earlierFetches(calls, root) {
       marks.own.set(foldPath(path.resolve(cwd, file).replace(/\\/g, "/")), k);
       continue;
     }
-    const found = { decoded: [], filters: [], quiet: [], root, history: true, inbound: marks.inbound, fetchOf: marks.fetchOf };
+    // A source this same call fetches has no mark yet.
+    const fetchedAt = (source) => Math.min(firstFetchedInto(marks, source), Date.parse(at));
+    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf };
     const targets = shellWriteTargets(command, cwd, 0, dialect, found);
     if (!failed) for (const key of found.spelled) marks.own.set(key, k);
     for (const [target, entry] of targets) if (entry.sources.has(DOWNLOADED)) mark(marks, foldPath(target), k, Date.parse(at));
