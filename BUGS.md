@@ -153,7 +153,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-139 | SMOKE-TESTING | HIGH (staged): a plugin with tens of thousands of files makes the ConfigChange and SessionStart hooks time out, silently |
 | BUG-140 | SMOKE-TESTING | MEDIUM (staged): when nothing can be created in Guardian's records folder, both plugin hooks loop until they are killed |
 | BUG-141 | SMOKE-TESTING | MEDIUM (staged): an owner's clearance is lost when Guardian clears another version of the same plugin for another project |
-| BUG-142 | SMOKE-TESTING | HIGH: a command in a plugin's Markdown (a skill's `hooks` frontmatter, an inline command) passes the folder check clean |
+| BUG-142 | IN-PROGRESS | HIGH: a command in a plugin's Markdown (a skill's `hooks` frontmatter, an inline command) passes the folder check clean |
 | BUG-143 | SMOKE-TESTING | HIGH: a shell name followed by about 40 `--option` words in a plugin's text hangs the folder check, so the ConfigChange hook is killed and the plugin let in (not BUG-139, where the time goes on reading many files; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-085, the shell reader dropping text; not BUG-113, what this pattern is for) |
 
 <!-- INDEX END -->
@@ -2894,9 +2894,11 @@ Limits: a project file edited with the Edit tool after an unpack over its folder
 
 Tests: "BUG-096, ... re-probe: ..." in the same group, red before.
 
+**Fourth round (independent review of `529d48e`, 2026-12-29; fixed in staging, not applied).** Reading a renamed folder had a cost: a downloaded file copied into a folder and removed again marked the whole folder (`cp dl/logo.png .; rm logo.png`, then `bash scripts/dev.sh` was denied). A file, by its extension, and a target that holds the project never count as a rename (`landsInside()`). And a second fetch into a clone released all of it, because the clone's own repository was then older than the newest fetch; `committedBefore()` now compares the repository with the first fetch (`firstFetchedInto()`). Limit: `git mv kit tools` loses the mark.
+
 More limits from these reviews, not fixed:
 
-- 20,000 `[string]` casts, or a variable followed by 50,000 property reads, in front of a command keep the live and the staged hook busy past 90 s.
+- 20,000 `[string]` casts, or a variable followed by 50,000 property reads, in front of a command keep the live and the staged hook busy past 90 s; 4,000 piped `echo`s take 25 s, and `node` with 20,000 `--a b` pairs runs both out of memory.
 - `claude -p --no-session-persistence` writes no transcript, so by the rule above (named but unreadable asks) every script git does not have committed asks there, and is denied in bypass mode. Lex's ruling (2026-12-29): the rule stays.
 - `bash "$PWD/i.sh"` after an earlier fetch is silent.
 - 200 earlier heredocs of 800 lines each cost 10.7 s at every script run.
@@ -2947,7 +2949,9 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
 10. `claude --settings ~/.claude/settings.json` is denied when that file has hooks, though the session loads it anyway.
 11. ConfigChange refuses every change to a settings file that starts with a BOM.
 
-Not started.
+12. PowerShell multiplication was read as a glob that matches `.claude`: `$x = $b * 2`, `1..3 | % {$_ * 2}`. Fixed in staging, 2026-12-29 (`withoutProducts()`), not applied; tests "BUG-099, re-probe: ...". `Remove-Item *` is still denied.
+
+The rest is not started.
 
 ### BUG-100: A plugin clearance records no rule version
 
@@ -3123,6 +3127,8 @@ Cause: `runsFetched()` reads `/dev/stdin` as a file on disk; xargs handing its i
 
 Limit: `echo "$(curl URL)" > x.sh; bash x.sh` and a heredoc with a download in it (`bash <<EOF`) are silent. Held, the first would also deny `echo "VERSION=$V" >> .env` after `V=$(curl ...)`.
 
+**Fourth round (independent review of `529d48e`, 2026-12-29; staged, not applied).** A line break after a pipe lost what was piped, on the live hook as well (`curl URL |` and `bash` on the next line): the empty line was read as a stage of its own. It is skipped now. `echo "$S" | sudo bash` and `curl URL | { read -r S; eval "$S"; }` are denied. More limits: `read` fed by `< <(curl URL)`, `bash <(echo "$S")`, and `echo "$S"` into an interpreter that is no shell or through `tee`.
+
 ### BUG-110: PowerShell fetched code in a variable or a script block runs silently
 
 **Status:** SMOKE-TESTING · **Found:** 2026-12-02
@@ -3266,6 +3272,8 @@ Lex's triage (2026-12-02): fix. Lex approved (2026-12-02): `$t = $s` and `$r.Con
 **Extended (independent re-probe at `c134eec`, 2026-12-29; staged, not applied).** `Invoke-Expression` was read only as the one word of its statement, so everyday spellings were silent: `try { iex (irm URL) } catch { }`, `$x = iex (irm URL)`, `iex -Command (irm URL)`, `iex (New-Object Net.WebClient).DownloadString(URL)`, `$w=New-Object Net.WebClient; iex $w.DownloadString(URL)`, `[string]$s = irm URL; iex $s`, `iex "$($s)"` and `try { $s = (irm URL) } catch { }; iex $s`. `psStatement()` finds the statement a stage ends in, and a method called on `iex`'s group keeps the evaluator. Tests: "BUG-120, re-probe: ...".
 
 **Third round (independent review of `bb585b6`, 2026-12-29; staged, not applied).** A download inside a longer string was never seen, on the live hook either, among them a common installer line: `iex "& { $(irm URL) } -UseMSI"`. Text after the subexpression hid it, a variable counted only as a whole word, and braces in a quoted string were read as script blocks. Now denied, with `$s = irm URL; iex "& { $s } -x"`, `[scriptblock]::Create("$(irm URL)")`, `"$(irm URL)" | iex`, `powershell -Command "& { irm URL | iex }"`, `.{ iex (irm URL) }`, `$s = $(irm URL)`, `$s = [string](irm URL)` and `[Net.WebClient]::new().DownloadString(URL)`. A substitution in PowerShell counts for the words it stands in, so `Write-Host "$(irm http://localhost:3000/health)"; iex "$(fnm env)"` is silent again. `Set-Content x.ps1 (irm URL); .\x.ps1` stays with BUG-130.
+
+**Fourth round (independent review of `529d48e`, 2026-12-29; staged, not applied).** A block whose command is stuck to its brace was not read, on the live hook either: `powershell -Command "& {irm URL | iex}"`, `if ($true) {irm URL | iex}`, `try {iex (irm URL)} catch {}`. `bracesApart()` now takes the braces off each word before anything reads it, and leaves `${name}`, `@{...}` and quoted strings whole. The third round had also lost a download put in a longer string and kept in a variable (`$t = "& { $s } -y"; iex $t`), and a quoted path stuck to a closing brace; both are denied again. Limit: `[string] $s = irm URL` with a space after the cast is not read as an assignment.
 
 ### BUG-121: Interpreter options read as inline code hide the fetched script
 
@@ -3511,7 +3519,9 @@ Limit: Guardian's own clean verdicts are still one per plugin, so two projects o
 
 ### BUG-142: A command in a plugin's Markdown passes the folder check
 
-**Status:** SMOKE-TESTING · **Found:** 2026-12-29
+**Status:** IN-PROGRESS · **Found:** 2026-12-29
+
+**Reopened (independent review of `529d48e`, 2026-12-29).** A `hooks` key made by a YAML alias still passes when the word is not right behind its anchor: on the next line (`k: &a`, then `hooks`, then `*a : {...}`), after a tag (`&a !!str hooks`), as a block scalar (`&a >-`, `&a |-`), as a list item, or split in a quoted string by a backslash at the line end. Eight such forms came out clean and ran in Claude Code 2.1.352; two were run through the staged ConfigChange hook, which recorded the plugin as cleared. `HOOKS_ANCHOR` in `security/inbound/checks/plugin.js` allows only spaces between the two. Plan (Lex, 2026-12-29): hold any plugin frontmatter that uses an anchor or an alias, tests first, and check it against real installed plugins for false holds.
 
 Nearest rows, ruled out: BUG-092 is commands in the plugin's JSON config; BUG-113 and BUG-127 are text that tells the model to run a file, where here Claude Code runs the command itself; BUG-089, BUG-097 and BUG-098 are about when a plugin is judged, not what the check reads.
 

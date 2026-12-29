@@ -681,21 +681,24 @@ function missingMoveSource(ctx, dir, src) {
 /**
  * Whether a copy or a move onto `dest` lands inside it: it is a folder. An
  * earlier call read again finds the folder it made itself (mv kit tools),
- * so there the source must be inside it by name.
+ * so there the source must be inside it by name, unless it was a file (by
+ * its extension) or `dest` holds the project: neither makes a folder.
  */
 function landsInside(ctx, dest, src = "") {
   if (!statSync(dest, { throwIfNoEntry: false })?.isDirectory()) return false;
-  return !ctx.history || existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
+  const root = foldPath(ctx.root ?? "");
+  return !ctx.history || /\.[A-Za-z]\w{0,9}$/.test(src) || root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
+    existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
 }
 
 /**
  * Records a link at `dest` to `src`, both as the command spells them,
  * judged by what it reaches as a copy is: New-Item -ItemType, cmd's
- * mklink, fsutil hardlink create (re-probe 8, J8; re-probe 9, K2). A
- * symbolic link's relative source is read from the shell's folder and
- * from the link's, and one to a folder reaches every file under it; a
- * symbolic link to nothing yet cannot be judged (H9). A hard link to a
- * file that is not there is a source that is not on disk (K1).
+ * mklink, fsutil hardlink create. A symbolic link's relative source is
+ * read from the shell's folder and from the link's, and one to a folder
+ * reaches every file under it; a symbolic link to nothing yet cannot be
+ * judged. A hard link to a file that is not there is a source that is not
+ * on disk.
  */
 function addLink(dir, ctx, src, dest, symbolic) {
   const linkFolder = ctx.abs(dir, path.posix.dirname(dest.replace(/\\/g, "/")));
@@ -1357,12 +1360,12 @@ function runWrapped(words) {
 // (node, bun), -r (php); and --eval and --print. A short one is read
 // alone, at the end of a cluster (python -Bc, perl -ne) and with the code
 // stuck to it (python -c"code"); a long one with the code after "=" as
-// well (re-probe 6, G7).
+// well.
 const INLINE_CODE_LETTERS = { python: "c", node: "ep", bun: "ep", perl: "eE", ruby: "e", php: "rBRE" };
 const INLINE_CODE_LONG  = /^--(?:eval|print)(?:=|$)/;
 // Short options that take a value, the rest of the word or the next one
 // (python -W ignore, -Wignore; ruby -r./x), so a letter after them is no
-// option (BUG-121).
+// option.
 const VALUE_LETTERS = { python: "WX", node: "rC", bun: "rdcFl", perl: "I", ruby: "rICEX", php: "cdfzSt" };
 // Short options whose value is only ever the rest of the word: after
 // `perl -i` and `perl -i.bak` the next word is an option again.
@@ -3701,8 +3704,24 @@ function clearanceMentionText(text, dialect, cwd, root) {
 }
 
 /**
- * The first of Guardian's files a command's text names, or null
- * (re-probe 3, D1; re-probe 4, E8).
+ * PowerShell text with the "*" of a multiplication blanked: one between
+ * operands, in a statement that starts with a value and so runs no
+ * command. The one after a group counts only before a number.
+ */
+function withoutProducts(text) {
+  const product = /((?:^|[;|{(=\n+-])[ \t]*(?:\$[\w.:]+|\d[\d.]*)[ \t]*)\*(?=[ \t]*[$\d(])|(\)(?:\.\w+)*[ \t]*)\*(?=[ \t]*\d)/g;
+  let out = text;
+  // Each pass takes the first of a chain ($a * $b * 2).
+  for (let pass = 0; pass < 10; pass++) {
+    const next = out.replace(product, (all, value, group) => `${value ?? group};`);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * The first of Guardian's files a command's text names, or null.
  *
  * A name is found in any spelling (nameViews()), and counts when the path
  * it is part of resolves to that file in this project, from a directory
@@ -3843,7 +3862,7 @@ function guardedNameIn(texts, dialect, cwd, root, watches = () => false) {
     // from every folder the command can be in. A regex a stage that only
     // reads is given (npm test | grep ".*"), or a commit message, is not
     // a path (BUG-087).
-    for (const view of nameViews(left, PATH_RUN_CHAR, dialect)) {
+    for (const view of nameViews(dialect === "powershell" ? withoutProducts(left) : left, PATH_RUN_CHAR, dialect)) {
       for (const run of view.split(/[\s;|&<>()=,]+/)) {
         if (!/[*?[]/.test(run)) continue;
         for (const base of bases) {
@@ -5104,7 +5123,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
-  // host whose own paths do not split there (BUG-088).
+  // host whose own paths do not split there.
   // It also mounts the user's temporary folder at /tmp.
   const spelledPath = (p) => (dialect !== "bash" ? p.replace(/\\/g, "/")
     : IS_WINDOWS ? drivePath(p).replace(/^\/tmp(?=\/|$)/, () => os.tmpdir()) : p);
@@ -5242,7 +5261,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     const [first, second] = toks;
     if (first?.word === "for" && second) heldBy.set(second.word, reaching(toks.slice(2)));
     // while IFS= read -r l
-    const reader = toks.findIndex((tok) => !COMMAND_PREFIXES.has(tok.word) && !/^[A-Za-z_]\w*=/.test(tok.word));
+    const reader = toks.findIndex((tok) => tok.word !== "{" && !COMMAND_PREFIXES.has(tok.word) && !/^[A-Za-z_]\w*=/.test(tok.word));
     if (reader >= 0 && VARIABLE_READERS.has(toks[reader].word)) {
       const from = stageIn.length > 0 ? [...substitutions, { text: "", at: -1, sources: stageIn }] : substitutions;
       for (const tok of toks.slice(reader + 1)) heldBy.set(tok.word, from);
@@ -5260,7 +5279,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   if (dialect === "powershell") {
     // [IO.File]::WriteAllText('CLAUDE.md', ...): the path is an argument
     // of a .NET call, so every path-like word in the call counts.
-    // Copy and Move put the first path's content at the second (re-probe 3, D1).
+    // Copy and Move put the first path's content at the second.
     for (const m of command.matchAll(DOTNET_FILE_WRITE)) {
       const paths = pathLikeWords(m[2]);
       if (/^(?:copy|move)$/i.test(m[1]) && paths.length >= 2) {
@@ -5288,10 +5307,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
     // [scriptblock]::Create('...') and $ExecutionContext.InvokeCommand
     // .InvokeScript('...') make or run a script from a string, as
-    // Invoke-Expression does (re-probe 8, J8). A string that is not
-    // spelled out cannot be read, and the command is then uncertain.
-    // A string that is fetched, or a variable a fetch filled, is code
-    // nobody read (BUG-110): judged after the stages, which fill them.
+    // Invoke-Expression does. A string that is not spelled out cannot be
+    // read, and the command is then uncertain. A string that is fetched,
+    // or a variable a fetch filled, is code nobody read: judged after the
+    // stages, which fill them.
     for (const m of command.matchAll(PS_SCRIPT_FROM_STRING)) {
       const argument = (callArguments(command, m.index + m[0].length)?.[0] ?? "").trim();
       const literal = /^(['"])([\s\S]*)\1$/.exec(argument);
@@ -5330,9 +5349,15 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   let said = [];
   let heredocsSeen = 0;
   let place = 0; // the token that ends the stage being read
+  let continues = false; // whether nothing but line breaks came after a pipe
+  /** The program the pipe after this stage feeds, behind sudo and env. */
+  const follower = () => {
+    const next = tokens.slice(place + 1, place + 6).filter((tok) => tok.word !== undefined).map((tok) => commandName(tok.word));
+    return next.find((name) => name !== "sudo" && name !== "env" && name !== "exec" && name !== "command") ?? "";
+  };
   // PowerShell assignments whose value starts with a group ($s = (irm URL),
   // $s = (iwr URL).Content): the variable takes what the statement gives
-  // when it ends, outside the group it opened (BUG-120).
+  // when it ends, outside the group it opened.
   const assigning = []; // [{ name, depth }]
   const finish = (op) => {
     let own = words;
@@ -5345,7 +5370,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     const before = pipeIn;
     const stageIn = [...pipeIn, ...groups.flatMap((g) => g.stdin)];
     ctx.substituted = reaching(stageWords);
-    if (dialect === "bash") fill(stageWords, stageIn);
+    if (dialect === "bash") fill(stageWords, [...stageIn, ...substituted]);
     // Fetched content passed on (curl | tee x) is credited to the step that printed it.
     const fedFetched = [...stageIn, ...substituted].some(fetchedIn);
     const outerOrigin = found.origin;
@@ -5429,8 +5454,16 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     }
     // echo "$S" | bash runs what a substitution printed. Handed to another
     // program it is a value like any other.
-    if ((op === "|" || op === "|&") && dialect === "bash" && TEXT_SAYERS.has(commandName(own[0] ?? "")) && SHELLS.has(commandName(tokens[place + 1]?.word ?? ""))) {
+    if ((op === "|" || op === "|&") && dialect === "bash" && TEXT_SAYERS.has(commandName(own[0] ?? "")) && SHELLS.has(follower())) {
       pipeIn = [...pipeIn, ...ctx.substituted.flatMap((s) => s.sources)];
+    }
+    // "& { $s } -y" | iex, where a fetch filled $s.
+    if (op === "|" && dialect === "powershell" && own.length === 1 && PS_EVALUATORS.has(follower())) {
+      const held = psVariablesIn(own[0]).find((v) => found.fetchedVars.has(v));
+      if (held) {
+        pipeIn = [...pipeIn, DOWNLOADED];
+        found.stdoutFetch = found.fetchedVars.get(held);
+      }
     }
     said =(op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
@@ -5442,15 +5475,19 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.word !== undefined) {
-      words.push(tok.word);
+      words.push(...(dialect === "powershell" ? bracesApart(tok.word, command.slice(tok.start, tok.end)) : [tok.word]));
       stageWords.push(tok);
+      continues = false;
+    } else if (tok.op === "\n" && continues) {
+      continue; // the line after a pipe is the rest of the pipeline
     } else if (CONTROL_OPERATORS.has(tok.op)) {
+      continues = tok.op === "|" || tok.op === "|&";
       place = i;
       finish(tok.op);
     } else if (WRITE_REDIRECTS.has(tok.op) || READ_REDIRECTS.has(tok.op)) {
       const next = tokens[i + 1];
       // A process substitution: >(cmd) is a pipe into cmd, and <(cmd) is
-      // what cmd prints, read as a file (re-probe 6, G4).
+      // what cmd prints, read as a file.
       if (next?.op === "(" && dialect === "bash" && (tok.op === ">" || tok.op === "<")) {
         let open = 0;
         let j = i + 1;
@@ -5734,13 +5771,13 @@ function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = fal
     return bare ? fetchedFile(bare) : null;
   }
   if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
-    // iex $s, where a fetch filled $s earlier in the command (BUG-110).
+    // iex $s, where a fetch filled $s earlier in the command.
     const held = args.map((a) => psVariable(a, { members: true }));
     const filled = [...held, ...args.flatMap(psVariablesIn)].find((v) => v !== null && ctx.fetchedVars.has(v));
     if (filled) return { step: ctx.fetchedVars.get(filled) };
-    // $s = Get-Content f -Raw; iex $s: the files a variable was filled from (BUG-119).
+    // $s = Get-Content f -Raw; iex $s: the files a variable was filled from.
     for (const v of held) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
-    // iex $(irm URL), iex "& { $(irm URL) } -x": what the subexpression prints (BUG-120).
+    // iex $(irm URL), iex "& { $(irm URL) } -x": what the subexpression prints.
     if (args.some((a) => SUBEXPRESSION.test(a))) return printed() ?? stdinRun();
     return stdinRun();
   }
@@ -5783,8 +5820,9 @@ function shellOperands(args) {
 // Interpreter options whose value is a file loaded before the script or
 // the inline code, and options that take a value of another kind.
 const INTERPRETER_PRELOADS = {
-  node: /^(?:-r|--require|--import|--loader|--experimental-loader)$/,
-  bun: /^(?:-r|--preload)$/,
+  node: /^(?:-r|--require|--import|--loader|--experimental-loader|--test-global-setup)$/,
+  bun: /^(?:-r|--preload|--require|--import)$/,
+  deno: /^--(?:preload|import|require)$/,
   ruby: /^-r$/,
 };
 const INTERPRETER_VALUES = {
@@ -5814,7 +5852,7 @@ function isUnknownLongOption(word) {
  */
 function interpreterOperands(name, args) {
   const family = INTERPRETER_FAMILY[name] ?? name;
-  // deno run x.js, bun run x.js: the subcommand comes before the script (BUG-121).
+  // deno run x.js, bun run x.js: the subcommand comes before the script.
   if ((family === "deno" || family === "bun") && args[0] === "run") return interpreterOperands(name, args.slice(1));
   const preloads = [];
   const maybe = [];
@@ -5869,10 +5907,16 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
       if (op) words = [words[0], op[1], op[2], ...words.slice(2)];
     }
     // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
-    // in $s; a variable a fetch filled is remembered (BUG-110).
+    // in $s; a variable a fetch filled is remembered.
     const psAssigned = words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
     if (psAssigned !== null) {
       const result = commandWrites(words.slice(2), dir, ctx, input);
+      // $t = "& { $s } -y" holds what $s does.
+      const inString = words.length === 3 && /\s/.test(words[2]) ? psVariablesIn(words[2]).find((v) => ctx.fetchedVars.has(v)) : undefined;
+      if (inString) {
+        ctx.assign(psAssigned, [DOWNLOADED], ctx.fetchedVars.get(inString));
+        return result;
+      }
       ctx.assign(psAssigned, result.out, result.fetchStep ?? words.join(" "));
       return result;
     }
@@ -5881,14 +5925,14 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
       const out = ctx.substituted.flatMap((s) => s.sources).filter(ctx.fetchedIn);
       if (out.length > 0) return { dir, out };
     }
-    // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content (BUG-120).
+    // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content.
     const held = words.length === 1 ? psVariable(words[0], { members: true }) : null;
     if (held !== null && ctx.fetchedVars.has(held)) return { dir, out: [DOWNLOADED], fetchStep: ctx.fetchedVars.get(held) };
-    // $wc.DownloadString(URL) is a call, not a read of what $wc holds (BUG-131).
+    // $wc.DownloadString(URL) is a call, not a read of what $wc holds.
     if (held !== null && ctx.fileVars.has(held) && !DOTNET_DOWNLOAD_RESULT.test(words[0])) return { dir, out: ctx.fileVars.get(held) };
   }
   // A PowerShell script block is code the stage runs: each is read as a
-  // command of its own, with the stage's stdin (cost (c)). A word with a
+  // command of its own, with the stage's stdin. A word with a
   // space in it is a quoted string, whose braces open no block here.
   if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w) && !/\s/.test(w))) {
     const commands = scriptBlockCommands(words);
@@ -6063,11 +6107,11 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   } else if (INTERPRETERS.has(name)) {
     // perl -i and ruby -i rewrite the files they are given. The letter is
     // also found in a value stuck to another option (ruby -rfileutils,
-    // perl -Mstrict), so the inline code is read either way (G7).
+    // perl -Mstrict), so the inline code is read either way.
     if ((name === "perl" || name === "ruby") && editsInPlace(args)) for (const p of operands) add(dir, p);
     const inline = inlineCode(name, args, { past: true });
     // With no script file the program comes from stdin, and is judged by
-    // its text like -c (re-probe 5, F5).
+    // its text like -c.
     const fromStdin = operands.length === 0 || operands[0] === "-";
     const code = [inline ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "").join("\n");
     const writes = INLINE_WRITE_CALLS.some((re) => re.test(code));
@@ -6109,7 +6153,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
       (cut && (longOption(a, "--recursive") || longOption(a, "--archive"))));
     // A symbolic link keeps its source as spelled, and a relative one is
     // resolved from the link's folder, not the shell's: `ln -s
-    // ../../notes/x.md .claude/agents/a.md` reaches notes/x.md (H9). The
+    // ../../notes/x.md .claude/agents/a.md` reaches notes/x.md. The
     // source is read from both folders, since -r and a cluster that
     // only looks like -s leave it at the shell's. A link to a folder
     // makes every file under it reachable.
@@ -6264,10 +6308,28 @@ function startedWrites(program, args, dir, ctx, input) {
 const COMMAND_STRING = /[\s;&|<>(){}]/;
 
 /**
+ * A PowerShell word with the braces of a script block stuck to it taken
+ * apart: {irm is "{" and "irm", x.ps1} is "x.ps1" and "}". ${name} and
+ * @{...} stay whole, and so does a quoted string, `raw` being the word as
+ * the command spells it.
+ */
+function bracesApart(word, raw) {
+  const quoted = /^(['"])[\s\S]*\1(\}+)$/.exec(raw);
+  if (quoted) return [word.slice(0, -quoted[2].length), ...quoted[2]];
+  if (/^['"]/.test(raw) || !/[{}]/.test(word)) return [word];
+  const open = /^([.&]?\{)(?=[^{}])/.exec(word)?.[1] ?? "";
+  let rest = word.slice(open.length);
+  const count = (c) => rest.split(c).length - 1;
+  const closing = Math.min(Math.max(count("}") - count("{"), 0), /\}*$/.exec(rest)[0].length);
+  rest = rest.slice(0, rest.length - closing);
+  return [open, rest, ...Array(closing).fill("}")].filter((part) => part !== "");
+}
+
+/**
  * A PowerShell stage's words as the commands they hold: the stage's own,
  * and one for each script block, which is code the cmdlet runs
  * (ForEach-Object { Copy-Item a b }, try { ... } finally { ... }, -split
- * { ... }; re-probe 7, cost (c)). A brace stuck to a word splits it
+ * { ... }). A brace stuck to a word splits it
  * (%{Copy-Item); ${name} is a variable and stays whole.
  * @returns {string[][]}
  */
@@ -7566,6 +7628,13 @@ function fetchedInto(marks, file) {
   return newest;
 }
 
+/** When content was first fetched into a file or a folder holding it; NaN when that is not known. */
+function firstFetchedInto(marks, file) {
+  const f = foldPath(file);
+  const all = [...marks.times].filter(([key]) => f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)).flatMap(([, times]) => times.map((t) => t.since));
+  return Math.min(...all);
+}
+
 /**
  * Marks each target a command wrote from a marked file, so a mark follows
  * the content from call to call (curl -so dl.txt URL, then mv dl.txt
@@ -7630,16 +7699,17 @@ function committedAsIs(file) {
 
 /**
  * Whether a file is as it was committed before a time, in a repository
- * that was there before it: git put back what a download replaced. A clone
- * brings a repository of its own, made after it started.
+ * that was there before `first`, the first fetch into its folder: git put
+ * back what a download replaced. A clone brings a repository of its own,
+ * made after it started, and a later fetch into it does not change that.
  */
-function committedBefore(file, time) {
-  if (Number.isNaN(time) || !committedAsIs(file)) return false;
+function committedBefore(file, time, first) {
+  if (Number.isNaN(time) || Number.isNaN(first) || !committedAsIs(file)) return false;
   const committed = Number(gitOn(file, ["log", "-1", "--format=%ct", "--", path.basename(file)]) || NaN) * 1000;
   const top = gitOn(file, ["rev-parse", "--show-toplevel"]);
   try {
     const made = statSync(path.join(top ?? "", ".git")).birthtimeMs;
-    return made > 0 && made < time && committed < time;
+    return made > 0 && made < first && committed < time;
   } catch {
     return false;
   }
@@ -8084,7 +8154,7 @@ process.stdin.on("end", () => {
         carryMarks(bashTargets, shellRead.filters, earlier);
         const hit = localRuns.find((r) => {
           const since = fetchedInto(earlier, r.file);
-          return since !== null && (bashTargets.has(r.file) || !committedBefore(r.file, since));
+          return since !== null && (bashTargets.has(r.file) || !committedBefore(r.file, since, firstFetchedInto(earlier, r.file)));
         });
         if (hit) {
           const from = fetchStepOf(earlier.fetchOf, hit.file);
