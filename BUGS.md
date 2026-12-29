@@ -3354,6 +3354,8 @@ Tests "BUG-133 - ..." in `tests/audit.test.js`: AUTHZ-001 through six regex shap
 
 **Independent review (2026-12-29).** The regex reader had two faults of its own. Every unterminated `/[` on one line was read to the end of the 40,000 character window, so a 42 KB file took a minute where it had taken milliseconds; `regexEnd()` now remembers the places no regex ends from, and the same file takes 0.4 s. A division after a postfix `!`, `++` or `--` (`used! / total!`) was read as a regex and hid the handler; it is division again, and `if (x)!/re/` stays a regex. Tests: "Route handlers - regex literals read in bounded time, and division after a postfix operator".
 
+**On main (2026-12-29).** The fix (`5fbdd7b`) and both reviews' corrections (`e2160aa`, `c12d960`) landed on main at `c12d960`.
+
 ### BUG-134: A handler on a router with another name is not read
 
 **Status:** OPEN · **Found:** 2026-12-29
