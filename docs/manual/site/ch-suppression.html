@@ -144,7 +144,7 @@ src/legacy/report.js         [ERR-003, CFG-001]   # reason: CLI report script, o
 
 <h3 id="sp-repo">This repo's allowlist</h3>
 
-<p><code>security/.audit-allowlist</code> in the Guardian repo has seven entries. <code>guardian init</code> gives a new project only the three <code>security/</code> lines, which cover the Guardian modules it copies there (<code>projectAllowlistText()</code>, <a href="ch-install.html#ch-install">chapter 05</a>). Until 2026-11-10 (BUG-060) it copied all seven, and the four <code>bin/</code> and <code>tests/</code> lines exempted whatever a project kept at those paths.</p>
+<p><code>security/.audit-allowlist</code> in the Guardian repo has eight entries, the last for one rule only. <code>guardian init</code> gives a new project only the three <code>security/</code> lines, which cover the Guardian modules it copies there (<code>projectAllowlistText()</code>, <a href="ch-install.html#ch-install">chapter 05</a>). Until 2026-11-10 (BUG-060) it copied the whole list, seven entries then, and the four <code>bin/</code> and <code>tests/</code> lines exempted whatever a project kept at those paths.</p>
 
 <div class="tbl dense"><table>
 <thead><tr><th>Path</th><th>Reason given</th></tr></thead>
@@ -156,6 +156,7 @@ src/legacy/report.js         [ERR-003, CFG-001]   # reason: CLI report script, o
 <tr><td><code>tests/injection-guard.test.js</code></td><td>Fixtures hold deliberate fake secrets to prove <code>guardOutput</code> catches them</td></tr>
 <tr><td><code>tests/audit.test.js</code></td><td>Regression fixtures deliberately contain key formats, SQL concatenation and silent catches</td></tr>
 <tr><td><code>tests/sql-guard.test.js</code></td><td>Every fixture shows an unsafe query the helper rewrites</td></tr>
+<tr><td><code>tests/fuzz/fuzz.mjs</code>, <code>INJ-001</code> only</td><td>Hand-run tool that runs the route handlers it generates itself</td></tr>
 </tbody>
 </table></div>
 
