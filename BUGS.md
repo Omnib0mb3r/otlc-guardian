@@ -159,6 +159,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
 | BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
+| BUG-148 | OPEN | HIGH: a settings file that starts with a byte order mark has no settings protection: the PreToolUse hook is silent when a Write takes Guardian's hook out of it (not BUG-137, the ConfigChange hook forgetting a refused plugin; not BUG-099 item 11, where the ConfigChange hook refuses every change to such a file; not BUG-126, a BOM in a plugin's session marker; not BUG-073, a value of the wrong type, for which Claude Code loads nothing, where here it loads the file; not BUG-074, a command added to settings, where here Guardian's own is taken out; not BUG-144, what happens when the hook fails, where here it runs and finds nothing) |
 
 <!-- INDEX END -->
 
@@ -3655,7 +3656,7 @@ A native stack overflow in Node gave the same two results as the crash (with `-p
 
 - `init` and `update` put `"onFailure": "block"` on the PreToolUse entry, and keep a `"continue"` the user set. The setting refuses exit 1, which the hook used for a repair it lets through, so with the setting alone `git checkout -- security/01-injection-guard.js` was refused while the hook said it was let through. A repair now exits 0 with a warning and no decision (`letRepairThrough()`), and the setting is written only for a hook file that has that function. Until the staged hook is applied, `init` and `update` write no `onFailure`.
 - `guardian check` warns when the setting is missing or `"continue"`, when it stands beside an older hook file, and when Claude Code is older than 2.1.295.
-- With `"onFailure": "blok"` Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"`.
+- With `"onFailure": "blok"` on a command or http hook under PreToolUse, Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"` there. Under PostToolUse, UserPromptSubmit and Stop, and on prompt, agent and mcp_tool hooks, the rest of the file loads.
 - The hook asked when an agent added the setting and was silent when one removed it; now the other way round.
 
 Claude Code 2.1.294, the last release without the setting, accepts the field and runs the hook; a crash still lets the call through there. Older ones were not tried.
@@ -3663,6 +3664,22 @@ Claude Code 2.1.294, the last release without the setting, accepts the field and
 Lockout, tried in open sessions: with the hook file or `node` missing every matched call is refused. The user's own `!` command runs, and taking the setting off by hand counts from the next call. Both are in the FAQ and chapter 04.
 
 User's path, tried in real sessions from a package with the staged files, bypass mode: `guardian init` in a new project, then the hook file replaced by one that dies, or removed: the command did not run. With the scanner removed, `git checkout -- security/01-injection-guard.js` restored it; in default mode Claude Code asked for approval first. Tests: "... (BUG-144)" in `tests/hook.test.js`, `tests/plugin-hooks.test.js` and `tests/init.test.js`.
+
+**Second round (independent review of `d9e16c1`, 2026-12-30).** Three findings in `bin/guardian.js` blocked:
+
+- `update` wrote the settings before it replaced the hook file, so a run stopped between the two left `"block"` beside the old hook, which refuses repairs. The hook files go first now, and last when the package ships an older hook. An `update` from such a package also takes `"block"` off.
+- A `"continue"` on an entry under a narrower matcher, or on a second copy, became `"block"`. It is kept now.
+- `check` told the user to run `guardian update` where that changed nothing. What it says now ends the warning.
+
+With them: a value Claude Code rejects is replaced, `check` names the settings file, and a folder in the hook file's place no longer crashes it. The settings reader reported a wrong `onFailure` on every hook, which asked for no reason; it reads the field only where Claude Code drops the file. Both FAQ repairs were typed with `!` in an open session with the hook file missing: the file came back and the next call ran.
+
+Limits, the same on the live hook or by design:
+
+- With Guardian's command registered twice, Claude Code 2.1.352 runs the last copy (user, project, then local settings; file order within one). Guardian counts the weakest copy, so taking the last `"block"` away beside an earlier weaker copy is silent.
+- Taking `"onFailure"` off another Guardian hook's entry is silent. That matters once ConfigChange has it.
+- When the hook file itself is missing, the agent's own `git checkout` of it is refused too; the user's `!` command is the way.
+- `guardian update` with a line break after it is not taken for a repair.
+- `echo` with 50,000 words (100 KB) runs the hook out of memory in 5 to 7 s, live and staged. With the setting the call is refused each time.
 
 Open: the slow inputs in the table above. Next after the apply: the same setting on the ConfigChange entry, once tried in a session. A killed ConfigChange hook lets the change in today (BUG-143, limits).
 
@@ -3730,5 +3747,24 @@ One crash does not separate the scripts: at equal rates it would fall on the sta
 **Why it matters.** A hook that dies without a verdict lets the call through: tried in a real session, the command ran (BUG-144). `"onFailure": "block"` on the hook entry stops it.
 
 **Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. If the live hook crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
+
+### BUG-148: A settings file with a byte order mark is not protected
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-137 is the ConfigChange hook forgetting a refused plugin; BUG-099 item 11 is the ConfigChange hook refusing every change to such a file; BUG-073 is a file Claude Code loads nothing from, where it loads this one; BUG-074 is a command added to settings.
+
+Found by the independent review of `d9e16c1`. Claude Code 2.1.352 loads a settings file that starts with a byte order mark (U+FEFF), and its hooks run. `parseSettings()` in the PreToolUse hook gives the text to `JSON.parse()`, which refuses the mark, so Guardian reads the file as holding nothing to protect. Run again on both hooks in bypass mode, with a `.claude/settings.json` that registers Guardian's hook and a Write of `{}` over it:
+
+| File | Live | Staged |
+|---|---|---|
+| no mark | deny | deny |
+| with the mark | silent | silent |
+
+The review saw the same for a copy of the entry with `"async": true` added in `settings.local.json`. It also saw the hook ask when a Write keeps the mark and changes nothing. Windows PowerShell 5.1 writes the mark with `Set-Content -Encoding utf8`, so such a file needs no bad intent.
+
+Design: read the text without one leading mark in `parseSettings()` and in `loadSettingsText()`, which `guardian check` and AGT-003 use; the same change ends BUG-099 item 11 in the ConfigChange hook.
+
+Not started.
 
 <!-- DETAILS END -->

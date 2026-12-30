@@ -125,7 +125,8 @@ export const HOOK_FIELD_TYPES = { type: "string", command: "string", timeout: "n
   continueOnBlock: "boolean", url: "string", headers: "object", allowedEnvVars: "strings", server: "string",
   tool: "string", input: "object", onFailure: "string" };
 // Fields that take one of a few words. Claude Code 2.1.352 loads nothing
-// from a file with another word there (BUG-144).
+// from a file with another value of onFailure on a command or http hook
+// under PreToolUse; anywhere else it passes over the entry (BUG-144).
 export const HOOK_FIELD_VALUES = { onFailure: ["continue", "block"] };
 
 const TYPE_WORDS = { boolean: "a boolean", string: "a string", integer: "an integer", number: "a number", null: "null",
@@ -191,6 +192,7 @@ export function settingsTypeProblems(settings) {
       block.hooks.forEach((h, j) => {
         if (!check(`${at}.hooks[${j}]`, h, ["object"])) return;
         for (const [field, type] of Object.entries(HOOK_FIELD_TYPES)) {
+          if (field === "onFailure" && (event !== "PreToolUse" || !["command", "http", undefined].includes(h.type))) continue;
           if (!Object.hasOwn(h, field) || !check(`${at}.hooks[${j}].${field}`, h[field], [type])) continue;
           const words = HOOK_FIELD_VALUES[field];
           if (words && !words.includes(h[field])) {

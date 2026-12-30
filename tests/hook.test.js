@@ -2082,6 +2082,34 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
       expectWarning(out, "onFailure");
     });
   }
+  // Claude Code 2.1.352 drops the file for a wrong value only on a command
+  // or http hook under PreToolUse.
+  const withOther = (event, entry, more = {}) => () => {
+    const s = { ...settings(), ...more };
+    s.hooks[event] = [...(s.hooks[event] ?? []), { matcher: "Read", hooks: [entry] }];
+    return s;
+  };
+  for (const value of ["blok", 5]) {
+    for (const [event, entry] of [
+      ["Stop", { type: "command", command: "x", onFailure: value }],
+      ["Stop", { type: "prompt", prompt: "x", onFailure: value }],
+      ["PostToolUse", { type: "command", command: "x", onFailure: value }],
+      ["PreToolUse", { type: "prompt", prompt: "x", onFailure: value }],
+      ["PreToolUse", { type: "agent", prompt: "x", onFailure: value }],
+      ["PreToolUse", { type: "mcp_tool", server: "s", tool: "t", onFailure: value }],
+    ]) {
+      stagedOnly(`"onFailure": ${JSON.stringify(value)} on a ${event} ${entry.type} hook already there is no reason to ask (BUG-144)`, () => {
+        expectSilent(change(withOther(event, entry), withOther(event, entry, { model: "opus" })));
+      });
+    }
+    for (const entry of [{ type: "command", command: "x", onFailure: value }, { type: "http", url: "http://127.0.0.1:9/x", onFailure: value }]) {
+      stagedOnly(`"onFailure": ${JSON.stringify(value)} on another PreToolUse ${entry.type} hook asks (BUG-144)`, () => {
+        const out = change(withOther("PreToolUse", entry), withOther("PreToolUse", entry, { model: "opus" }));
+        assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+        expectWarning(out, "onFailure");
+      });
+    }
+  }
   stagedOnly("a settings.local.json with a second entry without \"block\" asks (BUG-144)", () => withTempProject((dir) => {
     mkdirSync(path.join(dir, ".claude"), { recursive: true });
     writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify(withFields(BLOCKS), null, 2));

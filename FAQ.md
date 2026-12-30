@@ -165,8 +165,8 @@ If you also want to remove the global CLI, run `npm uninstall -g otlc-guardian` 
 
 Guardian's PreToolUse hook did not run to its end, and its entry tells Claude Code to refuse the call then. Once is a crash or a timeout: run the command again. Every time means the hook cannot start, because its file is missing or `node` is not on your PATH. Claude is given the cause, so ask it. Two ways out:
 
-1. **Repair it yourself.** Type `! guardian update` in the session, or `! git checkout -- .claude/hooks/injection-guard-hook.mjs`. Hooks do not judge a command you type with `!`. A terminal of your own works too.
-2. **Take the setting off.** Open `.claude/settings.json` in your editor and remove `"onFailure": "block"` from the entry that runs `injection-guard-hook.mjs`. It counts from the next call, with no restart. A call then runs unjudged whenever the hook fails, so put it back with `guardian update` once the hook works.
+1. **Repair it yourself.** Type `! guardian update` in the session, or `! git checkout -- .claude/hooks/injection-guard-hook.mjs`. Hooks do not judge a command you type with `!`. A terminal of your own works too. The `git` form needs the hook file committed. If `node` is what is missing, install it or put it on your PATH; neither command can do that.
+2. **Take the setting off.** Open `.claude/settings.json` in your editor and remove `"onFailure": "block"` from the entry that runs `injection-guard-hook.mjs`. It counts from the next call; if it does not, restart the session. A call then runs unjudged whenever the hook fails, so put it back with `guardian update` once the hook works.
 
 ---
 

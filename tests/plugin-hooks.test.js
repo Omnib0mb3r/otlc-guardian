@@ -1819,6 +1819,116 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
     assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["block"]);
   }));
 
+  test("init takes \"block\" off an entry beside an older hook file, whose repairs it refuses, and says so", () => guardedProject((dir, file) => {
+    makeOlder(dir);
+    const said = mergeInto(file, preSettings({ onFailure: "block", timeout: 30 }));
+    assert.deepEqual(preEntries(file), [{ type: "command", command: PRE_COMMAND, timeout: 30 }]);
+    assert.match(said, /onFailure/);
+    assert.match(said, /guardian update/);
+  }));
+
+  // The user's "continue" survives the entry being moved or merged.
+  for (const [name, blocks] of [
+    ["under a narrower matcher", [{ matcher: "Write|Edit", hooks: [{ type: "command", command: PRE_COMMAND, onFailure: "continue" }] }]],
+    ["on a second copy in the same block", [{ matcher: PRE_MATCHER, hooks: [{ type: "command", command: PRE_COMMAND }, { type: "command", command: PRE_COMMAND, onFailure: "continue" }] }]],
+    ["on a narrower copy beside the full one", [{ matcher: "Write", hooks: [{ type: "command", command: PRE_COMMAND, onFailure: "continue" }] },
+      { matcher: PRE_MATCHER, hooks: [{ type: "command", command: PRE_COMMAND }] }]],
+  ]) {
+    test(`a "continue" ${name} is kept`, () => guardedProject((dir, file) => {
+      mergeInto(file, { hooks: { PreToolUse: blocks } }, { refresh: true });
+      assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["continue"]);
+    }));
+  }
+
+  for (const value of ["Block", "", 5, null]) {
+    test(`a value Claude Code rejects (${JSON.stringify(value)}) becomes "block"`, () => guardedProject((dir, file) => {
+      mergeInto(file, preSettings({ onFailure: value }), { refresh: true });
+      assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["block"]);
+    }));
+  }
+
+  // init and update as a user runs them, from a package holding the hooks under test.
+  const inPackage = (fn, { olderShipped = false } = {}) => {
+    const base = mkdtempSync(path.join(os.tmpdir(), "guardian-package-"));
+    try {
+      const pkg = path.join(base, "package");
+      const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+      mkdirSync(pkg);
+      for (const rel of ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "STANDARDS.md", ".gitignore", ".env.example", "package.json", ".github"]) {
+        cpSync(path.join(repo, rel), path.join(pkg, rel), { recursive: true });
+      }
+      for (const rel of ["bin", "security", path.join(".claude", "hooks")]) cpSync(path.join(ENFORCEMENT_ROOT, rel), path.join(pkg, rel), { recursive: true });
+      const dir = path.join(base, "project");
+      mkdirSync(dir);
+      const run = (...args) => spawnSync(process.execPath, [path.join(pkg, "bin", "guardian.js"), ...args], { cwd: dir, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" }, timeout: HOOK_TIMEOUT_MS });
+      if (olderShipped) makeOlder(pkg);
+      return fn({ pkg, dir, run, file: path.join(dir, ".claude", "settings.json") });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  };
+  // A folder where the hook file belongs stops the copy.
+  const blockCopy = (dir) => {
+    rmSync(path.join(dir, PRE_REL), { recursive: true, force: true });
+    mkdirSync(path.join(dir, PRE_REL, "x"), { recursive: true });
+  };
+
+  test("an update that cannot replace the hook file leaves the settings as they were", () => inPackage(({ dir, run, file }) => {
+    assert.equal(run("init").status, 0);
+    writeJson(file, preSettings());
+    blockCopy(dir);
+    run("update");
+    assert.deepEqual(preEntries(file), [{ type: "command", command: PRE_COMMAND }]);
+  }));
+
+  test("an init that cannot write the hook file registers nothing that blocks", () => inPackage(({ dir, run, file }) => {
+    blockCopy(dir);
+    run("init");
+    assert.ok(!existsSync(file) || preEntries(file).every((h) => h.onFailure !== "block"));
+  }));
+
+  test("an update from a package with an older hook takes \"block\" off, before it installs that hook", () => inPackage(({ pkg, dir, run, file }) => {
+    assert.equal(run("init").status, 0);
+    assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["block"]);
+    makeOlder(pkg);
+    assert.equal(run("update").status, 0);
+    assert.deepEqual(preEntries(file).map((h) => h.onFailure), [undefined]);
+    editEntry(file, (h) => { h.onFailure = "block"; });
+    blockCopy(dir);
+    run("update");
+    assert.deepEqual(preEntries(file).map((h) => h.onFailure), [undefined], "stopped at the hook file");
+  }));
+
+  test("what check says to run ends its warning, also when the shipped hook is an older one", () => {
+    for (const olderShipped of [false, true]) {
+      inPackage(({ dir, run, file }) => {
+        assert.equal(run("init").status, 0);
+        makeOlder(dir);
+        editEntry(file, (h) => { h.onFailure = "block"; });
+        const before = run("check");
+        assert.match(before.stdout + before.stderr, /Hook failure: .*guardian update/);
+        assert.equal(run("update").status, 0);
+        const after = run("check");
+        assert.doesNotMatch(after.stdout + after.stderr, /Hook failure: /, `older shipped: ${olderShipped}`);
+      }, { olderShipped });
+    }
+  });
+
+  test("an entry without it in settings.local.json is named, and update is not said to fix it", () => guardedProject((dir) => {
+    writeJson(path.join(dir, ".claude", "settings.local.json"), preSettings());
+    const note = /Hook failure: .*/.exec(check(dir).out)?.[0] ?? "";
+    assert.match(note, /settings\.local\.json/);
+    assert.match(note, /by hand/);
+    assert.doesNotMatch(note, /guardian update/);
+  }));
+
+  test("check reports a folder in the hook file's place and does not crash", () => guardedProject((dir) => {
+    blockCopy(dir);
+    const { status, out } = check(dir);
+    assert.equal(status, 1, out);
+    assert.match(out, /Results:/);
+  }));
+
   test("check says nothing of it when it is set", () => guardedProject((dir) => {
     assert.doesNotMatch(check(dir).out, /Hook failure: /);
   }));

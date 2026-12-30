@@ -749,7 +749,7 @@ Behavior a user will notice after the apply:
 | BUG-142 | see `git log --grep "review of 0b18ce2"` | not protected, live | several one-line lists in a value (`argument-hint: [filename] [format]`) are a safe shape |
 | BUG-142, BUG-143 | see `git log --grep "review of 28bdcd5"` | not protected, live | frontmatter that says `hooks` is clean only when every line is one of a few safe shapes |
 | BUG-137, BUG-138, BUG-142, BUG-143 | see `git log --grep "review of bb585b6"` | clearance, ConfigChange hook, SessionStart hook; the folder check (not protected, live) | what a session start finds new is still judged for two minutes in a session already open; the change is judged in a worker thread and refused at 75 s; commands written in the manifest hold |
-| BUG-144 | see `git log --grep BUG-144` | hook, settings reader; `bin/guardian.js` (not protected, live) | a repair of Guardian is let through with exit 0, a warning and no decision; `"onFailure": "block"` on the PreToolUse entry is silent to add and asks to weaken; a value other than `"block"` or `"continue"` is reported; `init`, `update` and `check` know the setting, and write it only with a hook that has `letRepairThrough()` |
+| BUG-144 | see `git log --grep BUG-144` | hook, settings reader; `bin/guardian.js` (not protected, live) | a repair of Guardian is let through with exit 0, a warning and no decision; `"onFailure": "block"` on the PreToolUse entry is silent to add and asks to weaken; a value other than `"block"` or `"continue"` on a PreToolUse command or http hook is reported; `init`, `update` and `check` know the setting, and it is written only with a hook that has `letRepairThrough()` |
 
 Order: the two `security/` files first, then the hooks, so no hook
 loads a module that is not there yet. The settings come last: with
@@ -1010,8 +1010,9 @@ clone with them. A hook test that fails with "The test
 harness stopped the hook after N ms" on a loaded machine is BUG-077, not
 the apply: rerun that suite.
 
-Hooks are read at session start, so a Claude Code session opened in this
-repo before the apply still runs the old hook until it restarts.
+Each call starts the hook file afresh, and Claude Code 2.1.352 takes up a
+change to the settings from the next call. So each step reaches a session
+that is open in this repo at once.
 
 ## Step 4: cleanup (the worker agent does this; none of it is a protected file)
 
