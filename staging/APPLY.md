@@ -14,7 +14,8 @@ failed. On the live files: hook 4,033 passed with 71 `stagedOnly()` skipped,
 plugin-hooks 177 with 27, injection-guard 311, init 168, audit 615, agents-md
 14, the other two suites and the audit clean. The cleanup is done: no test is
 `stagedOnly()`, and `bin/guardian.js` and `security/03-audit.js` import
-`settingsText()`. The next staged fix starts from these files.
+`settingsText()`. Real sessions on `322f2b2` passed, 25 of 25 (blocks of BUG-148
+and BUG-149 in `BUGS.md`). The next staged fix starts from these files.
 
 Three files, copied in this order, because the hook refuses every call when
 the settings reader beside it lacks `settingsText()` or `dropsSettings()`:
