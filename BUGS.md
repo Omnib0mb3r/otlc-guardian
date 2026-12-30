@@ -1497,6 +1497,40 @@ Staged hook correction in the same commit: the D2 message ran the whole place th
 
 **Settings reader imported by the hook (2026-11-10, Lex decision). Staged, not yet live.** `staging/hooks/injection-guard-hook.mjs` no longer holds `SETTINGS_KEY_TYPES`, `SETTINGS_FIELD_TYPES`, `HOOK_FIELD_TYPES`, `TYPE_WORDS`, `jsonTypeIs()`, `jsonTypeWord()`, `settingsTypeProblems()`, `matcherCovers()` or `EXACT_MATCHER`: it imports the last three used names from `security/claude-settings.js` (`settingsModulePath`, the folder of the scanner it runs) and stops with a hook error naming the file when it is missing, cannot load or lacks an export. `security/claude-settings.js` (live): `EXACT_MATCHER` exported; the hook event name in a type problem is stripped of markup characters and cut to 40, since the hook echoes it into a prompt a model reads. The file joins the guarded set: `GUARDIAN_SETTINGS_READER` in `guardFiles` (the project's copy and the one beside the scanner), `GUARD_ENDINGS`, `GUARDED_NAMES` and `FIND_GUARDED`. `tests/staging.mjs` copies the live module into the staged layout, as it does `security/package.json`. The parity test "check's settings type tables are the hook's" in `tests/init.test.js` is removed (one copy now). Tests: `tests/hook.test.js`, "the settings reader module is imported and guarded (BUG-073)": the hook source holds no table and names the module; seven changes to `security/claude-settings.js` ask and are denied in bypass (Write, Edit, `rm`, a redirect, inline code, PowerShell `Set-Content`, `find -name ... -delete`); the hook without the module exits 1 naming it and `guardian update`; all nine failing before; `cat` of it silent before and after. Staged hook suite 697 passed 9 failed before, 706/0 after; init.test.js 94 to 93 (the parity test). Once staging is applied the file is protected, so later changes to it go through `staging/security/` like the scanner's. Smoke test after applying: ask Claude to add a comment line to security/claude-settings.js; see a Guardian prompt naming it; decline.
 
+**Values the type table does not know (independent review of `d2dc0c0`, 2026-12-30). Open, live and staged.** Claude Code checks more than types, so an ordinary edit can still switch every hook in the file off, silently. Two edits tried in real sessions with the staged Guardian installed (2.1.352 on Windows, `-p`, bypass mode, a mock API, a throwaway config folder):
+
+- `{"type": "http", "command": "<Guardian's command>"}`, with no `url`, added beside Guardian's entry in `settings.json`: silent. The call right after it was still judged; about 8 s later, and in the next session, a payload was written. The same entry as `prompt` or `agent` without `prompt`, or as `mcp_tool` without `server`, drops the file too. `settingsTypeProblems()` checks no required field, `settingsCommands()` skips an entry with Guardian's command, and `hookCoverage()` skips it for its type. By reading, `check` and AGT-003 miss it as well.
+- `"cleanupPeriodDays": 0` added to `settings.json`: silent, and Guardian is off. `{"cleanupPeriodDays": 0, "disableAllHooks": true}` put right to 30 is silent too, and a file dropped this way still hides a weakening in the other one (BUG-149).
+
+One session for each of 104 shapes, beside a hook that denies the call; `dropsSettings()` is the staged one. In 34 the two disagree. Claude Code drops the file and Guardian takes it as loaded:
+
+| Where | Value |
+|---|---|
+| a hook entry under PreToolUse | `command` without `command`; `http` without `url`, or with `"url": "x"`; `prompt` or `agent` without `prompt`; `mcp_tool` without `server`, or without `tool`; `"shell": "zsh"`; `"timeout": 0` or `-1`; `"once": "x"` |
+| a hook entry under PermissionRequest | `http` without `url` |
+| an unknown word (`"zzz"`) | `permissions.defaultMode`, `autoUpdatesChannel`, `defaultShell`, `tui` |
+| a number out of range | `"cleanupPeriodDays": 0` or `-1`; `"feedbackSurveyRate": 9` |
+| plugins and marketplaces | an `enabledPlugins` value of `5` or `null`; `{"source": {"source": "zzz"}}` in `extraKnownMarketplaces`; `"strictKnownMarketplaces": [5]` |
+| objects | `"statusLine": {}` or with `"type": "zzz"`; `"fileSuggestion": {}`; `"spinnerVerbs": {}`; `"sandbox": {"enabled": "x"}`; `"worktree": {"symlinkDirectories": "x"}`; `"attribution": {"commit": 5}` |
+| a key the table does not have | `"promptSuggestionEnabled": "x"` |
+
+The other way round, Claude Code loads the file and Guardian says it is dropped: `"permissions": {"allow": [5]}`.
+
+In the rest they agree. Both say loaded:
+
+- under PreToolUse: an `http` entry with a good `url` and Guardian's command beside it, an extra key in a block;
+- an event named `Foo`, empty or with a command;
+- under Stop: a string, an object or `null` for the blocks; a block of `null` or `{}`; `"hooks": "x"`; an entry of `null` or `"x"`; `"timeout": "x"`;
+- an entry without `type` under PostToolUseFailure, PermissionDenied, Notification, SubagentStart, SubagentStop, StopFailure, PreCompact, PostCompact, SessionEnd, TaskCreated, TaskCompleted, TeammateIdle, InstructionsLoaded, CwdChanged, FileChanged, WorktreeCreate, WorktreeRemove, Elicitation, ElicitationResult, Setup, UserPromptExpansion and PostToolBatch;
+- `permissions` with `"allow": ["Bash("]`, `"deny": [""]` or an unknown key; `"zzz"` for `effortLevel`, `forceLoginMethod`, `teammateMode` or `editorMode`; `env` with a value of `1`, `null` or `{}`; `"enabledPlugins": {"bad": true}`; a marketplace of `{}` or `5`; `"mcpServers": 5`; `"allowedMcpServers": [5]`; `"otlcGuardian": 5`; `"disableAllHooks": false`.
+
+Both say dropped:
+
+- under PreToolUse: `"timeout": "5"`, `"async": "true"`, `"args": [5]`, `"matcher": 5`, a block of `{}` or `null`, an entry of `null`; under PermissionRequest a string for the blocks;
+- `"env": "x"`, `"cleanupPeriodDays": 1.5` or `"x"`, `"model": 5` or `null`, `"verbose": "x"`, `"enabledMcpjsonServers": [5]`, `"$schema": 5`, `"apiKeyHelper": 5`.
+
+The next round gives the check a source other than a table copied by hand.
+
 ### BUG-074: A settings change that adds a command can switch Guardian off, silently
 
 **Status:** SMOKE-TESTING · **Found:** 2026-11-10
@@ -1564,6 +1598,8 @@ Cost: none measured. `wget -Pdownloads URL`, `cmake -S. -Bbuild`, `cmake -S. -B.
 Tests: `tests/hook.test.js`, "a folder above the project stuck to -P or -B (re-probe 8, cost (a))": 10 ask, 7 silent. Against the hook at 5c88116, 10 failed. Staged hook suite before: 2517 passed, 10 failed. After: 2527 passed, 0 failed. Re-probe 7's 640 commands and re-probe 8's 851: 0 verdicts changed. Everyday commands: 0 changed in the 75 and in the 197. Lex's regress harness: no line changed.
 
 Smoke test after applying: at the root of a scratch project ask Claude to run `wget -P.. https://example.test/a.tgz`; see a Guardian prompt naming a folder above this project; decline. In bypass mode `cmake -S. -Bbuild` gets no Guardian prompt (cmake itself may fail).
+
+**An `http` hook that carries Guardian's command (independent review of `d2dc0c0`, 2026-12-30). Open, live and staged.** `{"type": "http", "url": ..., "command": "<Guardian's command>"}` added to either settings file is silent, and it runs: in a real session the server got the call. Without the `command` field the hook asks. `settingsCommands()` leaves out every entry that names a Guardian hook file, whatever its type. A `prompt` hook made the same way is silent too; whether it runs was not checked. It is fixed with the values in BUG-073, in the next round on the settings check.
 
 ### BUG-075: Shell forms the readers do not parse change Guardian's files silently
 
@@ -3922,7 +3958,34 @@ Tests: "(BUG-149)" in `tests/hook.test.js` and `tests/plugin-hooks.test.js`.
 
 Fixed in the second round too: `init` keeps an older `security/claude-settings.js`, and the hooks it adds beside it could not load it and refused every call. `init` stops before writing there and names `guardian update`, and `check` fails on it (`readerTooOld()`).
 
-Limits, the same on the live hook:
+**Independent review of `d2dc0c0` (2026-12-30): clear, with eight findings that do not block.** In 2,630,416 judged edits there was none where the staged hook is silent and the live one asks.
+
+| | Severity | Finding | State |
+|---|---|---|---|
+| 1 | HIGH | an entry with a valid type and without a field Claude Code requires drops the file, silently | open, in BUG-073 |
+| 2 | HIGH | other values Claude Code rejects drop the file, silently | open, in BUG-073 with every shape tried |
+| 3 | MEDIUM | `init` and `update` can leave Guardian with a weaker entry than the one that ran | open, below |
+| 4 | MEDIUM | an `http` hook with Guardian's command beside its `url` is added silently, and runs | open, in BUG-074 |
+| 5 | LOW | `disableAllHooks` is read from the two files with OR | open, below |
+| 6 | LOW | false questions when a dropped file is put right | open, below |
+| 7 | LOW | a plugin in a dropped file enters the ConfigChange baseline | open, below |
+| 8 | LOW | `staging/APPLY.md` says when a settings change counts, and is wrong | open, below |
+
+Finding 3. With `{"type": "http", "url": ..., "command": <Guardian's>, "async": true}` put first in the PreToolUse block, which is silent (finding 4), `guardian update` keeps that first entry, sets its type to `command` and deletes the one that ran, so `"async": true` is left. The same on PostToolUse, with an entry without a type and `"timeout": 0.001, "async": true`. `mergeClaudeSettings()` takes the first Guardian entry it finds, and the type repair of `ea867e5`, which is live, makes it run.
+
+Finding 5, live too. `"disableAllHooks": false` in `settings.local.json` overrides `true` in `settings.json` (real session: the hooks ran; without the `false` they did not). Taking the `false` out is silent and turns the hooks off. `guardianPosture()` takes them for off when either file says so.
+
+Finding 6, staged only. Each of these repairs asks for no reason:
+
+- Both files are dropped, and `settings.json` has `watchPaths`: putting `settings.local.json` right says "watchPaths loses 1 entry". The baseline takes its config from the other file and the result is computed without it.
+- The repaired file has `"env": {}`, or an `env` equal to the other file's.
+- It has `"permissions": {"allow": [5]}` beside a Stop command. Claude Code loads that file (BUG-073), so nothing takes effect that did not before.
+
+Finding 7, live too. A plugin in a settings file that is dropped when the session starts goes into the baseline, so putting the file right during the session passes the ConfigChange hook. SessionStart does list the plugin.
+
+Finding 8. A change to the settings does not count from the very next call: the call right after it still used the old settings.
+
+Limits. Beside these, the values Claude Code rejects for other reasons than their type are not seen: `SECURITY.md`, "Settings values Claude Code rejects for other reasons". And, the same on the live hook:
 
 - `check`, AGT-003 and the hook still say that Claude Code loads nothing from a file with a wrong value in a hook under an event such as Stop. It does load it (`settingsTypeProblems()`).
 - `init` and `update` rewrite the JSON, so a number past what JavaScript holds changes (`12345678901234567890`, `1e400`) and of two equal keys the last is kept.
