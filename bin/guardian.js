@@ -32,7 +32,7 @@ import { existsSync, mkdirSync, copyFileSync, readdirSync, realpathSync, statSyn
          readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { REQUIRED_HOOK_REGISTRATIONS, matcherCovers, missingRegistrations, loadSettingsText } from "../security/claude-settings.js";
+import { REQUIRED_HOOK_REGISTRATIONS, matcherCovers, missingRegistrations, loadSettingsText, settingsText } from "../security/claude-settings.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT      = path.join(__dirname, "..");
@@ -494,7 +494,7 @@ function runListWatched() {
   let userConfig = {};
   if (existsSync(settingsPath)) {
     try {
-      userConfig = JSON.parse(readSettingsText(settingsPath)).otlcGuardian ?? {};
+      userConfig = JSON.parse(settingsText(readFileSync(settingsPath))).otlcGuardian ?? {};
     } catch {
       warn(".claude/settings.json present but unreadable - showing defaults only");
     }
@@ -712,7 +712,7 @@ function settingsLayers(root) {
     if (!existsSync(file)) continue;
     let text;
     try {
-      text = readSettingsText(file);
+      text = settingsText(readFileSync(file));
     } catch (e) {
       problems.push(`.claude/${name} could not be read (${e.message}), so check cannot tell what Claude Code loads from it`);
       continue;
@@ -990,7 +990,7 @@ function runCheck() {
   }
 
   if (readerTooOld(CWD)) {
-    err("security/claude-settings.js is older than the hooks that load it, so they refuse every change");
+    err("security/claude-settings.js is older than the hooks or the audit beside it: such a hook refuses every change, and such an audit does not start");
     log(`     ${c.dim}Run ${c.reset}${c.cyan}guardian update${c.dim} to replace it.${c.reset}`);
     failed++;
   }
@@ -1141,18 +1141,6 @@ function compareVersions(a, b) {
 /** Read a file as string, return '' if missing */
 function readFile(p) {
   try { return readFileSync(p, "utf8"); } catch { return ""; }
-}
-
-/**
- * A settings file's text as Claude Code reads it: UTF-16 LE when it starts
- * with that byte order mark, otherwise UTF-8, and one leading mark dropped.
- * A copy of settingsText() in staging/security/claude-settings.js, until
- * the live file has it.
- */
-function readSettingsText(file) {
-  const bytes = readFileSync(file);
-  const text = bytes.toString(bytes[0] === 0xFF && bytes[1] === 0xFE ? "utf16le" : "utf8");
-  return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
 
 /** Write a file, creating parent dirs as needed */
@@ -1423,7 +1411,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
     err(`    A reference copy is at: ${guardianSrcPath}`);
     throw new Error(".claude/settings.json could not be parsed; aborting init");
   }
-  const text = existsSync(existingPath) ? readSettingsText(existingPath) : "";
+  const text = existsSync(existingPath) ? settingsText(readFileSync(existingPath)) : "";
   const existing = JSON.parse(text.trim() ? text : "{}");
 
   existing.hooks = existing.hooks ?? {};
@@ -1843,7 +1831,7 @@ function settingsFileProblem(file) {
   if (!existsSync(file)) return null;
   let text;
   try {
-    text = readSettingsText(file);
+    text = settingsText(readFileSync(file));
   } catch (e) {
     return `not readable (${e.message})`;
   }
@@ -1887,7 +1875,7 @@ function readerTooOld(root, { adding = false } = {}) {
   };
   const reader = read("security/claude-settings.js");
   if (reader === "") return false; // reported as missing
-  const users = [read(".claude/hooks/injection-guard-hook.mjs"), read("security/plugin-clearance.js")];
+  const users = [".claude/hooks/injection-guard-hook.mjs", "security/plugin-clearance.js", "security/03-audit.js"].map(read);
   return READER_FUNCTIONS.some((name) => !reader.includes(`function ${name}(`) && users.some((text) => text.includes(`${name}(`)));
 }
 
@@ -1921,7 +1909,7 @@ function runInit({ refresh = false } = {}) {
   }
 
   if (!refresh && readerTooOld(CWD, { adding: true })) {
-    err("security/ holds files of an older Guardian, which init keeps, and the hooks it would add cannot load them.");
+    err("security/ holds files of an older Guardian, which init keeps, and the files it would add cannot load them.");
     err("Nothing was written. Run guardian update, which replaces them.");
     process.exit(1);
   }

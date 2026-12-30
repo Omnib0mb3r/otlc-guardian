@@ -2152,13 +2152,13 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
   ]) {
     for (const file of [PROJECT_FILE, LOCAL_FILE]) {
       const marked = { [file]: bytes(settings()) };
-      stagedOnly(`${kind}: a Write of {} over ${file} asks (BUG-148)`, () => {
+      test(`${kind}: a Write of {} over ${file} asks (BUG-148)`, () => {
         asksAbout(onDisk(marked, file, "Write", { content: "{}" }), "no longer runs on PreToolUse");
       });
-      stagedOnly(`${kind}: an Edit that takes the hook out of ${file} asks (BUG-148)`, () => {
+      test(`${kind}: an Edit that takes the hook out of ${file} asks (BUG-148)`, () => {
         asksAbout(onDisk(marked, file, "Edit", { old_string: ENTRY, new_string: '"command": "echo"' }), "no longer runs on PreToolUse");
       });
-      stagedOnly(`${kind}: an Edit of something else in ${file} is silent (BUG-148)`, () => {
+      test(`${kind}: an Edit of something else in ${file} is silent (BUG-148)`, () => {
         expectSilent(onDisk({ [file]: bytes({ ...settings(), model: "opus" }) }, file, "Edit", { old_string: '"opus"', new_string: '"sonnet"' }));
       });
       test(`${kind}: a Write that keeps the hooks of ${file} is silent (BUG-148)`, () => {
@@ -2168,24 +2168,24 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
         asksAbout(onDisk(marked, file, "Write", { content: MARK + MARK + json(settings()) }), "not be a valid JSON object");
       });
     }
-    stagedOnly(`${kind}: a copy with "async" in settings.local.json beside such a settings.json asks (BUG-148)`, () => {
+    test(`${kind}: a copy with "async" in settings.local.json beside such a settings.json asks (BUG-148)`, () => {
       asksAbout(onDisk({ [PROJECT_FILE]: bytes(settings()) }, LOCAL_FILE, "Write",
         { content: json({ hooks: { PreToolUse: [guardianCopy({ async: true })] } }) }), "async");
     });
-    stagedOnly(`${kind}: otlcGuardian.watchPaths is read from settings.json (BUG-148)`, () => {
+    test(`${kind}: otlcGuardian.watchPaths is read from settings.json (BUG-148)`, () => {
       const out = onDisk({ [PROJECT_FILE]: bytes({ ...settings(), otlcGuardian: { watchPaths: ["notes/"] } }) },
         "notes/x.md", "Write", { content: `${CRITICAL_PAYLOAD}\n` });
       assert.notEqual(out, "", "(silent)");
     });
-    stagedOnly(`${kind}: --setting-sources that leaves out such a settings.json asks (BUG-148)`, () => {
+    test(`${kind}: --setting-sources that leaves out such a settings.json asks (BUG-148)`, () => {
       asksAbout(onDisk({ [PROJECT_FILE]: bytes(settings()) }, "x", "Bash", { command: "claude --setting-sources user -p hi" }), "project settings");
     });
-    stagedOnly(`${kind}: a --settings file that turns hooks off asks (BUG-148)`, () => {
+    test(`${kind}: a --settings file that turns hooks off asks (BUG-148)`, () => {
       asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), "off.json": bytes({ disableAllHooks: true }) }, "x", "Bash",
         { command: "claude --settings off.json -p hi" }), "disableAllHooks is turned on");
     });
   }
-  stagedOnly("a Write that keeps the mark and the hooks of a UTF-8 settings.json is silent (BUG-148)", () => {
+  test("a Write that keeps the mark and the hooks of a UTF-8 settings.json is silent (BUG-148)", () => {
     expectSilent(onDisk({ [PROJECT_FILE]: MARK + json(settings()) }, PROJECT_FILE, "Write", { content: MARK + json({ ...settings(), model: "opus" }) }));
   });
   // Claude Code drops these files, so a copy in one of them keeps nothing.
@@ -2218,18 +2218,18 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     return s;
   };
   for (const [label, mutate] of [["loses its type", noType], ["gets an unknown type", badType]]) {
-    stagedOnly(`Guardian's PreToolUse entry that ${label} asks, and says the file is dropped (BUG-149)`, () => {
+    test(`Guardian's PreToolUse entry that ${label} asks, and says the file is dropped (BUG-149)`, () => {
       asksAbout(change(() => settings(), () => editOwn("PreToolUse", mutate)), "PreToolUse[0].hooks[0].type", "loads nothing from the file");
     });
     for (const event of ["PostToolUse", "ConfigChange", "SessionStart", "UserPromptSubmit"]) {
-      stagedOnly(`Guardian's ${event} entry that ${label} asks (BUG-149)`, () => {
+      test(`Guardian's ${event} entry that ${label} asks (BUG-149)`, () => {
         asksAbout(change(everyHook, () => editOwn(event, mutate, everyHook())), `no longer runs on ${event}`);
       });
     }
     test(`a Write of {} over a file whose Guardian entry ${label} still asks (BUG-149)`, () => {
       asksAbout(change(() => editOwn("PreToolUse", mutate), () => ({})), "no longer runs");
     });
-    stagedOnly(`a Write of {} over a file whose only entry ${label} asks (BUG-149)`, () => {
+    test(`a Write of {} over a file whose only entry ${label} asks (BUG-149)`, () => {
       const only = editOwn("PreToolUse", mutate);
       delete only.hooks.PostToolUse;
       asksAbout(change(() => only, () => ({})), "no longer runs on PreToolUse");
@@ -2239,13 +2239,13 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
         expectSilent(change(() => editOwn(event, mutate, everyHook()), everyHook));
       });
     }
-    stagedOnly(`taking the hook out of settings.json asks when the copy in settings.local.json ${label} (BUG-149)`, () => {
+    test(`taking the hook out of settings.json asks when the copy in settings.local.json ${label} (BUG-149)`, () => {
       const local = { hooks: { PreToolUse: editOwn("PreToolUse", mutate).hooks.PreToolUse } };
       asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: json(local) }, PROJECT_FILE, "Write",
         { content: json({ hooks: { PostToolUse: settings().hooks.PostToolUse } }) }), "no longer runs on PreToolUse");
     });
   }
-  stagedOnly("taking the hook out of settings.json asks when Claude Code drops the settings.local.json that has a copy (BUG-149)", () => {
+  test("taking the hook out of settings.json asks when Claude Code drops the settings.local.json that has a copy (BUG-149)", () => {
     const local = { cleanupPeriodDays: "x", hooks: { PreToolUse: settings().hooks.PreToolUse } };
     asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: json(local) }, PROJECT_FILE, "Write",
       { content: json({ hooks: { PostToolUse: settings().hooks.PostToolUse } }) }), "no longer runs on PreToolUse");
@@ -2269,8 +2269,7 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     ["PreToolUse", { type: "prompt", prompt: "x", async: true }, { async: true }],
   ]) {
     const kind = JSON.stringify(extra);
-    // The live hook asks when the copy without a type is added.
-    (extra.type ? test : stagedOnly)(`${JSON.stringify(own)} on Guardian's ${event} entry asks beside a copy with ${kind} that never runs (BUG-149)`, () => {
+    test(`${JSON.stringify(own)} on Guardian's ${event} entry asks beside a copy with ${kind} that never runs (BUG-149)`, () => {
       asksAbout(change(beside(event, extra), beside(event, extra, own)), event);
     });
   }
@@ -2304,7 +2303,7 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
   test("a weak copy in settings.local.json asks beside a settings.json Claude Code drops (BUG-149)", () => {
     asksAbout(onDisk({ [PROJECT_FILE]: json({ ...settings(), cleanupPeriodDays: "x" }) }, LOCAL_FILE, "Write", { content: weakCopy }), "timeout on PreToolUse Write lowered");
   });
-  stagedOnly("a weakened entry in settings.json asks beside a settings.local.json that is dropped and as weak (BUG-149)", () => {
+  test("a weakened entry in settings.json asks beside a settings.local.json that is dropped and as weak (BUG-149)", () => {
     const weak = settings();
     Object.assign(weak.hooks.PreToolUse[0].hooks[0], { timeout: 1 });
     asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: json({ cleanupPeriodDays: "x", hooks: weak.hooks }) }, PROJECT_FILE, "Write",
@@ -2313,10 +2312,10 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
   for (const [kind, mark] of [["", ""], [", behind a mark", MARK]]) {
     const dropped = { [PROJECT_FILE]: json(settings()),
       [LOCAL_FILE]: mark + json({ disableAllHooks: true, cleanupPeriodDays: "x", hooks: { Stop: [otherStop("echo x")] } }) };
-    stagedOnly(`disableAllHooks in settings.json asks beside a settings.local.json that has it and is dropped${kind} (BUG-149)`, () => {
+    test(`disableAllHooks in settings.json asks beside a settings.local.json that has it and is dropped${kind} (BUG-149)`, () => {
       asksAbout(onDisk(dropped, PROJECT_FILE, "Write", { content: json({ ...settings(), disableAllHooks: true }) }), "disableAllHooks is turned on");
     });
-    stagedOnly(`a Stop command in settings.json asks beside a settings.local.json that has it and is dropped${kind} (BUG-149)`, () => {
+    test(`a Stop command in settings.json asks beside a settings.local.json that has it and is dropped${kind} (BUG-149)`, () => {
       asksAbout(onDisk(dropped, PROJECT_FILE, "Write", { content: json(STOP([otherStop("echo x")])) }), "a Stop hook is added");
     });
     test(`an ordinary edit of settings.json is silent beside a settings.local.json that is dropped${kind} (BUG-149)`, () => {
@@ -2337,7 +2336,7 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     ["a weak copy of Guardian's entry", { hooks: { PreToolUse: [guardianCopy({ timeout: 1 })] } }, "timeout on PreToolUse Write lowered"],
   ]) {
     for (const [edited, other] of [[LOCAL_FILE, PROJECT_FILE], [PROJECT_FILE, LOCAL_FILE]]) {
-      stagedOnly(`a dropped ${edited} put right asks when it holds ${what} (BUG-149)`, () => {
+      test(`a dropped ${edited} put right asks when it holds ${what} (BUG-149)`, () => {
         const out = onDisk({ [other]: json(settings()), [edited]: json({ ...DROPPED, ...held }) }, edited, "Write", { content: json({ ...RIGHT, ...held }) });
         asksAbout(out, says, "takes effect");
       });
@@ -2384,18 +2383,18 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
       ["a variable the other file does not have", { ...env, C: "3" }, { ...settings(), env }],
       ["the env of the other file, which is dropped too", env, { ...DROPPED, ...settings(), env }],
     ]) {
-      stagedOnly(`a dropped ${edited} put right asks when its env has ${what} (BUG-149)`, () => {
+      test(`a dropped ${edited} put right asks when its env has ${what} (BUG-149)`, () => {
         asksAbout(repairs(edited, other, { env: held }, otherHeld), "env block", "takes effect");
       });
     }
   }
-  stagedOnly("an edit Guardian cannot follow asks when disableAllHooks stands only in a dropped file (BUG-149)", () => {
+  test("an edit Guardian cannot follow asks when disableAllHooks stands only in a dropped file (BUG-149)", () => {
     asksAbout(onDisk({ [LOCAL_FILE]: json({ ...DROPPED, disableAllHooks: true }) }, LOCAL_FILE, "Edit", { old_string: "not there", new_string: "y" }), "cannot see the resulting file");
   });
 
   for (const event of ["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]) {
     for (const entry of [{ command: "x" }, { type: "comand", command: "x" }]) {
-      stagedOnly(`another ${event} hook with ${entry.type ? "an unknown" : "no"} type asks, and says the file is dropped (BUG-149)`, () => {
+      test(`another ${event} hook with ${entry.type ? "an unknown" : "no"} type asks, and says the file is dropped (BUG-149)`, () => {
         asksAbout(change(() => settings(), withOther(event, entry)), ".type", "loads nothing from the file");
       });
     }

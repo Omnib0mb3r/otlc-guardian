@@ -493,20 +493,20 @@ describe("the plugin hooks read a settings file as Claude Code decodes it (BUG-1
   for (const [kind, encoding] of [["UTF-8 with a mark", "utf8"], ["UTF-16 LE with its mark", "utf16le"]]) {
     const mark = (file, value) => writeFileSync(file, Buffer.from(MARK + JSON.stringify(value, null, 2), encoding));
     for (const [source, where] of [["project_settings", "projectSettings"], ["local_settings", "localSettings"], ["user_settings", "userSettings"]]) {
-      stagedOnly(`${kind}: a ${source} change that enables no plugin is let in`, () => withWorld((w) => {
+      test(`${kind}: a ${source} change that enables no plugin is let in`, () => withWorld((w) => {
         mark(w[where], { model: "opus" });
         const r = configChange(w, source, w[where]);
         assert.equal(r.status, 0, r.stderr);
       }));
     }
-    stagedOnly(`${kind}: a plugin it enables is judged and refused by name`, () => withWorld((w) => {
+    test(`${kind}: a plugin it enables is judged and refused by name`, () => withWorld((w) => {
       install(w, "bughunter@probe-market", "bundle");
       mark(w.projectSettings, { enabledPlugins: { "bughunter@probe-market": true } });
       const r = configChange(w, "project_settings", w.projectSettings);
       assert.equal(r.status, 2, r.stderr);
       assert.match(r.stderr, /bughunter@probe-market: block/);
     }));
-    stagedOnly(`${kind}: a plugin it enables is listed at a session start`, () => withWorld((w) => {
+    test(`${kind}: a plugin it enables is listed at a session start`, () => withWorld((w) => {
       install(w, "bughunter@probe-market", "bundle");
       mark(w.projectSettings, { enabledPlugins: { "bughunter@probe-market": true } });
       const message = sessionOutput(sessionStart(w)) ?? "";
@@ -1932,7 +1932,7 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
       rmSync(path.join(dir, "security", "plugin-clearance.js"));
     }],
   ]) {
-    stagedOnly(`init in ${name} beside an older settings reader writes nothing and names update, which repairs it (BUG-148)`, () => inPackage(({ dir, run }) => {
+    test(`init in ${name} beside an older settings reader writes nothing and names update, which repairs it (BUG-148)`, () => inPackage(({ dir, run }) => {
       assert.equal(run("init").status, 0);
       olderReader(dir);
       prepare(dir);
@@ -1945,12 +1945,26 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
       hookWorks(run("check"));
     }));
   }
-  stagedOnly("check fails on a settings reader older than the hooks beside it (BUG-148)", () => inPackage(({ dir, run }) => {
+  test("check fails on a settings reader older than the hooks beside it (BUG-148)", () => inPackage(({ dir, run }) => {
     assert.equal(run("init").status, 0);
     olderReader(dir);
     const r = run("check");
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /claude-settings\.js is older than the hooks/);
+  }));
+  // init would add the audit beside a reader it cannot load.
+  test("init in an older install without the audit writes nothing and names update (BUG-148)", () => inPackage(({ dir, run }) => {
+    assert.equal(run("init").status, 0);
+    olderReader(dir);
+    for (const rel of [PRE_REL, "security/plugin-clearance.js"]) {
+      const file = path.join(dir, rel);
+      writeFileSync(file, readFileSync(file, "utf8").replaceAll("settingsText", "olderText").replaceAll("dropsSettings", "olderDrops"));
+    }
+    rmSync(path.join(dir, "security", "03-audit.js"));
+    const r = run("init");
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /guardian update/);
+    assert.equal(existsSync(path.join(dir, "security", "03-audit.js")), false);
   }));
   test("init beside a current settings reader works on a clone with security/ and no .claude/", () => inPackage(({ dir, run }) => {
     assert.equal(run("init").status, 0);
@@ -2116,7 +2130,7 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
 await describe("a hook entry without a valid type (BUG-149)", () => {
   const entries = (s, event) => s.hooks[event].flatMap((b) => b.hooks);
   for (const [label, change, is] of [["no type", (h) => { delete h.type; }, "missing"], ["an unknown type", (h) => { h.type = "comand"; }, '"comand"']]) {
-    stagedOnly(`check and the audit report ${label} on Guardian's PreToolUse entry, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
+    test(`check and the audit report ${label} on Guardian's PreToolUse entry, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
       editEntry(file, change);
       const { status, out } = check(dir);
       assert.equal(status, 1, out);
@@ -2124,7 +2138,7 @@ await describe("a hook entry without a valid type (BUG-149)", () => {
       assert.ok(agt003(dir).some((h) => /hooks\[0\]\.type/.test(h)));
     }));
     for (const event of ["PermissionRequest", "PreSkillShellCommand"]) {
-      stagedOnly(`check fails on ${label} on another ${event} hook`, () => guardedProject((dir, file) => {
+      test(`check fails on ${label} on another ${event} hook`, () => guardedProject((dir, file) => {
         const s = readJson(file);
         const entry = { type: "command", command: "echo" };
         change(entry);
@@ -2136,7 +2150,7 @@ await describe("a hook entry without a valid type (BUG-149)", () => {
       }));
     }
     for (const [event, hook] of [["PostToolUse", "web-content-guard"], ["ConfigChange", "config-change-guard"], ["SessionStart", "session-start-guard"], ["UserPromptSubmit", "prompt-notice"]]) {
-      stagedOnly(`check and the audit report Guardian's ${event} entry with ${label} as not registered`, () => guardedProject((dir, file) => {
+      test(`check and the audit report Guardian's ${event} entry with ${label} as not registered`, () => guardedProject((dir, file) => {
         const s = readJson(file);
         entries(s, event).forEach(change);
         writeJson(file, s);

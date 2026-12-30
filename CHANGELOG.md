@@ -15,12 +15,17 @@ project (each project picks it up when `guardian update` is run there).
 - **Settings files with a byte order mark are read (BUG-148).** Claude Code
   loads a settings file in UTF-8 behind a mark and in UTF-16 LE behind its
   own, as Windows PowerShell 5.1 writes them. `init`, `update`, `check`,
-  `list-watched` and the audit called them invalid or ignored them. The
-  hooks' half is in `staging/`, not live yet.
+  `list-watched` and the audit called them invalid or ignored them, and the
+  PreToolUse hook took such a file for empty, so an edit that took
+  Guardian's hook out of it was silent.
+- **A hook entry without a valid type is seen (BUG-149).** For one under
+  PreToolUse, PermissionRequest or PreSkillShellCommand, Claude Code loads
+  nothing from the settings file, and under other events the entry never
+  runs. The PreToolUse hook asks about such an edit, and `check` and AGT-003
+  report it.
 - **`init` and `update` put a missing hook type back (BUG-149).** Without its
   `type` Claude Code never runs an entry, and on PreToolUse it loads nothing
-  from the file. Only Guardian's own entries are touched. The hook and
-  `check` report it once the staged files are live.
+  from the file. Only Guardian's own entries are touched.
 - **`init` and `update` write Guardian's hook entry new when there are
   several copies, or when it never ran (BUG-149).** They kept the first
   copy, so one with `"async": true` or a short `timeout` could replace the
