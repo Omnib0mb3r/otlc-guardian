@@ -22,7 +22,7 @@
  */
 
 import { strict as assert } from "assert";
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync } from "fs";
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -1417,6 +1417,27 @@ describe("the installed guardian command (BUG-150, BUG-151)", () => {
       assert.match(audit.out, /--fail-on-error/);
     }));
   }
+
+  // npm packs whatever sits in a listed folder, tracked by git or not. The
+  // copy holds what a session and a Python run leave behind.
+  test("the package holds no local files", () => withTempDir((base) => {
+    const copy = path.join(base, "copy");
+    const listed = JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).files.filter((f) => !f.startsWith("!"));
+    for (const rel of [...listed, "package.json"]) cpSync(path.join(repo, rel), path.join(copy, rel), { recursive: true });
+    const local = [".claude/scheduled_tasks.lock", ".claude/settings.local.json", ".claude/worktrees/x/a.js",
+      "security/__pycache__/injection_guard.cpython-312.pyc", "security/inbound/__pycache__/x.pyc"];
+    for (const rel of local) {
+      mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
+      writeFileSync(path.join(copy, rel), "local\n");
+    }
+    const r = spawnSync("npm pack --dry-run --json --offline", { cwd: copy, shell: true, encoding: "utf8", timeout: 180_000, env: HOOK_ENV });
+    assert.equal(r.status, 0, r.stderr.slice(-400));
+    const packed = JSON.parse(r.stdout)[0].files.map((f) => f.path);
+    assert.deepEqual(packed.filter((f) => local.includes(f) || /__pycache__|\.pyc$|\.lock$/.test(f)), []);
+    for (const rel of [".claude/settings.json", ".claude/hooks/injection-guard-hook.mjs", "security/injection_guard.py", "templates/gitignore"]) {
+      assert.ok(packed.includes(rel), `${rel} must be packed`);
+    }
+  }));
 
   test("an unknown command exits with an error through the installed command", () => withInstall("folder", ({ command }) => {
     assert.notEqual(command("guardian", "no-such-command").status, 0);

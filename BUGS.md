@@ -164,6 +164,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-150 | SMOKE-TESTING | HIGH: after `npm install -g .`, the documented install, every `guardian` command prints nothing, does nothing and exits 0 (not BUG-053, the audit running when it is imported, whose check resolves the link; not BUG-025, an `update` that ran and overwrote nothing; not BUG-062, a `check` that ran and passed; not BUG-051, an audit that ran on a path that is not there; not BUG-061, an `init` that stops with an error; not BUG-094, a Node warning from a `check` that worked; not BUG-001, an audit rule that fires too often, nor the BUG-001 of another tracker, an installer's check for a running program; not BUG-089 or BUG-104, what the hook judges; not BUG-149, a settings file that is dropped; not BUG-144, whose lockout help this breaks) |
 | BUG-151 | SMOKE-TESTING | MEDIUM: `guardian init` stops halfway when Guardian was installed from an npm tarball, because npm leaves `.gitignore` out of a package (not BUG-061, a stop on the project's own invalid settings; not BUG-060, files of Guardian's own that `init` copied and should not; not BUG-025, an `update` that overwrote nothing; not BUG-094, a Node warning; not BUG-001, an audit rule; not BUG-150, where the command does nothing at all; not BUG-063, a package file `init` did copy) |
 | BUG-152 | OPEN | LOW: the PreToolUse hook takes 60 s for Claude Code's default hook timeout, and Claude Code's reference says 600 s (not BUG-045, how matchers and commands are compared; not BUG-073, a timeout of the wrong type; not BUG-094, a Node warning; not BUG-025, an `update` that overwrote nothing; not BUG-001, an audit rule; not BUG-144, what happens when the time runs out; not BUG-077, the test harness's own limit; not BUG-139 or BUG-143, the limits the plugin hooks set themselves) |
+| BUG-153 | SMOKE-TESTING | LOW: `npm pack` puts untracked local files in the package, a session's lock file and Python's compiled files (not BUG-151, a file npm leaves out of the package; not BUG-150, an installed command that does nothing; not BUG-148, how a settings file is decoded; not BUG-152, the hook's default timeout; not BUG-060, tracked files of Guardian's own that `init` copied into projects) |
 
 <!-- INDEX END -->
 
@@ -3012,6 +3013,8 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
 
     With `/* One run. */` the reason names `.claude` instead. Without the last line, so that nothing runs the file, it is silent.
 
+18. Denied by the live hook, open (2026-12-30): one command that set two shell variables, ran a test suite through a pipe, and then staged and committed files by name with `git -C $R`, among them `staging/security/claude-settings.js`. The reason named `security/claude-settings.js`, the live file, for its staged copy, which is not guarded. A plain `git add` with the same names, then `git commit`, passed. Not reduced to a smallest form.
+
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
 
 The rest is not started.
@@ -3885,5 +3888,17 @@ Nearest rows, ruled out: BUG-045 is how matchers and commands are compared; BUG-
 Against the reference: BUG-139 records a SessionStart hook killed at 60 s, on 2026-12-29. So the real default has to be measured first.
 
 Not started. The hook is a protected file.
+
+### BUG-153: npm pack puts untracked local files in the package
+
+**Status:** SMOKE-TESTING · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-151 is a file npm leaves out; BUG-060 is tracked files of Guardian's own that `init` copied; BUG-150 is an installed command that does nothing.
+
+`files` in `package.json` listed `.claude/` and `security/` whole, and npm packs what sits in a listed folder whether git tracks it or not. The package held `.claude/scheduled_tasks.lock` and three `security/__pycache__/*.pyc` files. A `.claude/settings.local.json` or a worktree under `.claude/` would have gone in too. Nothing had been published. `init` skips `__pycache__` when it copies, so no project got those files.
+
+**Fix (2026-12-30).** `files` lists `.claude/hooks/` and `.claude/settings.json`, and leaves out every `__pycache__`: 66 files, where it was 70. The test "the package holds no local files" in `tests/init.test.js` puts such files in a copy of the listed folders and packs it.
+
+Limit: another untracked file under `.claude/hooks/` or `security/` is still packed.
 
 <!-- DETAILS END -->

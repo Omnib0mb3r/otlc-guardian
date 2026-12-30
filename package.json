@@ -33,8 +33,10 @@
     "NOTICE",
     ".env.example",
     ".gitleaks.toml",
-    ".claude/",
-    ".github/"
+    ".claude/hooks/",
+    ".claude/settings.json",
+    ".github/",
+    "!**/__pycache__"
   ],
   "scripts": {
     "audit":        "node security/03-audit.js .",
