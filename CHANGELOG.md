@@ -17,7 +17,8 @@ project (each project picks it up when `guardian update` is run there).
   `guardian update` put `"onFailure": "block"` on the entry (Claude Code
   2.1.295 or later acts on it), and `guardian check` warns when it is missing.
   A repair of Guardian is let through with exit 0 and a warning, because the
-  setting refuses exit 1.- **The PreToolUse hook can now block (BUG-022).** It was advisory only.
+  setting refuses exit 1.
+- **The PreToolUse hook can now block (BUG-022).** It was advisory only.
   A CRITICAL injection pattern that a write adds to a watched path is
   denied. A Bash command that carries one and writes to a watched path asks
   for confirmation. HIGH and MEDIUM findings stay advisory.

@@ -3662,7 +3662,8 @@ A native stack overflow in Node gave the same two results as the crash (with `-p
 
 **Fix, the `onFailure` half (2026-12-30).** The PreToolUse hook and `security/claude-settings.js`, live since `561c33d`, and `bin/guardian.js`.
 
-- `init` and `update` put `"onFailure": "block"` on the PreToolUse entry, and keep a `"continue"` the user set. The setting refuses exit 1, which the hook used for a repair it lets through, so with the setting alone `git checkout -- security/01-injection-guard.js` was refused while the hook said it was let through. A repair now exits 0 with a warning and no decision (`letRepairThrough()`), and the setting is written only for a hook file that has that function.- `guardian check` warns when the setting is missing or `"continue"`, when it stands beside an older hook file, and when Claude Code is older than 2.1.295.
+- `init` and `update` put `"onFailure": "block"` on the PreToolUse entry, and keep a `"continue"` the user set. The setting refuses exit 1, which the hook used for a repair it lets through, so with the setting alone `git checkout -- security/01-injection-guard.js` was refused while the hook said it was let through. A repair now exits 0 with a warning and no decision (`letRepairThrough()`), and the setting is written only for a hook file that has that function.
+- `guardian check` warns when the setting is missing or `"continue"`, when it stands beside an older hook file, and when Claude Code is older than 2.1.295.
 - With `"onFailure": "blok"` on a command or http hook under PreToolUse, PermissionRequest or PreSkillShellCommand, Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"` there. Under every other event tried, and on prompt, agent and mcp_tool hooks, the file loads.
 - The hook asked when an agent added the setting and was silent when one removed it; now the other way round.
 
