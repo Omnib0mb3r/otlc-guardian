@@ -3855,7 +3855,9 @@ Tests: "(BUG-149)" in `tests/hook.test.js` and `tests/plugin-hooks.test.js`.
 - An entry that never runs, put beside Guardian's own with `"timeout": 0.001` or `"async": true`, was silent and became part of the baseline, so the same fields on the real entry were silent next. An entry of type `http` or `prompt` with Guardian's command did it too. It counts now only where no entry runs.
 - Any wrong value in the other settings file made Guardian leave that file out. Under Stop, a wrong `timeout`, `async`, `matcher` or missing `hooks` array does not make Claude Code drop the file (real sessions), so a weak copy added to `settings.local.json` was silent and won. Hence `dropsSettings()` and judging both ways.
 
-Fixed with them: `init` keeps an older `security/claude-settings.js`, and the hooks it adds beside it could not load it and refused every call. `init` stops before writing there and names `guardian update`, and `check` fails on it (`readerTooOld()`).
+**Third round (2026-12-30).** The same fault for the edited file, silent on the live hook too: with `{"cleanupPeriodDays": "x", "disableAllHooks": true}` in `settings.local.json`, which Claude Code drops, a Write that only put `cleanupPeriodDays` right was silent, and `disableAllHooks` took effect. So did a command, an MCP server, a plugin, a marketplace, `env` or a weak copy of Guardian's entry held there, in either file. When Claude Code dropped the edited file as it was, `settingsWeakening()` now judges the change with nothing in force from it as well, and says that the file's content takes effect now. Emptying such a file still asks when Guardian's hooks stand in it, and a repair that switches nothing on, or only Guardian's own hooks, is silent. An edit Guardian cannot follow no longer passes because `disableAllHooks` stands in a dropped file.
+
+Fixed in the second round too: `init` keeps an older `security/claude-settings.js`, and the hooks it adds beside it could not load it and refused every call. `init` stops before writing there and names `guardian update`, and `check` fails on it (`readerTooOld()`).
 
 Limits, the same on the live hook:
 

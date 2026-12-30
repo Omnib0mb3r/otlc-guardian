@@ -7367,13 +7367,27 @@ function settingsWeakening(absPath, after) {
     ? guardianPosture(beside, text, root, tools, brokenIn)
     : guardianPosture(text, beside, root, tools, brokenIn));
   const was = pair(current, other, current);
-  const guarded = guardedKeys(was);
-  const hasConfig = was.ignorePaths.length > 0 || was.watchPaths.length > 0 || !was.extendDefaults;
+  // A file Claude Code drops keeps no hook running and has switched nothing
+  // on or off, so the change is judged without it as well: without the
+  // other file before and after, and without the edited one before. The
+  // hook reads its own config from a dropped file too, so that stays.
+  const drops = (text) => {
+    const parsed = parseSettings(text);
+    return parsed !== null && dropsSettings(parsed);
+  };
+  const besides = drops(other) ? [other, ""] : [other];
+  const before = besides.map((beside) => ({ beside, was: pair(current, beside, current), newly: false }));
+  if (drops(current)) {
+    const { extendDefaults, ignorePaths, watchPaths } = was;
+    before.push(...besides.map((beside) =>
+      ({ beside, was: { ...pair("", beside), extendDefaults, ignorePaths, watchPaths }, newly: true })));
+  }
 
   if (after === null) {
     // Any settings file can set disableAllHooks, so an unseen result is
     // harmless only when hooks are already off and nothing else is at stake.
-    const nothingAtStake = was.disableAllHooks && guarded.length === 0 && !hasConfig;
+    const hasConfig = was.ignorePaths.length > 0 || was.watchPaths.length > 0 || !was.extendDefaults;
+    const nothingAtStake = before.every((b) => b.was.disableAllHooks) && guardedKeys(was).length === 0 && !hasConfig;
     return nothingAtStake
       ? []
       : ["Guardian cannot see the resulting file, so it cannot tell whether hooks are removed or disableAllHooks is set"];
@@ -7388,13 +7402,11 @@ function settingsWeakening(absPath, after) {
 
   const reasons = settingsTypeProblems(parsedAfter)
     .map((p) => `${p}, so Claude Code loads nothing from the file, hooks and permission rules included`);
-  reasons.push(...postureWeakening(was, pair(after, other)));
-  // The other file, when Claude Code loads nothing from it, keeps no hook
-  // running and has switched nothing off yet, so the change is judged
-  // without it as well.
-  const parsedOther = parseSettings(other);
-  if (parsedOther !== null && dropsSettings(parsedOther)) {
-    reasons.push(...postureWeakening(pair(current, "", current), pair(after, "")));
+  for (const { beside, was: standing, newly } of before) {
+    for (const reason of postureWeakening(standing, pair(after, beside))) {
+      if (reasons.includes(reason)) continue;
+      reasons.push(newly ? `${reason} (Claude Code loaded nothing from this file before, so what it holds takes effect now)` : reason);
+    }
   }
   return [...new Set(reasons)];
 }

@@ -14,7 +14,7 @@ beside it lacks `settingsText()` or `dropsSettings()`:
 |---|---|---|
 | `staging/security/claude-settings.js` | `security/claude-settings.js` | `settingsText()` decodes a settings file as Claude Code does; a missing or unknown hook `type` is reported under the three events that drop the file, and counts as no registration under every event |
 | `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` | `settingsEntries()` reads through `settingsText()` |
-| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads every settings file through `settingsText()`; only typed entries count as Guardian's coverage; a change is judged without the other settings file as well when Claude Code drops that one |
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads every settings file through `settingsText()`; only typed entries count as Guardian's coverage; a change is judged without a settings file as well when Claude Code drops that one, the edited file as it was included |
 
 `.claude/settings.json` does not change. Cleanup after it: `bin/guardian.js`
 and `security/03-audit.js` import `settingsText()` in place of their own

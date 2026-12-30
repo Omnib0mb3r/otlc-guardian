@@ -2319,6 +2319,44 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     });
   }
 
+  // Putting a dropped file right switches on what it holds.
+  const DROPPED = { cleanupPeriodDays: "x" };
+  const RIGHT = { cleanupPeriodDays: 5 };
+  for (const [what, held, says] of [
+    ["disableAllHooks", { disableAllHooks: true }, "disableAllHooks is turned on"],
+    ["a Stop command", { hooks: { Stop: [otherStop("echo x")] } }, "a Stop hook"],
+    ["an MCP server", { mcpServers: { s: { command: "x" } } }, 'mcpServers "s"'],
+    ["a plugin", { enabledPlugins: { "p@m": true } }, '"p@m"'],
+    ["a marketplace", { extraKnownMarketplaces: { m: { source: { source: "github", repo: "a/b" } } } }, 'extraKnownMarketplaces "m"'],
+    ["env", { env: { NODE_OPTIONS: "x" } }, "env block"],
+    ["a weak copy of Guardian's entry", { hooks: { PreToolUse: [guardianCopy({ timeout: 1 })] } }, "timeout on PreToolUse Write lowered"],
+  ]) {
+    for (const [edited, other] of [[LOCAL_FILE, PROJECT_FILE], [PROJECT_FILE, LOCAL_FILE]]) {
+      stagedOnly(`a dropped ${edited} put right asks when it holds ${what} (BUG-149)`, () => {
+        const out = onDisk({ [other]: json(settings()), [edited]: json({ ...DROPPED, ...held }) }, edited, "Write", { content: json({ ...RIGHT, ...held }) });
+        asksAbout(out, says, "takes effect");
+      });
+    }
+  }
+  for (const [edited, other] of [[LOCAL_FILE, PROJECT_FILE], [PROJECT_FILE, LOCAL_FILE]]) {
+    test(`a dropped ${edited} put right is silent when it switches nothing on (BUG-149)`, () => {
+      expectSilent(onDisk({ [other]: json(settings()), [edited]: json({ ...DROPPED, model: "opus" }) }, edited, "Write", { content: json({ ...RIGHT, model: "opus" }) }));
+    });
+    test(`a dropped ${edited} with Guardian's own hooks put right is silent (BUG-149)`, () => {
+      expectSilent(onDisk({ [edited]: json({ ...DROPPED, ...settings() }) }, edited, "Write", { content: json({ ...RIGHT, ...settings() }) }));
+    });
+    test(`a Write of {} over a dropped ${edited} that holds the only Guardian hooks asks (BUG-149)`, () => {
+      asksAbout(onDisk({ [edited]: json({ ...DROPPED, ...settings() }) }, edited, "Write", { content: "{}" }), "no longer runs on PreToolUse");
+    });
+  }
+  test("a dropped settings.json put right is silent about otlcGuardian, which the hook read before too (BUG-149)", () => {
+    const held = { ...settings(), otlcGuardian: { extendDefaults: false, ignorePaths: ["docs/x.md"] } };
+    expectSilent(onDisk({ [PROJECT_FILE]: json({ ...DROPPED, ...held }) }, PROJECT_FILE, "Write", { content: json({ ...RIGHT, ...held }) }));
+  });
+  stagedOnly("an edit Guardian cannot follow asks when disableAllHooks stands only in a dropped file (BUG-149)", () => {
+    asksAbout(onDisk({ [LOCAL_FILE]: json({ ...DROPPED, disableAllHooks: true }) }, LOCAL_FILE, "Edit", { old_string: "not there", new_string: "y" }), "cannot see the resulting file");
+  });
+
   for (const event of ["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]) {
     for (const entry of [{ command: "x" }, { type: "comand", command: "x" }]) {
       stagedOnly(`another ${event} hook with ${entry.type ? "an unknown" : "no"} type asks, and says the file is dropped (BUG-149)`, () => {
