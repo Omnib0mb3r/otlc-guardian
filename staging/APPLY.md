@@ -35,12 +35,16 @@ last in the table below.
   `onFailure` half). Steps: "Pending apply: the plugin hooks".
 - The scanner: BUG-029 (its Node half). Steps: "Pending apply: the scanner".
 
-**Not clear to apply yet.** The re-probe at `c134eec` (2026-12-29) found
-the PreToolUse hook, the plugin hooks and the folder check wanting; the
-scanner came back clean. The review of the fixes at `bb585b6` found more in
-the same places, and so did the review of those fixes at `529d48e`. Their
-High and Medium findings are fixed or stated as limits in chapter 04 of the
-manual. The fixes since `529d48e` wait for their own independent review.
+**Clear to apply at `9d0af6d` (2026-12-30).** The last code commit is
+`70cdb96`; what came after it is documentation. The re-probe at `c134eec`
+(2026-12-29) found the scanner clean, and it has not changed since. The
+PreToolUse hook, the plugin hooks and the folder check went through further
+rounds of fixes, each reviewed independently: clear at `bc9056a`, and the
+`onFailure` change after it (BUG-144) clear at `70cdb96`. The full staged
+hook suite ran on Windows on `9d0af6d`: 3,964 passed, 0 failed. What the
+reviews left open is in `BUGS.md` (BUG-144 to BUG-149) and in chapter 04 of
+the manual. No macOS or Linux session has been tried, and the rollback has
+not been run since the settings got a line of their own.
 
 They are applied only after an independent re-probe of the commit being
 applied is clear. BUG-112, BUG-113, BUG-126, BUG-142, BUG-143 and the
