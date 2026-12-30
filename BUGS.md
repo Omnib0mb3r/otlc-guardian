@@ -158,7 +158,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-144 | OPEN | HIGH: a padded command keeps the PreToolUse hook busy past its timeout, and Claude Code then runs the command unjudged (not BUG-143 or BUG-139, the plugin folder check in the ConfigChange hook, which has its own limit; not BUG-142, what that check misses; not BUG-137, a plugin refusal that is forgotten; not BUG-023, a scanner pattern on a comment flood; not BUG-063, a scanner that does not load; not BUG-096, whose limits list other slow inputs but is about code fetched in an earlier call) |
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
-| BUG-147 | OPEN | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
+| BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
 
 <!-- INDEX END -->
 
@@ -2992,6 +2992,16 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
     ```
 
     The smallest form is `node -e 's=s.replace(/const command = .*;/,"x")'`. The same script with `s.replace("a","b")` is silent.
+17. Also denied by both hooks, open (2026-12-30): the opening of a JavaScript comment, in a script that one command writes with a heredoc and then runs, is read as a glob. Seen in a bypass-mode session on this repo: a command of about 5 KB wrote a small patch script with `cat > patch-rate.mjs <<'E'`, ran it with `node`, and then ran the script it had patched, all in a scratch folder outside the project. The reason was "This command names .claude/settings.local.json". The text holds neither `.claude` nor `settings`. Taking lines out one at a time left one that is needed, with a `/** ... */` comment in it. The smallest form:
+
+    ```bash
+    cat > p.mjs <<'E'
+    /** One run. */
+    E
+    node p.mjs
+    ```
+
+    With `/* One run. */` the reason names `.claude` instead. Without the last line, so that nothing runs the file, it is silent.
 
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
 
@@ -3664,7 +3674,7 @@ Not started.
 
 ### BUG-147: The PreToolUse hook's Node process dies with an access violation
 
-**Status:** OPEN · **Found:** 2026-12-30
+**Status:** IN-PROGRESS · **Found:** 2026-12-30
 
 Nearest rows, ruled out: BUG-144 is a hook that runs past its timeout; BUG-077 is the test harness stopping a slow hook, reported as status null, or as its own message since the fix; BUG-063 is a scanner that cannot be loaded, where the hook exits by itself and says so.
 
@@ -3681,6 +3691,6 @@ The second input was run 200 times more through the staged hook, the live hook a
 
 **Why it matters.** Claude Code does not take a hook that fails for a deny, so the call may go through unjudged. `"onFailure": "block"` on the hook entry would cover it (BUG-144, not tried in a session).
 
-**Cause unknown.** Next: the crash rate of the staged hook, the live hook and an empty script, run interleaved on 50 inputs from the suite, at least 15,000 runs each. If the live hook or the empty script crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
+**Cause unknown.** Next: the crash rate of the staged hook, the live hook and an empty script, run interleaved on 50 inputs from the suite, 30,000 runs each. Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a second pass, on the script that crashed, takes dumps with ProcDump. If the live hook or the empty script crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
 
 <!-- DETAILS END -->
