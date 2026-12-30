@@ -683,18 +683,21 @@ function missingMoveSource(ctx, dir, src) {
  * earlier call read again finds the folder it made itself (mv kit tools),
  * so there the source must be inside it by name, unless `dest` holds the
  * project or was made before the source was fetched: a rename keeps the
- * time a folder was made. That time says nothing of a folder that was
+ * time a folder was made. That time says nothing of a source that was
  * there before an archive was unpacked into it, or before a clone, which
- * brings its .git.
+ * brings its .git (`filled`).
  */
 function landsInside(ctx, dir, to, src = "") {
   const dest = ctx.abs(dir, to);
   const folder = statSync(dest, { throwIfNoEntry: false });
   if (!folder?.isDirectory()) return false;
+  if (!ctx.history) return true;
   const root = foldPath((ctx.root ?? "").replace(/\\/g, "/"));
   const from = ctx.abs(dir, src);
-  return !ctx.history || root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
-    (folder.birthtimeMs < ctx.fetchedAt(from) && !ctx.unpacked.has(foldPath(from)) && !existsSync(`${dest}/.git`)) ||
+  const filled = ctx.filled.get(foldPath(from));
+  const older = folder.birthtimeMs > 0 && folder.birthtimeMs < ctx.fetchedAt(from);
+  return root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
+    (older && filled !== "archive" && !(filled === "clone" && existsSync(`${dest}/.git`))) ||
     existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
 }
 
@@ -744,7 +747,7 @@ function cloneWrites(words, dir, ctx) {
   const operands = words.filter((a, k) => !a.startsWith("-") && !GIT_CLONE_VALUE_OPTIONS.has(words[k - 1]));
   if (operands.length === 0) return;
   const named = operands[1] ?? operands[0].replace(/[\\/]+$/, "").replace(/\.git$/i, "").split(/[\\/:]/).pop();
-  if (named) ctx.add(dir, named, [DOWNLOADED]);
+  if (named) ctx.unpack(dir, named, "clone");
 }
 
 /**
@@ -5160,7 +5163,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // by the step that wrote it, and the last step that printed fetched
   // content. `origin` is the step being read.
   found.fetchOf ??= new Map();
-  found.unpacked ??= new Set();
+  found.filled ??= new Map();
   found.stdoutFetch ??= null;
   found.origin ??= null;
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
@@ -5198,10 +5201,10 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // known, so it can be the project root or a watched path.
     if (sources.some(fetched) && UNSPELLED[dialect].test(p)) found.carried.push({ command: p, to: null, own: true });
   };
-  /** An archive fills a folder, which may have been there before. */
-  const unpack = (dir, folder) => {
+  /** An archive or a clone fills a folder, which may have been there before. */
+  const unpack = (dir, folder, by = "archive") => {
     add(dir, folder, [DOWNLOADED]);
-    found.unpacked.add(fold(abs(dir, folder)));
+    found.filled.set(fold(abs(dir, folder)), by);
   };
   /** Whether a source is what a download, a clone or an archive brings, also behind a line filter. */
   const fetched = (source) => source === DOWNLOADED ||
@@ -5275,7 +5278,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     const files = out.filter((s) => path.isAbsolute(s));
     if (files.length > 0) found.fileVars.set(name, files);
   };
-  const ctx = { assign, add, unpack, unpacked: found.unpacked, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+  const ctx = { assign, add, unpack, filled: found.filled, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), fetchedAt: found.fetchedAt, launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, subsAt, heredocs, uncertain } = lexShell(command, dialect);
@@ -6200,7 +6203,9 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
     // -T takes the destination as the copy itself, a folder or not.
-    const exact = cut && args.some((a) => /^-[A-RU-Za-fh-ln-np-su-z]*T/.test(a) || longOption(a, "--no-target-directory"));
+    const options = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+    const exact = cut && options.some((a, k) => !takesNext(options[k - 1]) &&
+      (/^-[A-RU-Za-fh-ln-np-su-z]*T/.test(a) || longOption(a, "--no-target-directory")));
     const intoDir = !exact && (target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
       || Boolean(dest && landsInside(ctx, dir, dest, sources[0])));
     const recursive = name === "mv" || args.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive" || a === "--archive" ||
@@ -6312,7 +6317,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     else if (operands[2]) add(dir, operands[2]);
   } else if (TEMPLATE_CLONERS.has(name)) {
     // degit REPO [DIR] fills DIR, or the working folder, as a clone does (K1).
-    if (operands.length > 0) add(dir, operands[1] ?? ".", [DOWNLOADED]);
+    if (operands.length > 0) ctx.unpack(dir, operands[1] ?? ".");
   } else if (name === "gh" && operands[0] === "repo" && operands[1] === "clone") {
     // gh repo clone REPO [DIR] [-- git clone flags]
     const own = args.slice(args.indexOf("clone") + 1);
@@ -7695,7 +7700,7 @@ function firstFetchedInto(marks, file) {
  * install.sh). A target keeps the step that fetched its source.
  * @param {Map<string, { sources: Set<string> }>} targets - from shellWriteTargets()
  * @param {Array} filters - the found.filters its "filter:N" sources name
- * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number>, unpacked: Set<string> }} marks
+ * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number>, filled: Map<string, string> }} marks
  * @param {number} call - the command's number; Infinity for the one being
  *   judged, whose targets are not on disk as it leaves them
  */
@@ -7711,7 +7716,8 @@ function carryMarks(targets, filters, marks, call = Infinity) {
   const carried = [];
   for (const [target, entry] of targets) {
     const from = [...entry.sources].map(markedSource).find(Boolean);
-    if (from && marks.unpacked.has(foldPath(from))) marks.unpacked.add(foldPath(target));
+    const filled = from && marks.filled.get(foldPath(from));
+    if (filled) marks.filled.set(foldPath(target), filled);
     if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from), call === Infinity ? NaN : fetchedInto(marks, from)]);
   }
   for (const [key, step, since] of carried) {
@@ -7726,7 +7732,7 @@ function carryMarks(targets, filters, marks, call = Infinity) {
  * wrote out in full, by the number of the last call that did.
  */
 function earlierFetches(calls, root) {
-  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map(), unpacked: new Set() };
+  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map(), filled: new Map() };
   for (const [k, { command, dialect, file, cwd, at, failed }] of calls.entries()) {
     if (file) {
       marks.own.set(foldPath(path.resolve(cwd, file).replace(/\\/g, "/")), k);
@@ -7734,7 +7740,7 @@ function earlierFetches(calls, root) {
     }
     // A source this same call fetches has no mark yet.
     const fetchedAt = (source) => Math.min(firstFetchedInto(marks, source), Date.parse(at));
-    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf, unpacked: marks.unpacked };
+    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf, filled: marks.filled };
     const targets = shellWriteTargets(command, cwd, 0, dialect, found);
     if (!failed) for (const key of found.spelled) marks.own.set(key, k);
     for (const [target, entry] of targets) if (entry.sources.has(DOWNLOADED)) mark(marks, foldPath(target), k, Date.parse(at));

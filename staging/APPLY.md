@@ -744,6 +744,8 @@ Behavior a user will notice after the apply:
 | BUG-096, BUG-099 | see `git log --grep "review of dfa0481"` | hook | what was fetched without an extension no longer marks an older folder it passed through; `cp -T` is read; the exemption for readers is left out past 200 commands, so padding cannot hang the hook |
 | BUG-142 | see `git log --grep "any YAML anchor"` | not protected, live | any YAML anchor in a plugin's frontmatter holds, and so do four more spellings of the `hooks` key (replaced by the next row) |
 | BUG-142, BUG-143 | see `git log --grep "review of dfa0481"` | not protected, live | the frontmatter is searched for the word `hooks` and what can make it a key, in place of patterns for each spelling; a command right behind the closing `---` holds |
+| BUG-096 | see `git log --grep "review of 28bdcd5"` | hook | a file put into a worktree or a nested repository no longer marks it; `-T` as an option's value is not the option |
+| BUG-142, BUG-143 | see `git log --grep "review of 28bdcd5"` | not protected, live | frontmatter that says `hooks` is clean only when every line is one of a few safe shapes |
 | BUG-137, BUG-138, BUG-142, BUG-143 | see `git log --grep "review of bb585b6"` | clearance, ConfigChange hook, SessionStart hook; the folder check (not protected, live) | what a session start finds new is still judged for two minutes in a session already open; the change is judged in a worker thread and refused at 75 s; commands written in the manifest hold |
 
 Order: the two `security/` files first, then the hooks, so no hook
