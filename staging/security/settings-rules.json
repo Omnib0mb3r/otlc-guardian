@@ -1,0 +1,2001 @@
+{
+ "about": {
+  "what": "Which settings values Claude Code accepts. Made by scripts/settings-rules.mjs; do not edit by hand.",
+  "source": "https://github.com/SchemaStore/schemastore/blob/5e3e9063eb6dc7aec2bbe2cbbf851533610af7b7/src/schemas/json/claude-code-settings.json",
+  "commit": "5e3e9063eb6dc7aec2bbe2cbbf851533610af7b7",
+  "date": "2026-11-28",
+  "copyright": "JSON Schema Store, Copyright 2015-Current Mads Kristensen and Contributors",
+  "licence": "Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0",
+  "changes": "Descriptions, defaults and examples removed, the hook events listed apart, and the places under corrections replaced.",
+  "claudeCode": "2.1.352, the version the corrections were seen in"
+ },
+ "corrections": {
+  "properties.promptSuggestionEnabled": [
+   "promptSuggestion-str",
+   "promptSuggestion-false"
+  ],
+  "$defs.hookCommand.anyOf.0.properties.once": [
+   "once-str",
+   "once-true",
+   "prompt-once-str"
+  ],
+  "$defs.hookCommand.anyOf.1.properties.once": [
+   "once-str",
+   "once-true",
+   "prompt-once-str"
+  ],
+  "$defs.hookCommand.anyOf.2.properties.once": [
+   "once-str",
+   "once-true",
+   "prompt-once-str"
+  ],
+  "$defs.hookCommand.anyOf.3.properties.once": [
+   "once-str",
+   "once-true",
+   "prompt-once-str"
+  ],
+  "$defs.hookCommand.anyOf.4.properties.once": [
+   "once-str",
+   "once-true",
+   "prompt-once-str"
+  ],
+  "properties.mcpServers": [
+   "mcpServers-number"
+  ],
+  "properties.otlcGuardian": [
+   "otlc-number"
+  ],
+  "$defs.hookCommand.anyOf.3.properties.url": [
+   "http-bad-url",
+   "http-url-env",
+   "http-url-empty",
+   "http-url-localhost",
+   "http-url-spaces"
+  ],
+  "$defs.hookCommand.anyOf.0.properties.command": [
+   "cmd-empty"
+  ],
+  "$defs.hookCommand.anyOf.1.properties.prompt": [
+   "prompt-empty"
+  ],
+  "$defs.hookCommand.anyOf.4.properties.server": [
+   "mcp-server-empty"
+  ],
+  "$defs.permissionRule": [
+   "allow-number",
+   "allow-bad-rule",
+   "deny-number",
+   "deny-empty-rule",
+   "ask-number",
+   "ask-bad-rule"
+  ],
+  "properties.permissions.properties.additionalDirectories.items": [
+   "dirs-empty",
+   "dirs-number"
+  ],
+  "properties.effortLevel": [
+   "effort-zzz",
+   "effort-number"
+  ],
+  "properties.forceLoginMethod": [
+   "login-zzz",
+   "login-number"
+  ],
+  "properties.teammateMode": [
+   "teammate-zzz",
+   "teammate-number"
+  ],
+  "properties.editorMode": [
+   "editor-zzz",
+   "editor-number"
+  ],
+  "properties.theme": [
+   "theme-word"
+  ],
+  "properties.viewMode": [
+   "viewMode-word"
+  ],
+  "properties.preferredNotifChannel": [
+   "notif-word"
+  ],
+  "properties.askUserQuestionTimeout": [
+   "askTimeout-word"
+  ],
+  "properties.minimumVersion": [
+   "minimumVersion-word"
+  ],
+  "properties.env": [
+   "env-number",
+   "env-null",
+   "env-object",
+   "env-bad-name",
+   "env-tier-word",
+   "env-string"
+  ],
+  "properties.allowedMcpServers": [
+   "allowedMcp-number",
+   "allowedMcp-string"
+  ],
+  "properties.deniedMcpServers.items": [
+   "deniedMcp-number"
+  ],
+  "properties.statusLine.properties.refreshInterval": [
+   "statusLine-refresh-0"
+  ],
+  "properties.sandbox.properties.network.properties.httpProxyPort": [
+   "sandbox-port-0"
+  ],
+  "properties.extraKnownMarketplaces.additionalProperties": [
+   "market-bad-source",
+   "market-empty",
+   "market-number",
+   "market-source-string",
+   "market-source-empty",
+   "market-github-no-repo",
+   "market-extra-key",
+   "market-url-bad",
+   "market-autoupdate-str"
+  ]
+ },
+ "strictEvents": [
+  "PreToolUse",
+  "PermissionRequest",
+  "PreSkillShellCommand"
+ ],
+ "events": [
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "PermissionRequest",
+  "Notification",
+  "UserPromptSubmit",
+  "Stop",
+  "StopFailure",
+  "SubagentStart",
+  "SubagentStop",
+  "PreCompact",
+  "PostCompact",
+  "Elicitation",
+  "ElicitationResult",
+  "TeammateIdle",
+  "TaskCompleted",
+  "Setup",
+  "InstructionsLoaded",
+  "CwdChanged",
+  "FileChanged",
+  "ConfigChange",
+  "WorktreeCreate",
+  "WorktreeRemove",
+  "SessionStart",
+  "SessionEnd",
+  "PostToolBatch",
+  "TaskCreated",
+  "PermissionDenied",
+  "UserPromptExpansion",
+  "MessageDisplay",
+  "DirectoryAdded",
+  "PreSkillShellCommand"
+ ],
+ "eventRule": {
+  "type": "array",
+  "items": {
+   "$ref": "#/$defs/hookMatcher"
+  }
+ },
+ "schema": {
+  "$defs": {
+   "permissionRule": {},
+   "hookCommand": {
+    "anyOf": [
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "type",
+       "command"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "command"
+       },
+       "command": {
+        "type": "string"
+       },
+       "timeout": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "onFailure": {
+        "type": "string",
+        "enum": [
+         "continue",
+         "block"
+        ]
+       },
+       "async": {
+        "type": "boolean"
+       },
+       "asyncRewake": {
+        "type": "boolean"
+       },
+       "shell": {
+        "type": "string",
+        "enum": [
+         "bash",
+         "powershell"
+        ]
+       },
+       "if": {
+        "type": "string"
+       },
+       "statusMessage": {
+        "type": "string"
+       },
+       "args": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "once": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "type",
+       "prompt"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "prompt"
+       },
+       "prompt": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
+       "timeout": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "if": {
+        "type": "string"
+       },
+       "statusMessage": {
+        "type": "string"
+       },
+       "continueOnBlock": {
+        "type": "boolean"
+       },
+       "once": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "type",
+       "prompt"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "agent"
+       },
+       "prompt": {
+        "type": "string",
+        "minLength": 1
+       },
+       "model": {
+        "type": "string"
+       },
+       "timeout": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "if": {
+        "type": "string"
+       },
+       "statusMessage": {
+        "type": "string"
+       },
+       "once": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "type",
+       "url"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "http"
+       },
+       "url": {
+        "type": "string",
+        "format": "uri"
+       },
+       "headers": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
+       "allowedEnvVars": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "timeout": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "onFailure": {
+        "type": "string",
+        "enum": [
+         "continue",
+         "block"
+        ]
+       },
+       "if": {
+        "type": "string"
+       },
+       "statusMessage": {
+        "type": "string"
+       },
+       "once": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "type",
+       "server",
+       "tool"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "mcp_tool"
+       },
+       "server": {
+        "type": "string"
+       },
+       "tool": {
+        "type": "string",
+        "minLength": 1
+       },
+       "input": {
+        "type": "object",
+        "additionalProperties": true
+       },
+       "timeout": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "onFailure": {
+        "type": "string",
+        "enum": [
+         "continue",
+         "block"
+        ]
+       },
+       "if": {
+        "type": "string"
+       },
+       "statusMessage": {
+        "type": "string"
+       },
+       "once": {
+        "type": "boolean"
+       }
+      }
+     }
+    ]
+   },
+   "hookMatcher": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "hooks"
+    ],
+    "properties": {
+     "matcher": {
+      "type": "string"
+     },
+     "hooks": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/hookCommand"
+      }
+     }
+    }
+   }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+   "$schema": {
+    "type": "string"
+   },
+   "apiKeyHelper": {
+    "type": "string",
+    "minLength": 1
+   },
+   "autoMemoryEnabled": {
+    "type": "boolean"
+   },
+   "autoUpdatesChannel": {
+    "type": "string",
+    "enum": [
+     "stable",
+     "latest"
+    ]
+   },
+   "awsCredentialExport": {
+    "type": "string",
+    "minLength": 1
+   },
+   "awsAuthRefresh": {
+    "type": "string",
+    "minLength": 1
+   },
+   "claudeMdExcludes": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "cleanupPeriodDays": {
+    "type": "integer",
+    "minimum": 1
+   },
+   "env": {
+    "type": "object"
+   },
+   "attribution": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "commit": {
+      "type": "string"
+     },
+     "pr": {
+      "type": "string"
+     },
+     "sessionUrl": {
+      "type": "boolean"
+     }
+    }
+   },
+   "includeGitInstructions": {
+    "type": "boolean"
+   },
+   "includeCoAuthoredBy": {
+    "type": "boolean"
+   },
+   "plansDirectory": {
+    "type": "string"
+   },
+   "respectGitignore": {
+    "type": "boolean"
+   },
+   "permissions": {
+    "type": "object",
+    "properties": {
+     "allow": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/permissionRule"
+      }
+     },
+     "deny": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/permissionRule"
+      }
+     },
+     "ask": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/permissionRule"
+      }
+     },
+     "defaultMode": {
+      "type": "string",
+      "enum": [
+       "acceptEdits",
+       "bypassPermissions",
+       "default",
+       "delegate",
+       "dontAsk",
+       "plan",
+       "auto",
+       "manual"
+      ]
+     },
+     "disableBypassPermissionsMode": {
+      "type": "string",
+      "enum": [
+       "disable"
+      ]
+     },
+     "disableAutoMode": {
+      "type": "string",
+      "enum": [
+       "disable"
+      ]
+     },
+     "blockWritesOutsideWorkingDirectories": {
+      "type": "boolean"
+     },
+     "additionalDirectories": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "additionalProperties": false
+   },
+   "language": {
+    "type": "string"
+   },
+   "model": {
+    "type": "string"
+   },
+   "availableModels": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "modelOverrides": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "string"
+    }
+   },
+   "effortLevel": {},
+   "fastMode": {
+    "type": "boolean"
+   },
+   "fastModePerSessionOptIn": {
+    "type": "boolean"
+   },
+   "feedbackSurveyRate": {
+    "type": "number",
+    "minimum": 0,
+    "maximum": 1
+   },
+   "enableAllProjectMcpServers": {
+    "type": "boolean"
+   },
+   "enabledMcpjsonServers": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "disabledMcpjsonServers": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "allowedMcpServers": {},
+   "deniedMcpServers": {
+    "type": "array",
+    "items": {}
+   },
+   "httpHookAllowedEnvVars": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "disableAllHooks": {
+    "type": "boolean"
+   },
+   "allowedChannelPlugins": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "marketplace": {
+       "type": "string"
+      },
+      "plugin": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "marketplace",
+      "plugin"
+     ]
+    }
+   },
+   "allowedHttpHookUrls": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "allowManagedHooksOnly": {
+    "type": "boolean"
+   },
+   "allowManagedPermissionRulesOnly": {
+    "type": "boolean"
+   },
+   "statusLine": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "command"
+     },
+     "command": {
+      "type": "string"
+     },
+     "padding": {
+      "type": "number"
+     },
+     "refreshInterval": {
+      "type": "integer"
+     },
+     "hideVimModeIndicator": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "type",
+     "command"
+    ],
+    "additionalProperties": false
+   },
+   "fileSuggestion": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "command"
+     },
+     "command": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "command"
+    ],
+    "additionalProperties": false
+   },
+   "enabledPlugins": {
+    "type": "object",
+    "additionalProperties": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "boolean"
+      }
+     ]
+    }
+   },
+   "extraKnownMarketplaces": {
+    "type": "object",
+    "additionalProperties": {
+     "properties": {
+      "source": {
+       "properties": {
+        "source": {
+         "enum": [
+          "url",
+          "hostPattern",
+          "github",
+          "git",
+          "npm",
+          "file",
+          "directory",
+          "settings",
+          "pathPattern",
+          "skills-dir"
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "strictKnownMarketplaces": {
+    "type": "array",
+    "items": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "hostPattern"
+        },
+        "hostPattern": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "hostPattern"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "github"
+        },
+        "repo": {
+         "type": "string"
+        },
+        "ref": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "repo"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "git"
+        },
+        "url": {
+         "type": "string"
+        },
+        "ref": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "url"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "url"
+        },
+        "url": {
+         "type": "string",
+         "format": "uri"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "source",
+        "url"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "npm"
+        },
+        "package": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "package"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "file"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "path"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "directory"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "path"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "pathPattern"
+        },
+        "pathPattern": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "pathPattern"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "skills-dir"
+        }
+       },
+       "required": [
+        "source"
+       ],
+       "additionalProperties": false
+      }
+     ]
+    }
+   },
+   "skippedMarketplaces": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "skippedPlugins": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "forceLoginMethod": {},
+   "forceLoginOrgUUID": {
+    "anyOf": [
+     {
+      "type": "string",
+      "minLength": 1
+     },
+     {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      }
+     }
+    ]
+   },
+   "otelHeadersHelper": {
+    "type": "string",
+    "minLength": 1
+   },
+   "outputStyle": {
+    "type": "string",
+    "minLength": 1
+   },
+   "skipWebFetchPreflight": {
+    "type": "boolean"
+   },
+   "sandbox": {
+    "type": "object",
+    "properties": {
+     "network": {
+      "type": "object",
+      "properties": {
+       "allowUnixSockets": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "allowLocalBinding": {
+        "type": "boolean"
+       },
+       "httpProxyPort": {
+        "type": "integer",
+        "maximum": 65535
+       },
+       "socksProxyPort": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       },
+       "allowAllUnixSockets": {
+        "type": "boolean"
+       },
+       "allowedDomains": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "deniedDomains": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "allowManagedDomainsOnly": {
+        "type": "boolean"
+       },
+       "allowMachLookup": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "tlsTerminate": {
+        "type": "object",
+        "properties": {
+         "caCertPath": {
+          "type": "string"
+         },
+         "caKeyPath": {
+          "type": "string"
+         }
+        },
+        "additionalProperties": false
+       },
+       "strictAllowlist": {
+        "type": "boolean"
+       }
+      },
+      "additionalProperties": false
+     },
+     "ignoreViolations": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "excludedCommands": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "autoAllowBashIfSandboxed": {
+      "type": "boolean"
+     },
+     "enableWeakerNetworkIsolation": {
+      "type": "boolean"
+     },
+     "enableWeakerNestedSandbox": {
+      "type": "boolean"
+     },
+     "allowUnsandboxedCommands": {
+      "type": "boolean"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "filesystem": {
+      "type": "object",
+      "properties": {
+       "allowWrite": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "denyWrite": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "denyRead": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "allowRead": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "allowManagedReadPathsOnly": {
+        "type": "boolean"
+       },
+       "disabled": {
+        "type": "boolean"
+       }
+      },
+      "additionalProperties": false
+     },
+     "ripgrep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "command"
+      ],
+      "properties": {
+       "command": {
+        "type": "string",
+        "minLength": 1
+       },
+       "args": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "bwrapPath": {
+      "type": "string",
+      "minLength": 1
+     },
+     "socatPath": {
+      "type": "string",
+      "minLength": 1
+     },
+     "failIfUnavailable": {
+      "type": "boolean"
+     },
+     "enabledPlatforms": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "macos",
+        "linux",
+        "wsl",
+        "windows"
+       ]
+      }
+     },
+     "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "files": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "deny"
+           ]
+          }
+         },
+         "required": [
+          "path",
+          "mode"
+         ]
+        }
+       },
+       "envVars": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "deny"
+           ]
+          }
+         },
+         "required": [
+          "name",
+          "mode"
+         ]
+        }
+       },
+       "allowPlaintextInject": {
+        "type": "boolean"
+       }
+      }
+     },
+     "allowAppleEvents": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   },
+   "spinnerVerbs": {
+    "type": "object",
+    "properties": {
+     "mode": {
+      "type": "string",
+      "enum": [
+       "append",
+       "replace"
+      ]
+     },
+     "verbs": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      },
+      "minItems": 1
+     }
+    },
+    "required": [
+     "verbs"
+    ],
+    "additionalProperties": false
+   },
+   "spinnerTipsEnabled": {
+    "type": "boolean"
+   },
+   "spinnerTipsOverride": {
+    "type": "object",
+    "properties": {
+     "excludeDefault": {
+      "type": "boolean"
+     },
+     "tips": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      },
+      "minItems": 1
+     }
+    },
+    "required": [
+     "tips"
+    ],
+    "additionalProperties": false
+   },
+   "terminalProgressBarEnabled": {
+    "type": "boolean"
+   },
+   "showTurnDuration": {
+    "type": "boolean"
+   },
+   "skillOverrides": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "string",
+     "enum": [
+      "on",
+      "name-only",
+      "user-invocable-only",
+      "off"
+     ]
+    }
+   },
+   "prefersReducedMotion": {
+    "type": "boolean"
+   },
+   "prUrlTemplate": {
+    "type": "string"
+   },
+   "alwaysThinkingEnabled": {
+    "type": "boolean"
+   },
+   "companyAnnouncements": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "teammateMode": {},
+   "worktree": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "sparsePaths": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "baseRef": {
+      "type": "string",
+      "enum": [
+       "fresh",
+       "head"
+      ]
+     },
+     "bgIsolation": {
+      "type": "string",
+      "enum": [
+       "worktree",
+       "none"
+      ]
+     },
+     "symlinkDirectories": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "parentSettingsBehavior": {
+    "type": "string",
+    "enum": [
+     "first-wins",
+     "merge"
+    ]
+   },
+   "pluginTrustMessage": {
+    "type": "string",
+    "minLength": 1
+   },
+   "pluginConfigs": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "object",
+     "properties": {
+      "mcpServers": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "number"
+          },
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "options": {
+       "type": "object",
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "number"
+         },
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        ]
+       }
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "allowManagedMcpServersOnly": {
+    "type": "boolean"
+   },
+   "blockedMarketplaces": {
+    "type": "array",
+    "items": {
+     "anyOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "url"
+        },
+        "url": {
+         "type": "string",
+         "format": "uri"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "source",
+        "url"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "github"
+        },
+        "repo": {
+         "type": "string"
+        },
+        "ref": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "repo"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "git"
+        },
+        "url": {
+         "type": "string",
+         "pattern": ".*\\.git$"
+        },
+        "ref": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "url"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "npm"
+        },
+        "package": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "package"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "file"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "path"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "directory"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "path"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "hostPattern"
+        },
+        "hostPattern": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "hostPattern"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "pathPattern"
+        },
+        "pathPattern": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "source",
+        "pathPattern"
+       ]
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "source": {
+         "type": "string",
+         "const": "skills-dir"
+        }
+       },
+       "required": [
+        "source"
+       ]
+      }
+     ]
+    }
+   },
+   "agent": {
+    "type": "string",
+    "minLength": 1
+   },
+   "autoMemoryDirectory": {
+    "type": "string",
+    "minLength": 1
+   },
+   "autoMode": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "allow": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "soft_deny": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "environment": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "hard_deny": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "classifyAllShell": {
+      "type": "boolean"
+     }
+    }
+   },
+   "channelsEnabled": {
+    "type": "boolean"
+   },
+   "defaultShell": {
+    "type": "string",
+    "enum": [
+     "bash",
+     "powershell"
+    ]
+   },
+   "disableDeepLinkRegistration": {
+    "type": "string",
+    "enum": [
+     "disable"
+    ]
+   },
+   "disableSkillShellExecution": {
+    "type": "boolean"
+   },
+   "forceRemoteSettingsRefresh": {
+    "type": "boolean"
+   },
+   "minimumVersion": {
+    "type": "string"
+   },
+   "showClearContextOnPlanAccept": {
+    "type": "boolean"
+   },
+   "showThinkingSummaries": {
+    "type": "boolean"
+   },
+   "skipDangerousModePermissionPrompt": {
+    "type": "boolean"
+   },
+   "strictPluginOnlyCustomization": {
+    "anyOf": [
+     {
+      "type": "boolean"
+     },
+     {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "skills",
+        "agents",
+        "hooks",
+        "mcp"
+       ]
+      }
+     }
+    ]
+   },
+   "tui": {
+    "type": "string",
+    "enum": [
+     "fullscreen",
+     "default"
+    ]
+   },
+   "viewMode": {
+    "type": "string"
+   },
+   "useAutoModeDuringPlan": {
+    "type": "boolean"
+   },
+   "voiceEnabled": {
+    "type": "boolean"
+   },
+   "wslInheritsWindowsSettings": {
+    "type": "boolean"
+   },
+   "subagentStatusLine": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "type",
+     "command"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "command"
+     },
+     "command": {
+      "type": "string",
+      "minLength": 1
+     }
+    }
+   },
+   "advisorModel": {
+    "type": "string"
+   },
+   "autoCompactEnabled": {
+    "type": "boolean"
+   },
+   "disableAgentView": {
+    "type": "boolean"
+   },
+   "editorMode": {},
+   "enforceAvailableModels": {
+    "type": "boolean"
+   },
+   "fallbackModel": {
+    "type": "array",
+    "maxItems": 3,
+    "items": {
+     "type": "string"
+    }
+   },
+   "fileCheckpointingEnabled": {
+    "type": "boolean"
+   },
+   "gcpAuthRefresh": {
+    "type": "string",
+    "minLength": 1
+   },
+   "managedMcpServers": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "additionalProperties": true
+    }
+   },
+   "skillListingMaxDescChars": {
+    "type": "integer",
+    "exclusiveMinimum": 0
+   },
+   "preferredNotifChannel": {
+    "type": "string"
+   },
+   "pluginSuggestionMarketplaces": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "requiredMaximumVersion": {
+    "type": "string"
+   },
+   "requiredMinimumVersion": {
+    "type": "string"
+   },
+   "respondToBashCommands": {
+    "type": "boolean"
+   },
+   "skillListingBudgetFraction": {
+    "type": "number",
+    "exclusiveMinimum": 0,
+    "maximum": 1
+   },
+   "sshConfigs": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "id": {
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      },
+      "sshHost": {
+       "type": "string"
+      },
+      "sshPort": {
+       "type": "integer"
+      },
+      "sshIdentityFile": {
+       "type": "string"
+      },
+      "startDirectory": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "id",
+      "name",
+      "sshHost"
+     ]
+    }
+   },
+   "sshHostAllowlist": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "theme": {
+    "type": "string"
+   },
+   "voice": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "hold",
+       "tap"
+      ]
+     },
+     "autoSubmit": {
+      "type": "boolean"
+     }
+    }
+   },
+   "wheelScrollAccelerationEnabled": {
+    "type": "boolean"
+   },
+   "disableBundledSkills": {
+    "type": "boolean"
+   },
+   "awaySummaryEnabled": {
+    "type": "boolean"
+   },
+   "autoScrollEnabled": {
+    "type": "boolean"
+   },
+   "allowAllClaudeAiMcps": {
+    "type": "boolean"
+   },
+   "agentPushNotifEnabled": {
+    "type": "boolean"
+   },
+   "axScreenReader": {
+    "type": "boolean"
+   },
+   "claudeMd": {
+    "type": "string"
+   },
+   "disableArtifact": {
+    "type": "boolean"
+   },
+   "disableAutoMode": {
+    "type": "string",
+    "enum": [
+     "disable"
+    ]
+   },
+   "disableClaudeAiConnectors": {
+    "type": "boolean"
+   },
+   "disableRemoteControl": {
+    "type": "boolean"
+   },
+   "disableWorkflows": {
+    "type": "boolean"
+   },
+   "footerLinksRegexes": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "type": {
+       "type": "string",
+       "const": "regex"
+      },
+      "pattern": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "label": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "pattern",
+      "url"
+     ]
+    }
+   },
+   "inputNeededNotifEnabled": {
+    "type": "boolean"
+   },
+   "policyHelper": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "timeoutMs": {
+      "type": "integer"
+     },
+     "refreshIntervalMs": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "const": 0
+       },
+       {
+        "type": "integer",
+        "minimum": 60000
+       }
+      ]
+     }
+    },
+    "required": [
+     "path"
+    ]
+   },
+   "remoteControlAtStartup": {
+    "type": "boolean"
+   },
+   "syntaxHighlightingDisabled": {
+    "type": "boolean"
+   },
+   "verbose": {
+    "type": "boolean"
+   },
+   "workflowKeywordTriggerEnabled": {
+    "type": "boolean"
+   },
+   "askUserQuestionTimeout": {
+    "type": "string"
+   },
+   "teammateDefaultModel": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "workflowSizeGuideline": {
+    "type": "string",
+    "enum": [
+     "unrestricted",
+     "small",
+     "medium",
+     "large"
+    ]
+   },
+   "enableArtifact": {
+    "type": "boolean"
+   },
+   "permissionExplainerEnabled": {
+    "type": "boolean"
+   },
+   "diffTool": {
+    "type": "string",
+    "enum": [
+     "auto",
+     "terminal"
+    ]
+   },
+   "externalEditorContext": {
+    "type": "boolean"
+   },
+   "autoConnectIde": {
+    "type": "boolean"
+   },
+   "autoInstallIdeExtension": {
+    "type": "boolean"
+   },
+   "emojiCompletionEnabled": {
+    "type": "boolean"
+   },
+   "vimInsertModeRemaps": {
+    "type": "object",
+    "propertyNames": {
+     "pattern": "^..$"
+    },
+    "additionalProperties": {
+     "type": "string"
+    }
+   },
+   "processWrapper": {
+    "type": "string"
+   },
+   "forceLoginGatewayUrl": {
+    "type": "string"
+   },
+   "disableSideloadFlags": {
+    "type": "boolean"
+   },
+   "browserExternalPageTools": {
+    "type": "string",
+    "enum": [
+     "disabled"
+    ]
+   },
+   "disableBrowserExternalNavigation": {
+    "type": "boolean"
+   },
+   "disableMobileSimulatorTools": {
+    "type": "boolean"
+   },
+   "requireCoworkFullVmSandbox": {
+    "type": "boolean"
+   },
+   "promptSuggestionEnabled": {
+    "type": "boolean"
+   },
+   "mcpServers": {},
+   "otlcGuardian": {}
+  }
+ }
+}
