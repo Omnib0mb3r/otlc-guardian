@@ -50,9 +50,23 @@ export function matcherCovers(matcher, tool) {
 }
 
 /**
+ * A settings file's text as Claude Code reads it: UTF-16 LE when it starts
+ * with that byte order mark, otherwise UTF-8, and one leading mark
+ * dropped. A second mark stays, and JSON.parse() refuses it, as Claude
+ * Code does.
+ * @param {Buffer | string} content - the file's bytes, or text about to be written to it
+ */
+export function settingsText(content) {
+  const text = typeof content === "string" ? content
+    : content.toString(content[0] === 0xFF && content[1] === 0xFE ? "utf16le" : "utf8");
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
+}
+
+/**
  * The required registrations no settings layer meets. A requirement is
  * met when some command hook names the hook file under the event, on a
- * matcher that covers the tool. Layers are the settings objects Claude
+ * matcher that covers the tool; Claude Code never runs an entry without
+ * its type. Layers are the settings objects Claude
  * Code loads; it merges them.
  * @param {object[]} layers - parsed settings objects
  * @param {Array} [required] - defaults to all of Guardian's hooks
@@ -65,7 +79,7 @@ export function missingRegistrations(layers, required = REQUIRED_HOOK_REGISTRATI
       const blocks = Array.isArray(s?.hooks?.[req.event]) ? s.hooks[req.event] : [];
       return blocks.some((b) => (req.tool === null || matcherCovers(b?.matcher, req.tool)) &&
         (Array.isArray(b?.hooks) ? b.hooks : []).some((h) =>
-          (h?.type === undefined || h.type === "command") && typeof h?.command === "string" && h.command.includes(req.file)));
+          h?.type === "command" && typeof h.command === "string" && h.command.includes(req.file)));
     });
     if (!registered) problems.push(`${req.file} is not registered under ${req.event}${req.tool === null ? "" : ` for ${req.tool}`}`);
   }
@@ -124,11 +138,14 @@ export const HOOK_FIELD_TYPES = { type: "string", command: "string", timeout: "n
   shell: "string", if: "string", statusMessage: "string", args: "strings", prompt: "string", model: "string",
   continueOnBlock: "boolean", url: "string", headers: "object", allowedEnvVars: "strings", server: "string",
   tool: "string", input: "object", onFailure: "string" };
-// Fields that take one of a few words. Claude Code 2.1.352 loads nothing
-// from a file with another value of onFailure on a command or http hook
-// under one of these events; anywhere else the file loads (BUG-144).
+// Under these events Claude Code 2.1.352 loads nothing from a file with a
+// hook entry that has no type or an unknown one, or with another value of
+// onFailure on a command or http hook. Under any other event the file
+// loads, and an entry without a known type never runs (BUG-144, BUG-149).
+const STRICT_EVENTS = new Set(["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]);
+const HOOK_TYPES = ["command", "http", "mcp_tool", "prompt", "agent"];
+// Fields that take one of a few words.
 export const HOOK_FIELD_VALUES = { onFailure: ["continue", "block"] };
-const ON_FAILURE_EVENTS = new Set(["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]);
 
 const TYPE_WORDS = { boolean: "a boolean", string: "a string", integer: "an integer", number: "a number", null: "null",
   object: "an object", array: "an array", strings: "an array of strings" };
@@ -192,13 +209,16 @@ export function settingsTypeProblems(settings) {
       if (!check(`${at}.hooks`, block.hooks, ["array"])) return;
       block.hooks.forEach((h, j) => {
         if (!check(`${at}.hooks[${j}]`, h, ["object"])) return;
+        const checkWord = (field, words) => {
+          if (words.includes(h[field])) return;
+          problems.push(`"${at}.hooks[${j}].${field}" is ${h[field] === undefined ? "missing" : `"${printable(h[field])}"`} ` +
+            `where Claude Code expects ${words.map((w) => `"${w}"`).join(" or ")}`);
+        };
+        if (STRICT_EVENTS.has(event) && (h.type === undefined || typeof h.type === "string")) checkWord("type", HOOK_TYPES);
         for (const [field, type] of Object.entries(HOOK_FIELD_TYPES)) {
-          if (field === "onFailure" && !(ON_FAILURE_EVENTS.has(event) && ["command", "http", undefined].includes(h.type))) continue;
+          if (field === "onFailure" && !(STRICT_EVENTS.has(event) && ["command", "http"].includes(h.type))) continue;
           if (!Object.hasOwn(h, field) || !check(`${at}.hooks[${j}].${field}`, h[field], [type])) continue;
-          const words = HOOK_FIELD_VALUES[field];
-          if (words && !words.includes(h[field])) {
-            problems.push(`"${at}.hooks[${j}].${field}" is "${printable(h[field])}" where Claude Code expects ${words.map((w) => `"${w}"`).join(" or ")}`);
-          }
+          if (HOOK_FIELD_VALUES[field]) checkWord(field, HOOK_FIELD_VALUES[field]);
         }
       });
     });
@@ -210,7 +230,7 @@ export function settingsTypeProblems(settings) {
  * One settings file as Claude Code loads it: the object, or null with the
  * reasons it loads nothing (not JSON, not an object, a value of the wrong
  * type; Claude Code then drops the whole file, hooks included).
- * @param {string} text - the file's content
+ * @param {string} text - the file's text, from settingsText()
  * @param {string} name - how messages name the file, e.g. ".claude/settings.json"
  * @returns {{ settings: object | null, problems: string[] }}
  */

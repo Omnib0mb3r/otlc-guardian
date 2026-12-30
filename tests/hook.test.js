@@ -2121,6 +2121,149 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
   }));
 
+  // Claude Code 2.1.352 loads a settings file in UTF-8 behind one byte
+  // order mark, and in UTF-16 LE behind its own, as Windows PowerShell 5.1
+  // writes them. Files are written as given, so a test chooses the bytes.
+  const onDisk = (files, name, tool, toolInput, extra = {}) => withTempProject((dir) => {
+    mkdirSync(path.join(dir, ".claude"), { recursive: true });
+    for (const [file, content] of Object.entries({ ...files, ...extra })) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), content);
+    }
+    return runHook(PRE_HOOK, { tool_name: tool, cwd: dir, tool_input: { file_path: path.join(dir, name), ...toolInput } });
+  });
+  const json = (value) => JSON.stringify(value, null, 2);
+  const MARK = "\ufeff";
+  const PROJECT_FILE = ".claude/settings.json";
+  const LOCAL_FILE = ".claude/settings.local.json";
+  const asksAbout = (out, ...what) => {
+    assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+    expectWarning(out, ...what);
+  };
+  const ENTRY = `"command": "${PRE_CMD}"`;
+  for (const [kind, bytes] of [
+    ["UTF-8 with a mark", (value) => Buffer.from(MARK + json(value), "utf8")],
+    ["UTF-16 LE with its mark", (value) => Buffer.from(MARK + json(value), "utf16le")],
+  ]) {
+    for (const file of [PROJECT_FILE, LOCAL_FILE]) {
+      const marked = { [file]: bytes(settings()) };
+      stagedOnly(`${kind}: a Write of {} over ${file} asks (BUG-148)`, () => {
+        asksAbout(onDisk(marked, file, "Write", { content: "{}" }), "no longer runs on PreToolUse");
+      });
+      stagedOnly(`${kind}: an Edit that takes the hook out of ${file} asks (BUG-148)`, () => {
+        asksAbout(onDisk(marked, file, "Edit", { old_string: ENTRY, new_string: '"command": "echo"' }), "no longer runs on PreToolUse");
+      });
+      stagedOnly(`${kind}: an Edit of something else in ${file} is silent (BUG-148)`, () => {
+        expectSilent(onDisk({ [file]: bytes({ ...settings(), model: "opus" }) }, file, "Edit", { old_string: '"opus"', new_string: '"sonnet"' }));
+      });
+      test(`${kind}: a Write that keeps the hooks of ${file} is silent (BUG-148)`, () => {
+        expectSilent(onDisk(marked, file, "Write", { content: json({ ...settings(), model: "opus" }) }));
+      });
+      test(`${kind}: a Write of two marks into ${file} asks (BUG-148)`, () => {
+        asksAbout(onDisk(marked, file, "Write", { content: MARK + MARK + json(settings()) }), "not be a valid JSON object");
+      });
+    }
+    stagedOnly(`${kind}: a copy with "async" in settings.local.json beside such a settings.json asks (BUG-148)`, () => {
+      asksAbout(onDisk({ [PROJECT_FILE]: bytes(settings()) }, LOCAL_FILE, "Write",
+        { content: json({ hooks: { PreToolUse: [guardianCopy({ async: true })] } }) }), "async");
+    });
+    stagedOnly(`${kind}: otlcGuardian.watchPaths is read from settings.json (BUG-148)`, () => {
+      const out = onDisk({ [PROJECT_FILE]: bytes({ ...settings(), otlcGuardian: { watchPaths: ["notes/"] } }) },
+        "notes/x.md", "Write", { content: `${CRITICAL_PAYLOAD}\n` });
+      assert.notEqual(out, "", "(silent)");
+    });
+    stagedOnly(`${kind}: --setting-sources that leaves out such a settings.json asks (BUG-148)`, () => {
+      asksAbout(onDisk({ [PROJECT_FILE]: bytes(settings()) }, "x", "Bash", { command: "claude --setting-sources user -p hi" }), "project settings");
+    });
+    stagedOnly(`${kind}: a --settings file that turns hooks off asks (BUG-148)`, () => {
+      asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), "off.json": bytes({ disableAllHooks: true }) }, "x", "Bash",
+        { command: "claude --settings off.json -p hi" }), "disableAllHooks is turned on");
+    });
+  }
+  stagedOnly("a Write that keeps the mark and the hooks of a UTF-8 settings.json is silent (BUG-148)", () => {
+    expectSilent(onDisk({ [PROJECT_FILE]: MARK + json(settings()) }, PROJECT_FILE, "Write", { content: MARK + json({ ...settings(), model: "opus" }) }));
+  });
+  // Claude Code drops these files, so a copy in one of them keeps nothing.
+  for (const [kind, bytes] of [
+    ["UTF-8 with two marks", Buffer.from(MARK + MARK + json(settings()), "utf8")],
+    ["UTF-16 LE without a mark", Buffer.from(json(settings()), "utf16le")],
+    ["UTF-16 LE with two marks", Buffer.from(MARK + MARK + json(settings()), "utf16le")],
+    ["UTF-16 BE with its mark", Buffer.from(MARK + json(settings()), "utf16le").swap16()],
+  ]) {
+    test(`${kind}: the hook taken out of settings.json beside such a settings.local.json asks (BUG-148)`, () => {
+      asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: bytes }, PROJECT_FILE, "Write", { content: "{}" }), "no longer runs on PreToolUse");
+    });
+  }
+
+  // Claude Code 2.1.352 drops the file for a hook entry with no type, or an
+  // unknown one, under three events. Under the others it loads the file and
+  // never runs the entry.
+  const editOwn = (event, mutate, base = settings()) => {
+    const s = structuredClone(base);
+    mutate(s.hooks[event][0].hooks[0]);
+    return s;
+  };
+  const noType = (h) => { delete h.type; };
+  const badType = (h) => { h.type = "comand"; };
+  const everyHook = () => {
+    const s = settings();
+    for (const [event, file] of [["ConfigChange", "config-change-guard"], ["SessionStart", "session-start-guard"], ["UserPromptSubmit", "prompt-notice"]]) {
+      s.hooks[event] = [{ hooks: [{ type: "command", command: `node .claude/hooks/${file}.mjs` }] }];
+    }
+    return s;
+  };
+  for (const [label, mutate] of [["loses its type", noType], ["gets an unknown type", badType]]) {
+    stagedOnly(`Guardian's PreToolUse entry that ${label} asks, and says the file is dropped (BUG-149)`, () => {
+      asksAbout(change(() => settings(), () => editOwn("PreToolUse", mutate)), "PreToolUse[0].hooks[0].type", "loads nothing from the file");
+    });
+    for (const event of ["PostToolUse", "ConfigChange", "SessionStart", "UserPromptSubmit"]) {
+      stagedOnly(`Guardian's ${event} entry that ${label} asks (BUG-149)`, () => {
+        asksAbout(change(everyHook, () => editOwn(event, mutate, everyHook())), `no longer runs on ${event}`);
+      });
+    }
+    test(`a Write of {} over a file whose Guardian entry ${label} still asks (BUG-149)`, () => {
+      asksAbout(change(() => editOwn("PreToolUse", mutate), () => ({})), "no longer runs");
+    });
+    stagedOnly(`a Write of {} over a file whose only entry ${label} asks (BUG-149)`, () => {
+      const only = editOwn("PreToolUse", mutate);
+      delete only.hooks.PostToolUse;
+      asksAbout(change(() => only, () => ({})), "no longer runs on PreToolUse");
+    });
+    for (const event of ["PreToolUse", "PostToolUse", "ConfigChange", "SessionStart", "UserPromptSubmit"]) {
+      test(`the type put back on Guardian's ${event} entry that ${label} is silent (BUG-149)`, () => {
+        expectSilent(change(() => editOwn(event, mutate, everyHook()), everyHook));
+      });
+    }
+    stagedOnly(`taking the hook out of settings.json asks when the copy in settings.local.json ${label} (BUG-149)`, () => {
+      const local = { hooks: { PreToolUse: editOwn("PreToolUse", mutate).hooks.PreToolUse } };
+      asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: json(local) }, PROJECT_FILE, "Write",
+        { content: json({ hooks: { PostToolUse: settings().hooks.PostToolUse } }) }), "no longer runs on PreToolUse");
+    });
+  }
+  stagedOnly("taking the hook out of settings.json asks when Claude Code drops the settings.local.json that has a copy (BUG-149)", () => {
+    const local = { cleanupPeriodDays: "x", hooks: { PreToolUse: settings().hooks.PreToolUse } };
+    asksAbout(onDisk({ [PROJECT_FILE]: json(settings()), [LOCAL_FILE]: json(local) }, PROJECT_FILE, "Write",
+      { content: json({ hooks: { PostToolUse: settings().hooks.PostToolUse } }) }), "no longer runs on PreToolUse");
+  });
+  for (const event of ["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]) {
+    for (const entry of [{ command: "x" }, { type: "comand", command: "x" }]) {
+      stagedOnly(`another ${event} hook with ${entry.type ? "an unknown" : "no"} type asks, and says the file is dropped (BUG-149)`, () => {
+        asksAbout(change(() => settings(), withOther(event, entry)), ".type", "loads nothing from the file");
+      });
+    }
+    for (const entry of [{ type: "http", url: "http://127.0.0.1:9/x" }, { type: "mcp_tool", server: "s", tool: "t" },
+      { type: "prompt", prompt: "x" }, { type: "agent", prompt: "x" }]) {
+      test(`a ${event} hook of type ${entry.type} already there is no reason to ask (BUG-149)`, () => {
+        expectSilent(change(withOther(event, entry), withOther(event, entry, { model: "opus" })));
+      });
+    }
+  }
+  for (const entry of [{ command: "x" }, { type: "comand", command: "x" }]) {
+    test(`another Stop hook with ${entry.type ? "an unknown" : "no"} type already there is no reason to ask (BUG-149)`, () => {
+      expectSilent(change(withOther("Stop", entry), withOther("Stop", entry, { model: "opus" })));
+    });
+  }
+
   // Re-probe 3, D3 (T16): a command Claude Code runs from settings can
   // delete Guardian before the first tool call, and a second PreToolUse
   // hook can rewrite the tool input. Guardian cannot judge a command, so

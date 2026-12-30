@@ -56,6 +56,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { settingsText } from "./claude-settings.js";
 import { RULESET_VERSION, checkInboundTree, treeDigest, treeListing } from "./inbound/index.js";
 
 // The code of the error the folder readers throw past their deadline.
@@ -246,7 +247,7 @@ export function marketplaceEntryDigest(entry) {
 export function settingsEntries(file) {
   let parsed;
   try {
-    parsed = readJson(file);
+    parsed = JSON.parse(settingsText(readFileSync(file)));
   } catch (error) {
     throw new Error(`cannot read ${file}: ${error.code ?? error.message}`);
   }

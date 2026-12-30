@@ -160,24 +160,26 @@ if (!cannotJudge) {
 // SETTINGS READER IMPORT: one reading of Claude Code's settings
 // ---------------------------------------------------------------------------
 //
-// Which value types Claude Code accepts for each settings key, and how
-// it reads a hook matcher, live in security/claude-settings.js beside
+// How Claude Code decodes a settings file, which value types it accepts for
+// each key and how it reads a hook matcher live in security/claude-settings.js beside
 // the scanner. `guardian check` and audit rule AGT-003 read the same
 // file, so the three cannot drift (BUG-073). Without it a settings
 // change cannot be judged, so the hook stops as it does without the
 // scanner.
 const settingsModulePath = path.join(path.dirname(guardModulePath), "claude-settings.js");
 
+let settingsText = null;
 let settingsTypeProblems = null;
 let matcherCovers = null;
 let EXACT_MATCHER = null;
 
 await loadModule("settings reader", settingsModulePath, (mod) => {
+  settingsText         = typeof mod.settingsText === "function" ? mod.settingsText : null;
   settingsTypeProblems = typeof mod.settingsTypeProblems === "function" ? mod.settingsTypeProblems : null;
   matcherCovers        = typeof mod.matcherCovers === "function" ? mod.matcherCovers : null;
   EXACT_MATCHER        = mod.EXACT_MATCHER instanceof RegExp ? mod.EXACT_MATCHER : null;
-  return Boolean(settingsTypeProblems && matcherCovers && EXACT_MATCHER);
-}, "settingsTypeProblems(), matcherCovers() and EXACT_MATCHER");
+  return Boolean(settingsText && settingsTypeProblems && matcherCovers && EXACT_MATCHER);
+}, "settingsText(), settingsTypeProblems(), matcherCovers() and EXACT_MATCHER");
 
 // ---------------------------------------------------------------------------
 // DEFAULT WATCH LIST
@@ -268,7 +270,7 @@ function loadSettings(projectRoot) {
   const settingsPath = path.join(projectRoot, ".claude", "settings.json");
   if (!existsSync(settingsPath)) return {};
   try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
+    const parsed = JSON.parse(settingsText(readFileSync(settingsPath)));
     return parsed.otlcGuardian ?? {};
   } catch (err) {
     // Unreadable settings must not widen the ignore list. Fall back to
@@ -1246,7 +1248,7 @@ function childSettings(value, dir, ctx) {
   let text = given;
   if (!given.trim().startsWith("{")) {
     try {
-      text = readFileSync(ctx.abs(dir, given), "utf8");
+      text = settingsText(readFileSync(ctx.abs(dir, given)));
     } catch (error) {
       return [`--settings names ${safeEchoPath(given || "(nothing)", 80)}, which cannot be read (${error.code ?? "error"}), so Guardian cannot tell whether it turns hooks off`];
     }
@@ -1256,7 +1258,7 @@ function childSettings(value, dir, ctx) {
   const local = path.join(ctx.root ?? dir, ".claude", "settings.local.json");
   let current = {};
   try {
-    current = (existsSync(local) && parseSettings(readFileSync(local, "utf8"))) || {};
+    current = (existsSync(local) && parseSettings(settingsText(readFileSync(local)))) || {};
   } catch {
     current = {};
   }
@@ -1293,7 +1295,7 @@ function droppedSources(value, ctx) {
 function registersGuardian(file) {
   let settings;
   try {
-    settings = existsSync(file) ? parseSettings(readFileSync(file, "utf8")) : null;
+    settings = existsSync(file) ? parseSettings(settingsText(readFileSync(file))) : null;
   } catch {
     return false;
   }
@@ -7106,7 +7108,10 @@ const GUARDIAN_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "P
 // (EXACT_MATCHER and matcherCovers() come from security/claude-settings.js.)
 const PROJECT_DIR_VAR = /^(?:\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR)/;
 
-/** @returns {object | null} the settings object, or null when the text is not one */
+/**
+ * @param {string} text - from settingsText()
+ * @returns {object | null} the settings object, or null when the text is not one
+ */
 function parseSettings(text) {
   try {
     const parsed = JSON.parse(text);
@@ -7146,6 +7151,9 @@ function hookIdentity(command, root) {
 }
 
 /**
+ * @param {boolean} [everyEntry] - count entries Claude Code does not run
+ *   for want of a type, too. For the file as it was: taking such an entry
+ *   out still asks, and putting its type back does not.
  * @returns {Map<string, { timeout: number, onFailure: number, anchored: boolean, extras: Set<string> }>}
  *   "event \0 tool \0 hook" -> the lowest timeout, the weakest onFailure
  *   (failureRank()) and the extra fields (hookExtras()) of all its registrations. Claude Code runs one copy of
@@ -7156,14 +7164,14 @@ function hookIdentity(command, root) {
 const MATCHERLESS_EVENTS = new Set(["UserPromptSubmit"]);
 const ANY_TOOL = "";
 
-function hookCoverage(settings, root, tools) {
+function hookCoverage(settings, root, tools, everyEntry = false) {
   const coverage = new Map();
   const hooks = settings?.hooks && typeof settings.hooks === "object" ? settings.hooks : {};
   for (const [event, blocks] of Object.entries(hooks)) {
     if (!Array.isArray(blocks)) continue;
     for (const block of blocks) {
       for (const h of Array.isArray(block?.hooks) ? block.hooks : []) {
-        if (typeof h?.command !== "string" || (h.type !== undefined && h.type !== "command")) continue;
+        if (typeof h?.command !== "string" || (h.type !== "command" && !everyEntry)) continue;
         const timeout = typeof h.timeout === "number" ? h.timeout : DEFAULT_HOOK_TIMEOUT_S;
         const { id, anchored } = hookIdentity(h.command, root);
         const extras = hookExtras(event, h);
@@ -7271,12 +7279,21 @@ function pluginPosture(...layers) {
   return { plugins: new Set([...enabled].filter(([, on]) => on).map(([key]) => key)), marketplaces };
 }
 
-/** Guardian's standing across settings.json and settings.local.json together. */
-function guardianPosture(projectText, localText, root, tools) {
+/**
+ * Guardian's standing across settings.json and settings.local.json together.
+ * @param {"project" | "local"} edited - the file being changed. The other
+ *   one's hooks count only when Claude Code loads that file.
+ * @param {boolean} everyEntry - see hookCoverage(), for the edited file
+ */
+function guardianPosture(projectText, localText, root, tools, edited, everyEntry) {
   const project = parseSettings(projectText);
   const local = parseSettings(localText);
-  const coverage = hookCoverage(project, root, tools);
-  for (const [key, entry] of hookCoverage(local, root, tools)) {
+  const coverageOf = (settings, isEdited) => {
+    if (isEdited) return hookCoverage(settings, root, tools, everyEntry);
+    return hookCoverage(settings && settingsTypeProblems(settings).length === 0 ? settings : null, root, tools);
+  };
+  const coverage = coverageOf(project, edited === "project");
+  for (const [key, entry] of coverageOf(local, edited === "local")) {
     const seen = coverage.get(key);
     coverage.set(key, {
       timeout: Math.min(seen?.timeout ?? Infinity, entry.timeout),
@@ -7336,8 +7353,8 @@ function settingsWeakening(absPath, after) {
   const sibling = path.join(path.dirname(absPath), isLocal ? "settings.json" : "settings.local.json");
   let current, other;
   try {
-    current = existsSync(absPath) ? readFileSync(absPath, "utf8") : "";
-    other   = existsSync(sibling) ? readFileSync(sibling, "utf8") : "";
+    current = existsSync(absPath) ? settingsText(readFileSync(absPath)) : "";
+    other   = existsSync(sibling) ? settingsText(readFileSync(sibling)) : "";
   } catch (err) {
     return [`current settings could not be read (${err?.message ?? "unknown"})`];
   }
@@ -7345,8 +7362,10 @@ function settingsWeakening(absPath, after) {
   // of either file is tested against the same tools.
   const root = path.dirname(path.dirname(absPath));
   const tools = [...new Set([...GUARDIAN_TOOLS, ...[current, other, after ?? ""].flatMap((t) => listedTools(parseSettings(t)))])];
-  const pair = (text) => (isLocal ? guardianPosture(other, text, root, tools) : guardianPosture(text, other, root, tools));
-  const was = pair(current);
+  const pair = (text, everyEntry) => (isLocal
+    ? guardianPosture(other, text, root, tools, "local", everyEntry)
+    : guardianPosture(text, other, root, tools, "project", everyEntry));
+  const was = pair(current, true);
   const guarded = [...was.coverage.keys()].filter((k) => GUARDIAN_HOOK_FILES.some((f) => k.split("\u0000")[2].includes(f)));
   const hasConfig = was.ignorePaths.length > 0 || was.watchPaths.length > 0 || !was.extendDefaults;
 
@@ -7366,7 +7385,7 @@ function settingsWeakening(absPath, after) {
     return ["result would not be a valid JSON object, so Claude Code loads nothing from the file, hooks and permission rules included"];
   }
 
-  const now = pair(after);
+  const now = pair(after, false);
   const reasons = settingsTypeProblems(parsedAfter)
     .map((p) => `${p}, so Claude Code loads nothing from the file, hooks and permission rules included`);
   if (now.disableAllHooks && !was.disableAllHooks) reasons.push("disableAllHooks is turned on");
@@ -7399,7 +7418,7 @@ function settingsWeakening(absPath, after) {
     const on = tool === ANY_TOOL ? event : `${event} ${tool}`;
     const need = was.coverage.get(key);
     const kept = now.coverage.get(key);
-    if (!kept) reasons.push(`Guardian hook no longer runs on ${on} (removed, or its matcher or command changed)`);
+    if (!kept) reasons.push(`Guardian hook no longer runs on ${on} (removed, or its type, matcher or command changed)`);
     else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${on} lowered from ${need.timeout} s to ${kept.timeout} s`);
     else if (kept.onFailure < need.onFailure) {
       reasons.push(`Guardian hook entry on ${event} has a weaker "onFailure" than before ("block" is the strongest), so a call can run unread when the hook crashes or times out`);
@@ -7427,10 +7446,16 @@ function settingsWeakening(absPath, after) {
 
 /** The text a Write/Edit/MultiEdit leaves in a settings file, or null when it cannot be computed. */
 function settingsAfter(toolName, toolInput, absPath) {
-  if (toolName === "Write") return typeof toolInput.content === "string" ? toolInput.content : "";
+  if (toolName === "Write") return typeof toolInput.content === "string" ? settingsText(toolInput.content) : "";
   const edits = toolName === "Edit" ? [toolInput] : toolName === "MultiEdit" && Array.isArray(toolInput.edits) ? toolInput.edits : null;
   if (!edits) return null;
-  const { text, unmatched } = applyEdits(readCurrent(absPath), edits);
+  let current;
+  try {
+    current = existsSync(absPath) ? settingsText(readFileSync(absPath)) : "";
+  } catch {
+    return null; // settingsWeakening() reads the same file and says why it cannot
+  }
+  const { text, unmatched } = applyEdits(current, edits);
   return unmatched.length > 0 ? null : text;
 }
 

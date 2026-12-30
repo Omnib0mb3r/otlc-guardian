@@ -1150,6 +1150,61 @@ describe("BUG-073: guardian check reads settings value types the way Claude Code
   });
 });
 
+// Windows PowerShell 5.1 writes a byte order mark with Set-Content -Encoding
+// utf8, and UTF-16 LE with its own mark with > and Out-File. Claude Code loads
+// both. The commands called them invalid JSON.
+describe("BUG-148: the commands read a settings file as Claude Code decodes it", () => {
+  const MARK = "\ufeff";
+  const settingsAt = (dir) => path.join(dir, ".claude", "settings.json");
+  const USERS = { model: "opus", env: { GREETING: "Grüße, 東京 🚧" }, hooks: { Stop: [{ hooks: [{ type: "command", command: "echo é" }] }] },
+    otlcGuardian: { watchPaths: ["notizen-für-später/"] } };
+  for (const [kind, encoding] of [["UTF-8 with a mark", "utf8"], ["UTF-16 LE with its mark", "utf16le"]]) {
+    const encode = (value) => Buffer.from(MARK + JSON.stringify(value, null, 2), encoding);
+    for (const command of ["init", "update"]) {
+      test(`${command} merges into a settings.json in ${kind}, keeps every setting and writes UTF-8`, () => withTempDir((dir) => {
+        mkdirSync(path.join(dir, ".claude"), { recursive: true });
+        writeFileSync(settingsAt(dir), encode(USERS));
+        runCli(dir, command);
+        const bytes = readFileSync(settingsAt(dir));
+        assert.equal(bytes[0], "{".charCodeAt(0), "no mark in front");
+        const after = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        for (const key of ["model", "env", "otlcGuardian"]) assert.deepEqual(after[key], USERS[key], key);
+        assert.deepEqual(after.hooks.Stop, USERS.hooks.Stop);
+        assert.ok(guardianCommands(after).length > 0);
+        assert.equal(runCheck(dir).status, 0);
+      }));
+    }
+    test(`check passes, and list-watched shows the project's paths, with settings.json in ${kind}`, () => withTempDir((dir) => {
+      runCli(dir, "init");
+      const settings = JSON.parse(readFileSync(settingsAt(dir), "utf8"));
+      settings.otlcGuardian.watchPaths = ["my-notes/"];
+      writeFileSync(settingsAt(dir), encode(settings));
+      const r = runCheck(dir);
+      assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-400));
+      assert.match(runCli(dir, "list-watched").stdout, /my-notes\//);
+    }));
+    test(`check reads disableAllHooks in a settings.local.json in ${kind}`, () => withTempDir((dir) => {
+      runCli(dir, "init");
+      writeFileSync(path.join(dir, ".claude", "settings.local.json"), encode({ disableAllHooks: true }));
+      const r = runCheck(dir);
+      assert.equal(r.status, 1);
+      assert.match(r.stdout + r.stderr, /disableAllHooks is true/);
+    }));
+  }
+  for (const [kind, bytes] of [
+    ["UTF-8 with two marks", Buffer.from(`${MARK}${MARK}{}`, "utf8")],
+    ["UTF-16 LE without a mark", Buffer.from("{}", "utf16le")],
+    ["UTF-16 BE with its mark", Buffer.from(`${MARK}{}`, "utf16le").swap16()],
+  ]) {
+    test(`init refuses a settings.json in ${kind}, which Claude Code drops, and leaves it as it was`, () => withTempDir((dir) => {
+      mkdirSync(path.join(dir, ".claude"), { recursive: true });
+      writeFileSync(settingsAt(dir), bytes);
+      assert.equal(runCliRaw(dir, "init").status, 1);
+      assert.ok(readFileSync(settingsAt(dir)).equals(bytes));
+    }));
+  }
+});
+
 // ---------------------------------------------------------------------------
 // BUG-002: the installed audit runs, and a fresh install passes its own rules
 // ---------------------------------------------------------------------------

@@ -494,8 +494,7 @@ function runListWatched() {
   let userConfig = {};
   if (existsSync(settingsPath)) {
     try {
-      const raw = readFileSync(settingsPath, "utf8");
-      userConfig = JSON.parse(raw).otlcGuardian ?? {};
+      userConfig = JSON.parse(readSettingsText(settingsPath)).otlcGuardian ?? {};
     } catch {
       warn(".claude/settings.json present but unreadable - showing defaults only");
     }
@@ -713,7 +712,7 @@ function settingsLayers(root) {
     if (!existsSync(file)) continue;
     let text;
     try {
-      text = readFileSync(file, "utf8");
+      text = readSettingsText(file);
     } catch (e) {
       problems.push(`.claude/${name} could not be read (${e.message}), so check cannot tell what Claude Code loads from it`);
       continue;
@@ -1138,6 +1137,18 @@ function readFile(p) {
   try { return readFileSync(p, "utf8"); } catch { return ""; }
 }
 
+/**
+ * A settings file's text as Claude Code reads it: UTF-16 LE when it starts
+ * with that byte order mark, otherwise UTF-8, and one leading mark dropped.
+ * A copy of settingsText() in staging/security/claude-settings.js, until
+ * the live file has it.
+ */
+function readSettingsText(file) {
+  const bytes = readFileSync(file);
+  const text = bytes.toString(bytes[0] === 0xFF && bytes[1] === 0xFE ? "utf16le" : "utf8");
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
+}
+
 /** Write a file, creating parent dirs as needed */
 function writeFile(p, content) {
   mkdirSync(path.dirname(p), { recursive: true });
@@ -1389,7 +1400,8 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
     err(`    A reference copy is at: ${guardianSrcPath}`);
     throw new Error(".claude/settings.json could not be parsed; aborting init");
   }
-  const existing = JSON.parse(readFile(existingPath) || "{}");
+  const text = existsSync(existingPath) ? readSettingsText(existingPath) : "";
+  const existing = JSON.parse(text.trim() ? text : "{}");
 
   existing.hooks = existing.hooks ?? {};
 
@@ -1397,6 +1409,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
   let already = 0;
   let moved = 0;
   let anchored = 0;
+  let typed = 0;
   let timed = 0;
   let blocking = 0;
   const hooksDir = path.join(path.dirname(existingPath), "hooks");
@@ -1452,6 +1465,12 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
       added++;
       continue;
     }
+    // Without its type Claude Code never runs the entry, and on PreToolUse
+    // it loads nothing from the file.
+    if (mine.type !== "command") {
+      mine.type = "command";
+      typed++;
+    }
     // A timeout shorter than Guardian's would cut its hook off mid-check;
     // a longer one the user chose is kept.
     if (hook.timeout && !(mine.timeout >= hook.timeout)) {
@@ -1477,7 +1496,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
     anchored++;
   }
 
-  if (added === 0 && moved === 0 && anchored === 0 && timed === 0 && blocking === 0) {
+  if (added === 0 && moved === 0 && anchored === 0 && typed === 0 && timed === 0 && blocking === 0) {
     ok(`.claude/settings.json - all ${already} Guardian hook(s) already registered`);
     return;
   }
@@ -1486,6 +1505,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
   const notes = [
     moved > 0 ? `${moved} taken off a narrower or duplicate matcher block` : "",
     anchored > 0 ? `${anchored} command(s) anchored to the project root` : "",
+    typed > 0 ? `${typed} missing or wrong "type" put back` : "",
     timed > 0 ? `${timed} timeout(s) raised so the hook can finish its check` : "",
     blocking > 0 ? "\"onFailure\" of the PreToolUse entry changed" : "",
   ].filter(Boolean);
@@ -1796,7 +1816,12 @@ const PROJECT_GITHUB_FILES = [
  */
 function settingsFileProblem(file) {
   if (!existsSync(file)) return null;
-  const text = readFile(file);
+  let text;
+  try {
+    text = readSettingsText(file);
+  } catch (e) {
+    return `not readable (${e.message})`;
+  }
   if (!text.trim()) return null;
   let parsed;
   try {

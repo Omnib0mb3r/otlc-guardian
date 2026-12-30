@@ -12,6 +12,15 @@ project (each project picks it up when `guardian update` is run there).
 
 ### Security
 
+- **Settings files with a byte order mark are read (BUG-148).** Claude Code
+  loads a settings file in UTF-8 behind a mark and in UTF-16 LE behind its
+  own, as Windows PowerShell 5.1 writes them. `init`, `update`, `check`,
+  `list-watched` and the audit called them invalid or ignored them. The
+  hooks' half is in `staging/`, not live yet.
+- **`init` and `update` put a missing hook type back (BUG-149).** Without its
+  `type` Claude Code never runs an entry, and on PreToolUse it loads nothing
+  from the file. Only Guardian's own entries are touched. The hook and
+  `check` report it once the staged files are live.
 - **A PreToolUse hook that crashes or times out blocks the call (BUG-144).**
   Claude Code runs the call when a hook gives no verdict. `guardian init` and
   `guardian update` put `"onFailure": "block"` on the entry (Claude Code

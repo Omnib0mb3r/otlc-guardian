@@ -72,6 +72,14 @@ function test(name, fn) {
   }
 }
 
+/** A test for a fix that so far exists only in staging/; against the live files it is listed and skipped. */
+let skipped = 0;
+function stagedOnly(name, fn) {
+  if (ENFORCEMENT_ROOT !== ROOT) return test(name, fn);
+  console.log(`  ⏸  ${name} (fixed in staging only; runs under npm run test:staging)`);
+  skipped++;
+}
+
 /** For a test that awaits; its describe must be awaited too. */
 async function testAsync(name, fn) {
   try {
@@ -476,6 +484,44 @@ describe("ConfigChange - only what was added since the baseline is judged", () =
     assert.match(r.stderr, /ghost@probe-market/);
     assert.doesNotMatch(r.stderr, /bughunter@probe-market/);
   }));
+});
+
+// Claude Code loads a settings file behind one UTF-8 mark, and in UTF-16 LE
+// behind its own. The hooks used to refuse and list both as unreadable.
+const MARK = "\ufeff";
+describe("the plugin hooks read a settings file as Claude Code decodes it (BUG-148, BUG-099 item 11)", () => {
+  for (const [kind, encoding] of [["UTF-8 with a mark", "utf8"], ["UTF-16 LE with its mark", "utf16le"]]) {
+    const mark = (file, value) => writeFileSync(file, Buffer.from(MARK + JSON.stringify(value, null, 2), encoding));
+    for (const [source, where] of [["project_settings", "projectSettings"], ["local_settings", "localSettings"], ["user_settings", "userSettings"]]) {
+      stagedOnly(`${kind}: a ${source} change that enables no plugin is let in`, () => withWorld((w) => {
+        mark(w[where], { model: "opus" });
+        const r = configChange(w, source, w[where]);
+        assert.equal(r.status, 0, r.stderr);
+      }));
+    }
+    stagedOnly(`${kind}: a plugin it enables is judged and refused by name`, () => withWorld((w) => {
+      install(w, "bughunter@probe-market", "bundle");
+      mark(w.projectSettings, { enabledPlugins: { "bughunter@probe-market": true } });
+      const r = configChange(w, "project_settings", w.projectSettings);
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /bughunter@probe-market: block/);
+    }));
+    stagedOnly(`${kind}: a plugin it enables is listed at a session start`, () => withWorld((w) => {
+      install(w, "bughunter@probe-market", "bundle");
+      mark(w.projectSettings, { enabledPlugins: { "bughunter@probe-market": true } });
+      const message = sessionOutput(sessionStart(w)) ?? "";
+      assert.match(message, /bughunter@probe-market/);
+      assert.doesNotMatch(message, /cannot read/);
+    }));
+  }
+  for (const [kind, bytes] of [["UTF-8 with two marks", Buffer.from(`${MARK}${MARK}{}`, "utf8")], ["UTF-16 LE without a mark", Buffer.from("{}", "utf16le")]]) {
+    test(`${kind}, which Claude Code drops, is still refused as unreadable`, () => withWorld((w) => {
+      writeFileSync(w.projectSettings, bytes);
+      const r = configChange(w, "project_settings", w.projectSettings);
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /cannot read/);
+    }));
+  }
 });
 
 describe("ConfigChange - a marketplace added from another terminal is judged (BUG-089)", () => {
@@ -2021,6 +2067,69 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
   }
 });
 
+await describe("a hook entry without a valid type (BUG-149)", () => {
+  const entries = (s, event) => s.hooks[event].flatMap((b) => b.hooks);
+  for (const [label, change, is] of [["no type", (h) => { delete h.type; }, "missing"], ["an unknown type", (h) => { h.type = "comand"; }, '"comand"']]) {
+    stagedOnly(`check and the audit report ${label} on Guardian's PreToolUse entry, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
+      editEntry(file, change);
+      const { status, out } = check(dir);
+      assert.equal(status, 1, out);
+      assert.ok(out.includes(`"hooks.PreToolUse[0].hooks[0].type" is ${is} where Claude Code expects "command"`), out);
+      assert.ok(agt003(dir).some((h) => /hooks\[0\]\.type/.test(h)));
+    }));
+    for (const event of ["PermissionRequest", "PreSkillShellCommand"]) {
+      stagedOnly(`check fails on ${label} on another ${event} hook`, () => guardedProject((dir, file) => {
+        const s = readJson(file);
+        const entry = { type: "command", command: "echo" };
+        change(entry);
+        s.hooks[event] = [{ hooks: [entry] }];
+        writeJson(file, s);
+        const { status, out } = check(dir);
+        assert.equal(status, 1, out);
+        assert.ok(out.includes(`"hooks.${event}[0].hooks[0].type" is ${is}`), out);
+      }));
+    }
+    for (const [event, hook] of [["PostToolUse", "web-content-guard"], ["ConfigChange", "config-change-guard"], ["SessionStart", "session-start-guard"], ["UserPromptSubmit", "prompt-notice"]]) {
+      stagedOnly(`check and the audit report Guardian's ${event} entry with ${label} as not registered`, () => guardedProject((dir, file) => {
+        const s = readJson(file);
+        entries(s, event).forEach(change);
+        writeJson(file, s);
+        const { status, out } = check(dir);
+        assert.equal(status, 1, out);
+        assert.match(out, new RegExp(`${hook}\\.mjs is not registered under ${event}`));
+        assert.ok(agt003(dir).some((h) => h.includes(`${hook}.mjs is not registered`)));
+      }));
+    }
+    for (const [name, options] of [["init", {}], ["update", { refresh: true }]]) {
+      test(`${name} puts the type back on Guardian's entries that have ${label}, and leaves the user's hooks`, () => guardedProject((dir, file) => {
+        const s = readJson(file);
+        const good = structuredClone(s);
+        for (const event of Object.keys(s.hooks)) entries(s, event).forEach(change);
+        const mine = { command: "echo mine" };
+        s.hooks.Stop = [{ hooks: [mine] }];
+        s.hooks.PreToolUse[0].hooks.push(mine);
+        const said = mergeInto(file, s, options);
+        assert.match(said, /"type" put back/);
+        const after = readJson(file);
+        assert.deepEqual(after.hooks.Stop, [{ hooks: [mine] }]);
+        assert.deepEqual(after.hooks.PreToolUse[0].hooks[1], mine);
+        after.hooks.PreToolUse[0].hooks.pop();
+        delete after.hooks.Stop;
+        assert.deepEqual(after, good);
+      }));
+    }
+  }
+  test("check passes on a hook of each type Claude Code documents", () => guardedProject((dir, file) => {
+    const s = readJson(file);
+    for (const event of ["PermissionRequest", "PreSkillShellCommand"]) {
+      s.hooks[event] = [{ hooks: [{ type: "command", command: "echo" }, { type: "http", url: "http://127.0.0.1:9/x" },
+        { type: "mcp_tool", server: "s", tool: "t" }, { type: "prompt", prompt: "x" }, { type: "agent", prompt: "x" }] }];
+    }
+    writeJson(file, s);
+    assert.match(check(dir).out, /Every installed Guardian hook is registered/);
+  }));
+});
+
 await describe("guardian check reads the plugin hooks (BUG-089)", () => {
   test("every installed hook registered passes, the plugin hook files listed", () => guardedProject((dir) => {
     const { out } = check(dir);
@@ -2132,6 +2241,7 @@ console.log(`\n${"─".repeat(60)}`);
 console.log("🔍 [OTLC GUARDIAN] plugin-hooks.test.js RESULTS");
 console.log(`   Passed : ${passed}`);
 console.log(`   Failed : ${failed}`);
+if (skipped > 0) console.log(`   Skipped: ${skipped} (fixed in staging only, not yet live)`);
 console.log(`   Total  : ${passed + failed}`);
 if (failed > 0) {
   console.error("\n❌ FAILURES:");

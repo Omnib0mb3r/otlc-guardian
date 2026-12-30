@@ -800,6 +800,18 @@ function checkInstructionInjection(content) {
   return critical.map((v) => ({ line: lineOf(v), content: `${v.id}: "${printable(v.matched)}"`.slice(0, 120) }));
 }
 
+/**
+ * A settings file's text as Claude Code reads it: UTF-16 LE when it starts
+ * with that byte order mark, otherwise UTF-8, and one leading mark dropped.
+ * A copy of settingsText() in staging/security/claude-settings.js, until
+ * the live file has it.
+ */
+function readSettingsText(file) {
+  const bytes = fs.readFileSync(file);
+  const text = bytes.toString(bytes[0] === 0xFF && bytes[1] === 0xFE ? "utf16le" : "utf8");
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
+}
+
 // otlcGuardian.ignorePaths in .claude/settings.json: the paths the
 // PreToolUse hook does not judge. AGT-002 honors them the same way
 // (honorsIgnorePaths), so a security doc a project keeps out of the hook
@@ -814,7 +826,7 @@ function guardianIgnorePaths(projectRoot) {
   if (ignorePathsByRoot.has(projectRoot)) return ignorePathsByRoot.get(projectRoot);
   let entries = [];
   try {
-    const settings = JSON.parse(fs.readFileSync(path.join(projectRoot, ".claude", "settings.json"), "utf8"));
+    const settings = JSON.parse(readSettingsText(path.join(projectRoot, ".claude", "settings.json")));
     const list = settings?.otlcGuardian?.ignorePaths;
     if (Array.isArray(list)) entries = list.filter((p) => typeof p === "string" && p.trim() !== "");
   } catch {
@@ -980,7 +992,7 @@ function committedSettingsProblems(files, projectRoot) {
       const committed = !(name === "settings.local.json" && keptOutOfGit(file));
       let text;
       try {
-        text = fs.readFileSync(file, "utf8");
+        text = readSettingsText(file);
       } catch (err) {
         console.warn(`⚠️  [OTLC GUARDIAN] AGT-003 could not read ${path.relative(projectRoot, file).replace(/\\/g, "/")}: ${err.message}`);
         continue;

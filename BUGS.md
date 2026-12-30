@@ -159,8 +159,8 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
 | BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
-| BUG-148 | OPEN | HIGH: a settings file that starts with a byte order mark has no settings protection: the PreToolUse hook is silent when a Write takes Guardian's hook out of it (not BUG-137, the ConfigChange hook forgetting a refused plugin; not BUG-099 item 11, where the ConfigChange hook refuses every change to such a file; not BUG-126, a BOM in a plugin's session marker; not BUG-073, a value of the wrong type, for which Claude Code loads nothing, where here it loads the file; not BUG-074, a command added to settings, where here Guardian's own is taken out; not BUG-144, what happens when the hook fails, where here it runs and finds nothing) |
-| BUG-149 | OPEN | HIGH: an edit that takes `type` off Guardian's own PreToolUse entry makes Claude Code load nothing from the settings file, every hook in it included, and the PreToolUse hook is silent, live and staged (not BUG-148, a file Claude Code loads and Guardian cannot read, where here it is the other way round; not BUG-073, a known key with a value of the wrong JSON type, where here the key is missing; not BUG-144, what happens when the hook fails, whose reader change covers `onFailure` only; not BUG-074, a command added to settings, which asks; not BUG-045, Guardian's entry losing coverage by its matcher or command; not BUG-137, a refusal that is forgotten; not BUG-063, a scanner that does not load) |
+| BUG-148 | IN-PROGRESS | HIGH: a settings file that starts with a byte order mark has no settings protection: the PreToolUse hook is silent when a Write takes Guardian's hook out of it (not BUG-137, the ConfigChange hook forgetting a refused plugin; not BUG-099 item 11, where the ConfigChange hook refuses every change to such a file; not BUG-126, a BOM in a plugin's session marker; not BUG-073, a value of the wrong type, for which Claude Code loads nothing, where here it loads the file; not BUG-074, a command added to settings, where here Guardian's own is taken out; not BUG-144, what happens when the hook fails, where here it runs and finds nothing) |
+| BUG-149 | IN-PROGRESS | HIGH: an edit that takes `type` off Guardian's own PreToolUse entry makes Claude Code load nothing from the settings file, every hook in it included, and the PreToolUse hook is silent, live and staged (not BUG-148, a file Claude Code loads and Guardian cannot read, where here it is the other way round; not BUG-073, a known key with a value of the wrong JSON type, where here the key is missing; not BUG-144, what happens when the hook fails, whose reader change covers `onFailure` only; not BUG-074, a command added to settings, which asks; not BUG-045, Guardian's entry losing coverage by its matcher or command; not BUG-137, a refusal that is forgotten; not BUG-063, a scanner that does not load) |
 | BUG-150 | SMOKE-TESTING | HIGH: after `npm install -g .`, the documented install, every `guardian` command prints nothing, does nothing and exits 0 (not BUG-053, the audit running when it is imported, whose check resolves the link; not BUG-025, an `update` that ran and overwrote nothing; not BUG-062, a `check` that ran and passed; not BUG-051, an audit that ran on a path that is not there; not BUG-061, an `init` that stops with an error; not BUG-094, a Node warning from a `check` that worked; not BUG-001, an audit rule that fires too often, nor the BUG-001 of another tracker, an installer's check for a running program; not BUG-089 or BUG-104, what the hook judges; not BUG-149, a settings file that is dropped; not BUG-144, whose lockout help this breaks) |
 | BUG-151 | SMOKE-TESTING | MEDIUM: `guardian init` stops halfway when Guardian was installed from an npm tarball, because npm leaves `.gitignore` out of a package (not BUG-061, a stop on the project's own invalid settings; not BUG-060, files of Guardian's own that `init` copied and should not; not BUG-025, an `update` that overwrote nothing; not BUG-094, a Node warning; not BUG-001, an audit rule; not BUG-150, where the command does nothing at all; not BUG-063, a package file `init` did copy) |
 | BUG-152 | OPEN | LOW: the PreToolUse hook takes 60 s for Claude Code's default hook timeout, and Claude Code's reference says 600 s (not BUG-045, how matchers and commands are compared; not BUG-073, a timeout of the wrong type; not BUG-094, a Node warning; not BUG-025, an `update` that overwrote nothing; not BUG-001, an audit rule; not BUG-144, what happens when the time runs out; not BUG-077, the test harness's own limit; not BUG-139 or BUG-143, the limits the plugin hooks set themselves) |
@@ -2975,7 +2975,7 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
 8. `git archive HEAD | tar x -C /tmp/b` counts as fetched code, though it comes from the repository itself.
 9. Read-only pipelines and loops that name the records folder are denied.
 10. `claude --settings ~/.claude/settings.json` is denied when that file has hooks, though the session loads it anyway.
-11. ConfigChange refuses every change to a settings file that starts with a BOM.
+11. ConfigChange refuses every change to a settings file that starts with a BOM. Fixed in staging 2026-12-30 with BUG-148 (`settingsEntries()`), for UTF-16 LE behind its mark too.
 
 12. PowerShell multiplication was read as a glob that matches `.claude`: `$x = $b * 2`, `1..3 | % {$_ * 2}`. Fixed 2026-12-29 (`withoutProducts()`), applied 2026-12-30 (`561c33d`); tests "BUG-099, re-probe: ...". `Remove-Item *` is still denied.
 13. A quoted pattern with ` *` in it, given to a reader after a variable is set, was read as a glob that matches `.claude`. Seen in a bypass-mode session on this repo, on the live hook, and the staged one denied it too:
@@ -3778,7 +3778,7 @@ One crash does not separate the scripts: at equal rates it would fall on the sta
 
 ### BUG-148: A settings file with a byte order mark is not protected
 
-**Status:** OPEN · **Found:** 2026-12-30
+**Status:** IN-PROGRESS · **Found:** 2026-12-30
 
 Nearest rows, ruled out: BUG-137 is the ConfigChange hook forgetting a refused plugin; BUG-099 item 11 is the ConfigChange hook refusing every change to such a file; BUG-073 is a file Claude Code loads nothing from, where it loads this one; BUG-074 is a command added to settings.
 
@@ -3791,13 +3791,27 @@ Found by the independent review of `d9e16c1`. Claude Code 2.1.352 loads a settin
 
 The review saw the same for a copy of the entry with `"async": true` added in `settings.local.json`. It also saw the hook ask when a Write keeps the mark and changes nothing. Windows PowerShell 5.1 writes the mark with `Set-Content -Encoding utf8`, so such a file needs no bad intent.
 
-Design: read the text without one leading mark in `parseSettings()` and in `loadSettingsText()`, which `guardian check` and AGT-003 use; the same change ends BUG-099 item 11 in the ConfigChange hook.
+**Which files Claude Code loads (2026-12-30).** Real sessions, 2.1.352 on Windows, `-p`, bypass mode, a mock API and a throwaway config folder; the same in the user, the project and the local settings. In the settings file, a hook that denies the call.
 
-Not started.
+| File | Claude Code | Guardian before the fix |
+|---|---|---|
+| UTF-8, or UTF-8 behind one mark | loads it | the mark: reads nothing |
+| UTF-16 LE behind its mark (`>` and `Out-File` in Windows PowerShell 5.1) | loads it | reads nothing; a Write of `{}` is silent |
+| UTF-8 or UTF-16 LE behind two marks, UTF-16 LE without one, UTF-16 BE behind its mark | drops it | reads nothing |
+
+Claude Code's Edit and Write keep the encoding and leave one mark, also when the new text brings its own.
+
+**Fix (2026-12-30), staged for the hooks, live in `bin/guardian.js` and `security/03-audit.js`.** `settingsText()` in `security/claude-settings.js` decodes a file as in the table and drops one mark. The PreToolUse hook reads every settings file through it: the two it compares, its own `otlcGuardian` block, a `--settings` file and the files `--setting-sources` leaves out. An Edit of a UTF-16 file is judged on its result now, where it asked before. `settingsEntries()` in `security/plugin-clearance.js` uses it too, which ends BUG-099 item 11: ConfigChange refused, and SessionStart listed as unreadable, every such file.
+
+`init`, `update`, `check` and `list-watched`, AGT-003 and the audit's `ignorePaths` had the same fault: the first three called the file invalid JSON. They have a copy of the function each (`readSettingsText()`) until the live settings reader has it. `init` and `update` write the file back as UTF-8 without a mark.
+
+Tests: "(BUG-148)" in `tests/hook.test.js` and `tests/audit.test.js`, "the plugin hooks read a settings file as Claude Code decodes it" in `tests/plugin-hooks.test.js`, "BUG-148: ..." in `tests/init.test.js`.
+
+Limit: the scanner still reads the old text of a UTF-16 settings file as UTF-8, so a Write that carries a mark into one gets an advisory about an invisible character.
 
 ### BUG-149: A hook entry without a valid type switches off the settings file unseen
 
-**Status:** OPEN · **Found:** 2026-12-30
+**Status:** IN-PROGRESS · **Found:** 2026-12-30
 
 Nearest rows, ruled out: BUG-073 is a known key with a value of the wrong JSON type, where here `type` is missing or an unknown word; BUG-144 is what happens when the hook fails, and its reader change covers `onFailure` only; BUG-148 is a file Claude Code loads and Guardian does not read, where here it is the other way round; BUG-074 is a command added to settings; BUG-045 is Guardian's entry losing coverage, which the hook does see for an unknown `type`.
 
@@ -3819,9 +3833,19 @@ What the PreToolUse hook does with a Write to `.claude/settings.json` that makes
 
 So one edit switches every hook in the file off without a question. The three asks are for the lost coverage or the added command; none says that the file is dropped. The settings reader takes a missing `type` for a command and does not judge the word, so `guardian check` and AGT-003 count such a file as loaded.
 
-Design: `settingsTypeProblems()` reports a missing or unknown `type` under the three events that drop the file (`ON_FAILURE_EVENTS`), and `missingRegistrations()` and `hookCoverage()` stop counting an entry without one there.
+**Under the other events the entry never runs (2026-12-30).** The same kind of session, with a hook that leaves a file: under SessionStart, UserPromptSubmit, PostToolUse, Stop and ConfigChange it ran with `"type": "command"`, and did not with no `type` or with `"comand"`. So taking `type` off Guardian's ConfigChange entry switched that hook off, also unseen. An entry of each of the five documented types (`command`, `http`, `mcp_tool`, `prompt`, `agent`) loads under the three strict events.
 
-Not started.
+**Fix (2026-12-30), staged, except `init` and `update`, which are live.**
+
+- `settingsTypeProblems()` reports a missing or unknown `type` under the three events (`STRICT_EVENTS`, `HOOK_TYPES`), so the hook, `check` and AGT-003 say that the file is dropped. A type Claude Code adds later is reported until it is added to the list.
+- `missingRegistrations()` counts an entry only with `"type": "command"`, under every event.
+- `hookCoverage()` does the same for the file as it will be. For the file as it is, it counts Guardian's entry with any type, so a Write of `{}` over a broken file still asks, and putting the type back is silent.
+- The other settings file's hooks count only when Claude Code loads that file. Before, a copy in a dropped `settings.local.json` hid that the hook was taken out of `settings.json`; so did one in a file dropped for a value of the wrong type (BUG-073).
+- `init` and `update` put a missing or wrong type back on Guardian's own entries, never on another hook.
+
+While Guardian's entry has no valid type, every other edit of that file asks too, until the type is back.
+
+Tests: "(BUG-149)" in `tests/hook.test.js` and `tests/plugin-hooks.test.js`.
 
 ### BUG-150: The installed guardian command does nothing
 

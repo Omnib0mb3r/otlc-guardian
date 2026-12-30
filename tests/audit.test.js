@@ -3409,6 +3409,27 @@ describe("BUG-002: AGT-003, committed settings switch Guardian's hooks off", () 
     });
   }
 
+  // Claude Code loads both of these encodings, so they are read, not reported.
+  for (const [kind, encoding] of [["UTF-8 with a mark", "utf8"], ["UTF-16 LE with its mark", "utf16le"]]) {
+    const encode = (value) => Buffer.from(`\ufeff${json(value)}`, encoding);
+    test(`silent: Guardian registered in a settings.json in ${kind} (BUG-148)`, () => {
+      assert.deepEqual(agtFindings({ ".claude/settings.json": encode(GUARDIAN_SETTINGS), ...GUARDIAN_HOOK_FILES }, "AGT-003"), []);
+    });
+    test(`fires on its line: disableAllHooks in a settings.json in ${kind} (BUG-148)`, () => {
+      const hits = agtFindings({ ".claude/settings.json": encode({ model: "opus", disableAllHooks: true }) }, "AGT-003");
+      assert.deepEqual(hits.map((h) => h.line), [3], JSON.stringify(hits));
+      assert.match(hits[0].content, /disableAllHooks is true/);
+    });
+    test(`ignorePaths is read from a settings.json in ${kind} (BUG-148)`, () => {
+      assert.deepEqual(agtFindings({ ".claude/settings.json": encode({ otlcGuardian: { ignorePaths: ["docs/agents"] } }),
+        "docs/agents/CLAUDE.md": `${AGT_PAYLOAD}\n` }), []);
+    });
+  }
+  test("fires: a settings.json in UTF-8 with two marks, which Claude Code drops (BUG-148)", () => {
+    const hits = agtFindings({ ".claude/settings.json": `\ufeff\ufeff${json({ model: "opus" })}` }, "AGT-003");
+    assert.ok(hits.some((h) => /not valid JSON/.test(h.content)), JSON.stringify(hits));
+  });
+
   // settings.local.json is per person; Claude Code's own setup gitignores
   // it. What git keeps out is not the project's committed state.
   const inGitRepo = (files) => {
