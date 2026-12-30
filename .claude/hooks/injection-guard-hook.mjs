@@ -72,16 +72,30 @@
 // ============================================================
 
 import { readFileSync, existsSync, statSync, openSync, readSync, closeSync, realpathSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const TAG = "[OTLC GUARDIAN]";
 
-/** Report a hook failure visibly without blocking the tool call. */
-function failOpenLoudly(reason) {
-  process.stderr.write(`${TAG} injection-guard-hook did not run: ${reason}. This tool call was NOT scanned.\n`);
+/** Report a hook failure. Exit 1 refuses the call only when the hook's entry has "onFailure": "block". */
+function failLoudly(reason) {
+  process.stderr.write(`${TAG} injection-guard-hook did not run: ${reason}. This tool call was NOT scanned: ` +
+    `it is refused if the hook is registered with "onFailure": "block", and runs unread if not.\n`);
   process.exit(1);
+}
+
+/**
+ * Lets a command that repairs Guardian through unread, with a warning and
+ * no decision. Exit 0, because "onFailure": "block" refuses any other.
+ * bin/guardian.js looks for this function's name in an installed hook
+ * before it sets that field.
+ */
+function letRepairThrough(reason) {
+  const text = `${TAG} injection-guard-hook did not run: ${reason}. This command repairs Guardian's files, so it is let through. It was NOT scanned.`;
+  process.stdout.write(JSON.stringify({ systemMessage: text, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }));
+  process.exit(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +218,8 @@ const DEFAULT_WATCH_FILE_PATTERNS = [
   /(?:^|\/)MEMORY\.md$/i,
 ];
 
-const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs"];
+const GUARDIAN_HOOK_FILES = ["injection-guard-hook.mjs", "web-content-guard.mjs", "config-change-guard.mjs", "session-start-guard.mjs",
+  "prompt-notice.mjs"];
 const GUARDIAN_SCANNER_FILE = path.join("security", "01-injection-guard.js");
 // Pins the scanner to ES modules whatever the host project's package.json
 // says. Changed to "commonjs", or removed in a CommonJS project, the
@@ -213,6 +228,36 @@ const GUARDIAN_SCANNER_PACKAGE = path.join("security", "package.json");
 // How Claude Code reads settings: value types and matchers. The hook
 // imports it, so a change to it changes what the hook lets through.
 const GUARDIAN_SETTINGS_READER = path.join("security", "claude-settings.js");
+// What the ConfigChange and SessionStart hooks share: which plugins
+// Claude Code has on disk and which ones Guardian cleared.
+const GUARDIAN_PLUGIN_CLEARANCE = path.join("security", "plugin-clearance.js");
+// Guardian's record of the plugins it cleared, outside the project. A
+// forged entry there lets a plugin through the ConfigChange hook.
+const CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR ? path.resolve(process.env.CLAUDE_CONFIG_DIR) : path.join(os.homedir(), ".claude");
+const CLEARANCE_DIR = path.join(CLAUDE_CONFIG_DIR, "otlc-guardian");
+const CLEARED_RECORD = path.join(CLEARANCE_DIR, "cleared.json");
+// The digest the SessionStart hook compares with cleared.json while a
+// folder's listing is unchanged: a forged one is as good as a clearance.
+const DIGEST_CACHE = path.join(CLEARANCE_DIR, "digests.json");
+const CLEARANCE_RECORDS = [CLEARED_RECORD, DIGEST_CACHE, path.join(CLEARANCE_DIR, "baselines.json")];
+// Each record's lock: a planted one stops the plugin hooks recording, a
+// removed one lets two of them drop each other's entries.
+const CLEARANCE_FILES = [CLEARANCE_DIR, ...CLEARANCE_RECORDS, ...CLEARANCE_RECORDS.map((f) => `${f}.lock`)];
+// The ConfigChange hook's refusals, waiting for the next prompt of the
+// session they were kept out of: removing one hides a refusal.
+const NOTICES_DIR = path.join(CLEARANCE_DIR, "notices");
+// Only the owner changes the cleared record, through guardian plugin
+// clear in their own terminal, so an agent's change to it is denied.
+const OWNER_ONLY = `Only the owner clears a plugin, by typing "guardian plugin clear <name>" in their own terminal, ` +
+  `which shows the folder check first; an agent never does it, so this is denied.`;
+// The records' folder named in a command, and a record's own name, which
+// counts only beside the folder or from inside it: a file of the same
+// name elsewhere is not Guardian's.
+const CLEARANCE_FOLDER_NAME = /\.claude[\\/]+otlc-guardian(?![\w-])/i;
+const CLEARANCE_FILE_NAME = /\bcleared\.json\b|\bdigests\.json\b|\bbaselines\.json\b/i;
+// The cleared record or the digest cache by name, or the folder holding
+// them named as a whole.
+const CLEARED_RECORD_NAME = /\b(?:cleared|digests)\.json\b(?!\.lock\b)|\.claude[\\/]+otlc-guardian(?![\w-])(?![\\/]+(?:baselines\.json\b|(?:cleared|digests)\.json\.lock\b|notices(?![\w.-])))/i;
 const SETTINGS_FILE_PATTERN = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i;
 
 // ---------------------------------------------------------------------------
@@ -342,6 +387,28 @@ function onDisk(p) {
 const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
 const watchKey  = (p) => canonicalPath(p).toLowerCase();
 const exemptKey = (p) => (CASE_INSENSITIVE_FS ? canonicalPath(p).toLowerCase() : canonicalPath(p));
+// A path a command downloaded, cloned or unpacked into is kept the way the
+// file system tells names apart, so `unzip a.zip -d Tmp && cp -r tmp/sub .`
+// is the same folder on Windows.
+const foldPath = (file) => (CASE_INSENSITIVE_FS ? file.toLowerCase() : file);
+
+/** Whether a path is, or is under, one of the marked paths (kept folded). */
+function isMarked(marks, file) {
+  const f = foldPath(file);
+  for (const key of marks) if (f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) return true;
+  return false;
+}
+
+/** The step that fetched the nearest marked folder or file holding a path, or null. */
+function fetchStepOf(fetchOf, file) {
+  const f = foldPath(file);
+  let best = null;
+  let length = -1;
+  for (const [key, step] of fetchOf) {
+    if ((f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)) && key.length > length) [best, length] = [step, key.length];
+  }
+  return best;
+}
 
 function isWatchedPath(filePath, settings) {
   const normalized = watchKey(filePath);
@@ -568,7 +635,8 @@ function addCopy(dir, ctx, src, dest, { intoDir, recursive, slashMeansContents, 
   const contents = Boolean(inside) || (slashMeansContents && /\/$/.test(spelled));
   const folder = inside ? inside[1] || "." : spelled.replace(/\/+$/, "") || "/";
   const whole = recursive || inside?.[2] === "*";
-  const tree = whole ? treeFiles(abs(dir, folder), recursive) : null;
+  // An earlier call read again copies what the folder held then, not what it holds now.
+  const tree = whole && !ctx.history ? treeFiles(abs(dir, folder), recursive) : null;
   // What this command put in the folder earlier is part of what the
   // folder holds, on disk yet or not (re-probe 8, the cost ruling on a
   // filled folder): cp -r notes evil && cp -r evil .claude/agents.
@@ -624,13 +692,36 @@ function missingMoveSource(ctx, dir, src) {
 }
 
 /**
+ * Whether a copy or a move onto `dest` lands inside it: it is a folder. An
+ * earlier call read again finds the folder it made itself (mv kit tools),
+ * so there the source must be inside it by name, unless `dest` holds the
+ * project or was made before the source was fetched: a rename keeps the
+ * time a folder was made. That time says nothing of a source that was
+ * there before an archive was unpacked into it, or before a clone, which
+ * brings its .git (`filled`).
+ */
+function landsInside(ctx, dir, to, src = "") {
+  const dest = ctx.abs(dir, to);
+  const folder = statSync(dest, { throwIfNoEntry: false });
+  if (!folder?.isDirectory()) return false;
+  if (!ctx.history) return true;
+  const root = foldPath((ctx.root ?? "").replace(/\\/g, "/"));
+  const from = ctx.abs(dir, src);
+  const filled = ctx.filled.get(foldPath(from));
+  const older = folder.birthtimeMs > 0 && folder.birthtimeMs < ctx.fetchedAt(from);
+  return root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
+    (older && filled !== "archive" && !(filled === "clone" && existsSync(`${dest}/.git`))) ||
+    existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
+}
+
+/**
  * Records a link at `dest` to `src`, both as the command spells them,
  * judged by what it reaches as a copy is: New-Item -ItemType, cmd's
- * mklink, fsutil hardlink create (re-probe 8, J8; re-probe 9, K2). A
- * symbolic link's relative source is read from the shell's folder and
- * from the link's, and one to a folder reaches every file under it; a
- * symbolic link to nothing yet cannot be judged (H9). A hard link to a
- * file that is not there is a source that is not on disk (K1).
+ * mklink, fsutil hardlink create. A symbolic link's relative source is
+ * read from the shell's folder and from the link's, and one to a folder
+ * reaches every file under it; a symbolic link to nothing yet cannot be
+ * judged. A hard link to a file that is not there is a source that is not
+ * on disk.
  */
 function addLink(dir, ctx, src, dest, symbolic) {
   const linkFolder = ctx.abs(dir, path.posix.dirname(dest.replace(/\\/g, "/")));
@@ -669,7 +760,7 @@ function cloneWrites(words, dir, ctx) {
   const operands = words.filter((a, k) => !a.startsWith("-") && !GIT_CLONE_VALUE_OPTIONS.has(words[k - 1]));
   if (operands.length === 0) return;
   const named = operands[1] ?? operands[0].replace(/[\\/]+$/, "").replace(/\.git$/i, "").split(/[\\/:]/).pop();
-  if (named) ctx.add(dir, named, [DOWNLOADED]);
+  if (named) ctx.unpack(dir, named, "clone");
 }
 
 /**
@@ -713,6 +804,7 @@ const FIND_GUARDED = [
   ".claude/settings.json", ".claude/settings.local.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `.claude/hooks/${f}`),
   GUARDIAN_SCANNER_FILE.replace(/\\/g, "/"), GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/"), GUARDIAN_SETTINGS_READER.replace(/\\/g, "/"),
+  GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/"),
   ".claude", ".claude/hooks", "security",
 ];
 const FIND_WATCHED_NAMES = ["CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".aider.conf.yml",
@@ -932,7 +1024,7 @@ const WRAPPER_VALUE_OPTIONS = {
   nice: ["-n", "--adjustment"],
   timeout: ["-s", "--signal", "-k", "--kill-after"],
   stdbuf: ["-i", "--input", "-o", "--output", "-e", "--error"],
-  xargs: ["-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args", "-P", "--max-procs",
+  xargs: ["-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-i", "--replace", "-L", "-n", "--max-args", "-P", "--max-procs",
     "-s", "--max-chars", "--process-slot-var"],
 };
 // Of those, the ones that name the folder the command runs in, and the
@@ -965,11 +1057,13 @@ function wrapperOption(word, valued) {
 /**
  * A stage's words without the wrappers in front of them (sudo -u root
  * nice -n 5 CMD ...), their options and those options' values.
- * @returns {{ words: string[], assignments: string[], moves: string[], commands: string[], xargs: boolean }}
+ * @returns {{ words: string[], assignments: string[], moves: string[], commands: string[], xargs: boolean, replace?: string }}
  *   the words from the program on; the NAME=value words of env; the
  *   folders the wrappers say the program runs in, in order; the command
- *   strings of env -S; and whether xargs is among the wrappers, which
- *   hands the program operands the command does not spell out
+ *   strings of env -S; whether xargs is among the wrappers, which hands
+ *   the program operands the command does not spell out; and xargs'
+ *   replace string (-I R; -i and --replace mean {}), which each input
+ *   item stands in for
  */
 function unwrapped(words) {
   let rest = words;
@@ -977,6 +1071,7 @@ function unwrapped(words) {
   const moves = [];
   const commands = [];
   let xargs = false;
+  let replace;
   while (rest.length > 0 && COMMAND_WRAPPERS.has(commandName(rest[0]))) {
     const wrapper = commandName(rest[0]);
     xargs ||= wrapper === "xargs";
@@ -990,15 +1085,18 @@ function unwrapped(words) {
         continue;
       }
       const { key, value, next } = wrapperOption(word, valued);
-      const given = next ? rest[0] : value;
-      if (next) rest = rest.slice(1);
+      // xargs -i and --replace take a value only when it is stuck to them.
+      const optional = wrapper === "xargs" && (key === "-i" || key === "--replace");
+      const given = next && !optional ? rest[0] : value;
+      if (next && !optional) rest = rest.slice(1);
+      if (wrapper === "xargs" && (key === "-I" || optional)) replace = given ?? "{}";
       if (given === undefined) continue;
       if (WRAPPER_DIRECTORY_OPTIONS.has(`${wrapper} ${key}`)) moves.push(given);
       else if (WRAPPER_COMMAND_OPTIONS.has(`${wrapper} ${key}`)) commands.push(given);
     }
     if (wrapper === "timeout" && rest.length > 1) rest = rest.slice(1); // the duration
   }
-  return { words: rest, assignments, moves, commands, xargs };
+  return { words: rest, assignments, moves, commands, xargs, replace };
 }
 const SHELLS            = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const INTERPRETERS      = new Set(["node", "deno", "bun", "python", "python3", "py", "ruby", "perl", "php"]);
@@ -1023,16 +1121,241 @@ const CLAUDE_PACKAGE = /^(?:claude|@anthropic-ai\/claude-code(?:@\S*)?)$/i;
  * after "--" belong to the server's command, not to claude.
  */
 function writesProjectMcp(name, args) {
-  let rest = args;
-  if (PACKAGE_RUNNERS.has(name)) {
-    const k = rest.findIndex((a) => !a.startsWith("-"));
-    if (k < 0 || !CLAUDE_PACKAGE.test(rest[k])) return false;
-    rest = rest.slice(k + 1);
-  } else if (name !== "claude") return false;
-  if (rest[0] !== "mcp" || !CLAUDE_MCP_WRITERS.has(rest[1])) return false;
+  const rest = claudeSubcommand(name, args, ["mcp"]);
+  if (!rest || !CLAUDE_MCP_WRITERS.has(rest[1])) return false;
   const end = rest.indexOf("--");
   const own = end < 0 ? rest : rest.slice(0, end);
   return own.some((a, k) => /^(?:-s=?|--scope=)project$/i.test(a) || (/^(?:-s|--scope)$/.test(a) && own[k + 1]?.toLowerCase() === "project"));
+}
+
+// Options of `claude plugin install`, `enable` and `marketplace add` that
+// take the next word as their value.
+const PLUGIN_VALUED_OPTIONS = new Set(["--accept-command", "--config", "--marketplace", "-s", "--scope"]);
+
+/**
+ * What a `claude plugin install|i <plugin>`, `claude plugin enable
+ * <plugin>` or `claude plugin marketplace add <source>` brings in, run
+ * directly or through npx, pnpx or bunx: { kind: "plugin"|"enable"|
+ * "marketplace", plugin, source }, or null for any other command and for
+ * -h or --help. `enable` writes enabledPlugins in a settings file (BUG-090).
+ * `install --marketplace <source>` adds that marketplace first. --sparse
+ * takes every word up to the next option.
+ */
+function pluginFetch(name, args) {
+  const rest = claudeSubcommand(name, args, ["plugin", "plugins"]);
+  if (!rest) return null;
+  const install = rest[1] === "install" || rest[1] === "i";
+  const enable = rest[1] === "enable";
+  if (!install && !enable && !(rest[1] === "marketplace" && rest[2] === "add")) return null;
+  const own = rest.slice(install || enable ? 2 : 3);
+  if (own.some((a) => a === "-h" || a === "--help")) return null;
+  const operands = [];
+  let source = null;
+  for (let k = 0; k < own.length; k++) {
+    const a = own[k];
+    if (a === "--sparse") {
+      while (k + 1 < own.length && !own[k + 1].startsWith("-")) k++;
+    } else if (a.startsWith("--marketplace=")) {
+      source = a.slice("--marketplace=".length);
+    } else if (PLUGIN_VALUED_OPTIONS.has(a)) {
+      if (a === "--marketplace") source = own[k + 1] ?? null;
+      k++;
+    } else if (!a.startsWith("-")) operands.push(a);
+  }
+  if (enable) return { kind: "enable", plugin: operands[0] ?? null, source: null };
+  return install
+    ? { kind: "plugin", plugin: operands[0] ?? null, source }
+    : { kind: "marketplace", plugin: null, source: operands[0] ?? null };
+}
+
+// A Claude Code session started with one of these runs without hooks
+// (claude --help, 2.1.331): --bare skips hooks from settings and plugins
+// and sets CLAUDE_CODE_SIMPLE=1; --safe-mode turns every customization
+// off, as CLAUDE_CODE_SAFE_MODE=1 does; --restricted drops the project's
+// settings files.
+const CLAUDE_HOOKLESS_FLAGS = new Map([
+  ["--bare", "--bare skips every hook from settings files and plugins"],
+  ["--safe-mode", "--safe-mode starts the session with hooks and every other customization off"],
+  ["--restricted", "--restricted leaves out the project's settings files, where Guardian's hooks are registered"],
+]);
+const CLAUDE_HOOK_SWITCH = /^CLAUDE_CODE_(?:SAFE_MODE|SIMPLE)$/i;
+const CLAUDE_INFO_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
+const DOTNET_SET_ENV = /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_]\w*)['"]\s*,\s*(?:['"]([^'"]*)['"]|([^,)]+))/gi;
+const SETTING_SOURCES = ["user", "project", "local"];
+const ENV_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local", "set"]);
+const PS_ITEM_SETTERS = new Set(["set-item", "new-item", "si", "ni"]);
+
+/** The words a `claude` command gives Claude Code, run directly, by path or through npx, pnpx or bunx; null for any other command. */
+function claudeCommandArgs(name, args) {
+  if (/^claude(?:\.(?:cmd|ps1|bat))?$/.test(name)) return args;
+  if (!PACKAGE_RUNNERS.has(name)) return null;
+  const k = args.findIndex((a) => !a.startsWith("-"));
+  return k >= 0 && CLAUDE_PACKAGE.test(args[k]) ? args.slice(k + 1) : null;
+}
+
+/**
+ * The words of a `claude` command from one of the named subcommands on, or
+ * null. Global options may stand in front of it, each with or without a
+ * value (claude --debug plugin install x, claude --model opus plugin ...).
+ */
+function claudeSubcommand(name, args, subcommands) {
+  const words = claudeCommandArgs(name, args);
+  if (!words) return null;
+  const k = words.findIndex((w) => subcommands.includes(w));
+  const optionsOnly = words.slice(0, Math.max(k, 0)).every((w, j) => w !== "--" && (w.startsWith("-") || (j > 0 && words[j - 1].startsWith("-"))));
+  return k >= 0 && optionsOnly ? words.slice(k) : null;
+}
+
+/**
+ * Whether a `claude` command starts a session without Guardian's hooks
+ * or with a plugin no check has read (BUG-093): { why, pluginDirs }, or
+ * null. --version and --help start no session.
+ */
+function childLaunch(name, args, dir, ctx) {
+  const own = claudeCommandArgs(name, args);
+  if (!own) return null;
+  const end = own.indexOf("--");
+  const words = end < 0 ? own : own.slice(0, end);
+  if (words.some((w) => CLAUDE_INFO_FLAGS.has(w))) return null;
+  const why = [];
+  const pluginDirs = [];
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    if (CLAUDE_HOOKLESS_FLAGS.has(w)) {
+      why.push(CLAUDE_HOOKLESS_FLAGS.get(w));
+      continue;
+    }
+    const option = ["--settings", "--setting-sources", "--plugin-dir"].find((o) => w === o || w.startsWith(`${o}=`));
+    if (!option) continue;
+    const value = w === option ? words[++k] : w.slice(option.length + 1);
+    if (option === "--settings") why.push(...childSettings(value, dir, ctx));
+    else if (option === "--setting-sources") why.push(...droppedSources(value ?? "", ctx));
+    else pluginDirs.push(value ?? "(not named)");
+  }
+  return why.length > 0 || pluginDirs.length > 0 ? { why, pluginDirs } : null;
+}
+
+/**
+ * What a --settings value does to the session's hooks: it ranks above the
+ * project's own files, so it is judged by settingsWeakening() as added
+ * to the project's local settings. A file that cannot be read, and text
+ * that is not a JSON object, cannot be judged.
+ */
+function childSettings(value, dir, ctx) {
+  const given = value ?? "";
+  let text = given;
+  if (!given.trim().startsWith("{")) {
+    try {
+      text = readFileSync(ctx.abs(dir, given), "utf8");
+    } catch (error) {
+      return [`--settings names ${safeEchoPath(given || "(nothing)", 80)}, which cannot be read (${error.code ?? "error"}), so Guardian cannot tell whether it turns hooks off`];
+    }
+  }
+  const child = parseSettings(text);
+  if (child === null) return ["--settings is not a JSON object, so Guardian cannot tell whether it turns hooks off"];
+  const local = path.join(ctx.root ?? dir, ".claude", "settings.local.json");
+  let current = {};
+  try {
+    current = (existsSync(local) && parseSettings(readFileSync(local, "utf8"))) || {};
+  } catch {
+    current = {};
+  }
+  return settingsWeakening(local, JSON.stringify(mergeSettings(current, child))).map((r) => `--settings: ${r}`);
+}
+
+/** Settings merged as Claude Code merges sources: objects key by key, arrays joined, anything else replaced. */
+function mergeSettings(base, over) {
+  if (Array.isArray(base) && Array.isArray(over)) return [...base, ...over];
+  if (!isPlainObject(base) || !isPlainObject(over)) return over;
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over)) out[key] = key in base ? mergeSettings(base[key], value) : value;
+  return out;
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/** The settings sources a --setting-sources list leaves out that register Guardian's hooks. */
+function droppedSources(value, ctx) {
+  const listed = new Set(value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const root = ctx.root ?? process.cwd();
+  const files = {
+    user: path.join(CLAUDE_CONFIG_DIR, "settings.json"),
+    project: path.join(root, ".claude", "settings.json"),
+    local: path.join(root, ".claude", "settings.local.json"),
+  };
+  return SETTING_SOURCES.filter((s) => !listed.has(s) && registersGuardian(files[s]))
+    .map((s) => `--setting-sources leaves out the ${s} settings (${safeEchoPath(files[s], 80)}), where Guardian's hooks are registered`);
+}
+
+/** Whether a settings file registers a hook command that runs one of Guardian's hook files. */
+function registersGuardian(file) {
+  let settings;
+  try {
+    settings = existsSync(file) ? parseSettings(readFileSync(file, "utf8")) : null;
+  } catch {
+    return false;
+  }
+  const events = isPlainObject(settings?.hooks) ? Object.values(settings.hooks) : [];
+  return events.some((blocks) => Array.isArray(blocks) && blocks.some((block) => Array.isArray(block?.hooks) &&
+    block.hooks.some((h) => typeof h?.command === "string" && GUARDIAN_HOOK_FILES.some((f) => h.command.includes(f)))));
+}
+
+/**
+ * The hook switches (CLAUDE_CODE_SAFE_MODE, CLAUDE_CODE_SIMPLE) a stage
+ * turns on: set in front of a command or by env, by export and its
+ * like, cmd's set, setx, PowerShell's $env: or Set-Item env:. A value
+ * the command does not spell out counts as on.
+ */
+function hookSwitches(words, assignments, dialect) {
+  const set = [];
+  const take = (name, value) => {
+    if (CLAUDE_HOOK_SWITCH.test(name) && !/^(?:|0|false|no|off)$/i.test(String(value ?? "1").trim())) set.push(`${name}=${value ?? "?"}`);
+  };
+  const pair = (word) => {
+    const k = word.indexOf("=");
+    if (k > 0) take(word.slice(0, k), word.slice(k + 1));
+  };
+  for (const a of assignments) pair(a);
+  const name = commandName(words[0] ?? "");
+  const args = words.slice(1);
+  if (ENV_SETTERS.has(name)) for (const a of args) pair(a);
+  if (name === "setx" && args[0]) take(args[0], args[1]);
+  if (dialect === "powershell") {
+    const env = /^\$env:([A-Za-z_]\w*)(?:=(.*))?$/i.exec(words[0] ?? "");
+    if (env) take(env[1], env[2] ?? (args[0] === "=" ? args[1] : args[0]?.replace(/^=/, "")));
+    if (PS_ITEM_SETTERS.has(name)) {
+      const item = args.map((a) => /^env:([A-Za-z_]\w*)$/i.exec(a)).find(Boolean);
+      const v = args.findIndex((a) => /^-value$/i.test(a));
+      if (item) take(item[1], v >= 0 ? args[v + 1] : undefined);
+    }
+  }
+  return set;
+}
+
+const GUARDIAN_PACKAGE = /^otlc-guardian(?:@\S*)?$/i;
+
+/**
+ * Whether a command runs `guardian plugin clear`, which records a plugin
+ * as cleared by its owner: the guardian command, its CLI script through
+ * node or bun, or the package through npx, pnpx, bunx or npm exec.
+ */
+function runsOwnerClear(name, args) {
+  let rest = null;
+  if (/^guardian(?:\.(?:cmd|ps1|bat))?$/.test(name)) {
+    rest = args;
+  } else if (name === "node" || name === "bun") {
+    const k = args.findIndex((a) => !a.startsWith("-"));
+    if (k >= 0 && /^guardian(?:\.[cm]?js)?$/.test(commandName(args[k]))) rest = args.slice(k + 1);
+  } else if (PACKAGE_RUNNERS.has(name) || (name === "npm" && (args[0] === "exec" || args[0] === "x"))) {
+    const own = name === "npm" ? args.slice(1) : args;
+    const k = own.findIndex((a) => !a.startsWith("-"));
+    if (k >= 0 && GUARDIAN_PACKAGE.test(own[k])) rest = own.slice(k + 1);
+  }
+  if (!rest) return false;
+  const words = rest.filter((a) => a !== "--" && a !== "--no-color");
+  return words[0] === "plugin" && words[1] === "clear";
 }
 
 /** The words after a run wrapper (`uv run`, `uvx`): its options and the command it starts; null when the words are not a wrapper's. */
@@ -1055,28 +1378,74 @@ function runWrapped(words) {
   const first = known >= 0 ? known : rest.findIndex((w) => !w.startsWith("-"));
   return first >= 0 ? rest.slice(first) : null;
 }
-// The options that hand an interpreter its program as text: -c (python),
-// -e (node, perl, ruby), -E (perl), -p (node), -r (php), --eval and
-// --print. A short one is read alone, at the end of a cluster (python
-// -Bc, perl -ne) and with the code stuck to it (python -c"code"); a long
-// one with the code after "=" as well (re-probe 6, G7).
-const INLINE_CODE_SHORT = /^-[A-Za-z]*?[cEepr]/;
+// The short options that hand an interpreter its program as text, by
+// interpreter: -c (python), -e (node, bun, perl, ruby), -E (perl), -p
+// (node, bun), -r (php); and --eval and --print. A short one is read
+// alone, at the end of a cluster (python -Bc, perl -ne) and with the code
+// stuck to it (python -c"code"); a long one with the code after "=" as
+// well.
+const INLINE_CODE_LETTERS = { python: "c", node: "ep", bun: "ep", perl: "eE", ruby: "e", php: "rBRE" };
 const INLINE_CODE_LONG  = /^--(?:eval|print)(?:=|$)/;
+// Short options that take a value, the rest of the word or the next one
+// (python -W ignore, -Wignore; ruby -r./x), so a letter after them is no
+// option.
+const VALUE_LETTERS = { python: "WX", node: "rC", bun: "rdcFl", perl: "I", ruby: "rICEX", php: "cdfzSt" };
+// Short options whose value is only ever the rest of the word: after
+// `perl -i` and `perl -i.bak` the next word is an option again.
+const STUCK_LETTERS = { python: "Q", perl: "MmDFixCV", ruby: "FixK" };
+// Short options that take digits, or a value after ":" or "="
+// (perl -l012, -d:Trace; ruby -W0, -W:no-deprecated).
+const DIGIT_LETTERS = { perl: "l0d", ruby: "0WT" };
 
 /**
  * The inline code an interpreter is given, or null when it is given none:
  * what is stuck to the first inline-code option and every word after it.
- * Which letters of a cluster are options and which are the value of one
- * differs by interpreter, so the reading is the wide one: `ruby
- * -rfileutils -e CODE` gives "fileutils -e CODE", which holds the code.
- * `deno eval CODE` names its code by a subcommand.
+ * Options are read letter by letter for that interpreter, up to the
+ * script, a module (python -m) or "--". `deno eval CODE` names its code
+ * by a subcommand. A word after a long option Guardian does not know can
+ * be that option's value, so the options after it are read too. With
+ * `past`, the reading goes on behind the script or the module, whose own
+ * -c or -e may take code as well (python manage.py shell -c CODE).
  */
-function inlineCode(name, args) {
-  if (name === "deno" && args[0] === "eval") return args.slice(1).join(" ");
-  const k = args.findIndex((a) => INLINE_CODE_SHORT.test(a) || INLINE_CODE_LONG.test(a));
-  if (k < 0) return null;
-  const stuck = args[k].startsWith("--") ? args[k].split("=").slice(1).join("=") : args[k].replace(INLINE_CODE_SHORT, "");
-  return [stuck, ...args.slice(k + 1)].join(" ");
+function inlineCode(name, args, { past = false } = {}) {
+  const family = INTERPRETER_FAMILY[name] ?? name;
+  const first = args.findIndex((a) => !a.startsWith("-"));
+  if (family === "deno" && args[first] === "eval") return args.slice(first + 1).join(" ");
+  const inline = INLINE_CODE_LETTERS[family] ?? "";
+  const valued = VALUE_LETTERS[family] ?? "";
+  const stuck = STUCK_LETTERS[family] ?? "";
+  const digits = DIGIT_LETTERS[family] ?? "";
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--" || a === "-" || !a.startsWith("-")) {
+      if (past || (!a.startsWith("-") && k > 0 && isUnknownLongOption(args[k - 1]) && !SCRIPT_NAME.test(a))) continue;
+      return null;
+    }
+    if (INLINE_CODE_LONG.test(a)) return [a.split("=").slice(1).join("="), ...args.slice(k + 1)].join(" ");
+    if (a.startsWith("--")) {
+      if (INTERPRETER_PRELOADS[family]?.test(a) || INTERPRETER_VALUES[family]?.test(a)) k++;
+      continue;
+    }
+    for (let j = 1; j < a.length; j++) {
+      const letter = a[j];
+      if (inline.includes(letter)) return [a.slice(j + 1), ...args.slice(k + 1)].join(" ");
+      if (family === "python" && letter === "m") {
+        if (past) break;
+        return null;
+      }
+      if (digits.includes(letter)) {
+        while (/\d/.test(a[j + 1] ?? "")) j++;
+        if (/[:=]/.test(a[j + 1] ?? "")) break;
+        continue;
+      }
+      if (stuck.includes(letter)) break;
+      if (valued.includes(letter)) {
+        if (j === a.length - 1) k++;
+        break;
+      }
+    }
+  }
+  return null;
 }
 const POWERSHELLS       = new Set(["powershell", "pwsh"]);
 
@@ -1525,7 +1894,7 @@ const GUARD_ENDINGS = [
   "/.claude/settings.json", "/.claude/settings.local.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `/.claude/hooks/${f}`),
   `/${GUARDIAN_SCANNER_FILE.replace(/\\/g, "/")}`, `/${GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/")}`,
-  `/${GUARDIAN_SETTINGS_READER.replace(/\\/g, "/")}`,
+  `/${GUARDIAN_SETTINGS_READER.replace(/\\/g, "/")}`, `/${GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/")}`,
 ];
 const namesGuardFile = (absPath) => GUARD_ENDINGS.some((e) => watchKey(absPath).endsWith(e));
 
@@ -1548,6 +1917,7 @@ const GUARDED_NAMES = [
   ".claude/settings.local.json", ".claude/settings.json",
   ...GUARDIAN_HOOK_FILES.map((f) => `.claude/hooks/${f}`),
   GUARDIAN_SCANNER_FILE.replace(/\\/g, "/"), GUARDIAN_SCANNER_PACKAGE.replace(/\\/g, "/"), GUARDIAN_SETTINGS_READER.replace(/\\/g, "/"),
+  GUARDIAN_PLUGIN_CLEARANCE.replace(/\\/g, "/"),
   ".claude/hooks", ".claude", "security",
 ];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1731,6 +2101,32 @@ const CLOSING_POPD = /(?:\s*(?:&&|;|\n)\s*(?:popd|pop-location))+\s*$/;
 // A tilde the reader expands: ~ alone or in front of a slash. ~+ is $PWD,
 // ~- is $OLDPWD and ~name is that user's home.
 const PLAIN_TILDE = /^~(?=$|[\\/])/;
+// A leading home or config folder variable as each shell spells it: $HOME,
+// ${HOME}, $USERPROFILE, $CLAUDE_CONFIG_DIR in bash; $HOME and $env:X in
+// PowerShell; %X% in cmd.
+const HOME_VARIABLE = {
+  bash: /^\$(?:\{(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)\}|(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)(?!\w))(?=$|[\\/])/,
+  powershell: /^\$(?:\{env:(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)\}|env:(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)(?!\w)|(HOME)(?!\w))(?=$|[\\/])/i,
+  cmd: /^%(HOME|USERPROFILE|CLAUDE_CONFIG_DIR)%(?=$|[\\/])/i,
+};
+
+/**
+ * A path with a leading ~, or a leading home or config folder variable,
+ * given as the folder it stands for. The value is read from the hook's
+ * own environment, which the shell running the command shares; a
+ * variable that is not set there stays as written.
+ */
+function homeSpelled(p, dialect = "bash") {
+  const m = HOME_VARIABLE[dialect]?.exec(p);
+  if (m) {
+    const name = (m[1] ?? m[2] ?? m[3]).toUpperCase();
+    // PowerShell's own $HOME, and bash's when the hook was started without one, is the profile folder.
+    const value = dialect === "powershell" && m[3] ? os.homedir()
+      : process.env[name] || (dialect === "bash" && name === "HOME" ? os.homedir() : "");
+    if (value) return `${value.replace(/\\/g, "/").replace(/\/+$/, "")}${p.slice(m[0].length)}`;
+  }
+  return p.replace(PLAIN_TILDE, os.homedir());
+}
 const UNFOLLOWED_MOVE = /(?:^|\s)-(?:execdir|okdir)(?=\s|$)|(?<![\w-])cwd\s*[:=]/;
 // The options and the call of DIRECTORY_CHANGES as whole shell words. A
 // word keeps its case, so -C (a directory) is not -c (python -c "code").
@@ -2269,6 +2665,9 @@ const SPECIAL_BUILTINS = new Set([":", ".", "source", "break", "continue", "eval
 // those is complete. These are the names known to carry nothing a
 // program runs; a command that sets any other is not plain (H6).
 const HARMLESS_ENVIRONMENT = new Set(["NODE_ENV", "CI", "FORCE_COLOR", "NO_COLOR", "TERM", "TZ", "LANG", "LC_ALL", "DEBUG", "PORT"]);
+const MAX_READER_STAGES = 200;
+// The names that change which program a known reader is, or what it runs.
+const READER_ENVIRONMENT = /^(?:PATH|IFS|ENV|HOME|PAGER|MANPAGER|EDITOR|VISUAL|SHELLOPTS|BASHOPTS|CDPATH|(?:BASH|LD|DYLD|GIT|LESS|RIPGREP|MSYS)\w*)$/i;
 // A program spelled with a relative path is the one its name says only
 // in the folders package managers and virtual environments fill.
 const PROGRAM_FOLDER = /^(?:\.[\\/])?(?:node_modules[\\/]\.bin|\.?venv[\\/](?:bin|Scripts))[\\/][^\\/]+$/i;
@@ -2442,8 +2841,12 @@ const PS_VARIABLE_SETTERS = new Set(["set-variable", "sv", "set", "new-variable"
  *   a place in the text is plain; `replacedFrom`, the place from
  *   which a command word may run something else; and `prefixed`, the
  *   place of each assignment that is in one command's environment only
+ * @param {boolean} forReaders - judge for stages that only read: a variable
+ *   no reader takes a program from (READER_ENVIRONMENT), an argument that
+ *   holds one the command sets, and a compound command that sends what it
+ *   prints nowhere (sendsOn()) leave a statement plain
  */
-function plainCommand(text, tokens, dialect, outside = null) {
+function plainCommand(text, tokens, dialect, outside = null, forReaders = false) {
   // A PowerShell ( ) is an expression. It is no hazard when the statement
   // it stands in only reads, and that statement is then text as a whole.
   const reads = [];
@@ -2611,6 +3014,10 @@ function plainCommand(text, tokens, dialect, outside = null) {
         if (!HARMLESS_ENVIRONMENT.has(assigned[1])) prefixed.push(tok.start);
         continue;
       }
+      if (assigned && forReaders && !READER_ENVIRONMENT.test(assigned[1])) {
+        if (pattern || sub) opens.push({ start: tok.start, end: tok.end, word: tok.word, sub, loose: false });
+        continue;
+      }
       if (assigned && !HARMLESS_ENVIRONMENT.has(assigned[1])) spoils(tok, true);
     }
     // Set when the reader cannot say what the word is: it holds a
@@ -2642,13 +3049,16 @@ function plainCommand(text, tokens, dialect, outside = null) {
       if (dialect === "bash" && raw === tok.word) {
         const closes = BLOCK_CLOSERS.has(raw);
         if (BLOCK_OPENERS.has(raw) || closes) {
-          current.plain = false;
+          if (!forReaders || (closes && sendsOn(tokens, i + 1))) current.plain = false;
           depth += closes ? -1 : 1;
           if (depth < 0) return null;
         }
         // for NAME, select NAME: the loop sets NAME, and it stays set
         // after the loop (for PATH in ./bin; do :; done; git commit).
-        if ((raw === "for" || raw === "select") && !LOOP_NAME.test(tokens[i + 1]?.word ?? "")) replacedFrom = Math.min(replacedFrom, tok.start);
+        const loopName = tokens[i + 1]?.word ?? "";
+        if ((raw === "for" || raw === "select") && !(forReaders ? /^[A-Za-z_]\w*$/.test(loopName) && !READER_ENVIRONMENT.test(loopName) : LOOP_NAME.test(loopName))) {
+          replacedFrom = Math.min(replacedFrom, tok.start);
+        }
         // The word after one of these is a command too.
         if (COMMAND_PREFIXES.has(raw)) {
           first = true;
@@ -2682,7 +3092,7 @@ function plainCommand(text, tokens, dialect, outside = null) {
       // {NAME}>file sets NAME to the number of the descriptor it opens.
       spoils(tok, true);
     } else if (setsOneOf(raw) || (redirected && (pattern || sub))) {
-      if (spoils(tok)) return null;
+      if (!(forReaders && !redirected) && spoils(tok)) return null;
       const words = redirected || sub ? null : loopWords(raw, tok.word);
       for (const word of words ?? []) opens.push({ start: tok.start, end: tok.end, word, sub: false, loose: false, expanded: true });
       loose = words === null;
@@ -2696,6 +3106,17 @@ function plainCommand(text, tokens, dialect, outside = null) {
   if (replacedFrom < Infinity && tokens.some((tok) => tok.op === "&")) replacedFrom = -1;
   const at = (pos) => whole || statements.some((st) => pos >= st.start && pos < st.end && st.plain && st.start < replacedFrom);
   return { opens, reads, redirects, at, replacedFrom: whole ? Infinity : replacedFrom, prefixed };
+}
+
+/** Whether a compound command's output is piped or written on: `i` is the token after its closing word. */
+function sendsOn(tokens, i) {
+  for (let k = i; k < tokens.length; k++) {
+    const { op } = tokens[k];
+    if (PIPE_OPERATORS.has(op) || op === "(") return true;
+    if (CONTROL_OPERATORS.has(op)) return false;
+    if (WRITE_REDIRECTS.has(op) && !NULL_SINK.test(tokens[k + 1]?.word ?? "")) return true;
+  }
+  return false;
 }
 
 /**
@@ -2846,8 +3267,10 @@ function substitutionText(sub, dialect) {
  * @param {((spelled: string) => string[]|null)|null} matched - the names
  *   of the files on disk that a path whose last segment is a glob
  *   matches, or null when they cannot be listed
+ * @param {boolean} forReaders - blank the stages that only read and
+ *   nothing else, and keep them so after a variable is set (plainCommand())
  */
-function bareWordText(text, dialect, plainSink = null, outside = null, hooksFolder = null, matched = null) {
+function bareWordText(text, dialect, plainSink = null, outside = null, hooksFolder = null, matched = null, forReaders = false) {
   const { tokens, heredocs, comments, uncertain } = lexShell(text, dialect);
   if (uncertain) return { text, unplaced: [] };
   /** Whether a path, as spelled, is a file git runs: in .git, .husky or .githooks, or in the configured hooks folder (J1). */
@@ -2858,7 +3281,7 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
     for (const [a, b] of blank) out = `${out.slice(0, a)}${" ".repeat(b - a)}${out.slice(b)}`;
     return out;
   };
-  const plain = plainCommand(text, tokens, dialect, outside);
+  const plain = plainCommand(text, tokens, dialect, outside, forReaders);
   // Nothing is plain: text is run in the shell itself (eval, source,
   // trap), and it can define what any other command word runs. A stage
   // that runs such text is judged by the text, from the folder the shell
@@ -3010,7 +3433,8 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
   // reads into a file a redirect may write.
   const quiets = new Map();
   const quiet = (s) => {
-    if (!quiets.has(s)) quiets.set(s, moves(s) || entersVenv(s) || assigns(s) || onlyReads(text.slice(...place(s)), dialect, 0, null, outside));
+    // for NAME in WORDS only sets NAME.
+    if (!quiets.has(s)) quiets.set(s, (forReaders && s[0].word === "for") || moves(s) || entersVenv(s) || assigns(s) || onlyReads(text.slice(...place(s)), dialect, 0, null, outside));
     return quiets.get(s);
   };
   const kinds = new Map();
@@ -3238,7 +3662,7 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
     // does something else with what it prints (git commit -m security |
     // xargs rm -rf), so it earns nothing (G2b).
     const s = line[reading - 1];
-    if (s && !prefixedStage(s)) {
+    if (s && !forReaders && !prefixedStage(s)) {
       const words = s.map((tok) => tok.word);
       const whole = place(s);
       const runs = isTestRun(words);
@@ -3274,8 +3698,81 @@ function bareWordText(text, dialect, plainSink = null, outside = null, hooksFold
 }
 
 /**
- * The first of Guardian's files a command's text names, or null
- * (re-probe 3, D1; re-probe 4, E8).
+ * Whether a sed script is one `s` command whose flags write and run
+ * nothing (no `w` file, no `e`): it only rewrites the text sed reads.
+ */
+function sedSubstitutionOnly(script) {
+  const delimiter = script[1];
+  if (script[0] !== "s" || !delimiter || delimiter === "\\" || delimiter === "\n") return false;
+  let k = 2;
+  let parts = 0;
+  while (k < script.length && parts < 2) {
+    if (script[k] === "\\") k += 2;
+    else if (script[k++] === delimiter) parts++;
+  }
+  return parts === 2 && k <= script.length && /^[gpIiMm0-9]*$/.test(script.slice(k));
+}
+
+/**
+ * A command's text with the places blanked where the clearance folder's
+ * name is text and no path a program acts on (BUG-132): what
+ * bareWordText() blanks (a stage that only reads, echo into a file the
+ * redirect spells out, a git or gh message), and the script of a `sed`
+ * that only substitutes. A redirect target counts as spelled out when
+ * it holds no variable, substitution or glob, and it is not in the
+ * clearance folder from any folder the command can be in. Where the
+ * reader is not certain of the text or of those folders, nothing is
+ * blanked.
+ */
+function clearanceMentionText(text, dialect, cwd, root) {
+  const views = nameViews(text, PATH_RUN_CHAR, dialect);
+  const { bases, certain } = commandBases(views, cwd, shellWords(text, dialect));
+  if (!certain) return text;
+  const outsideRecords = (word) => !/[$`%*?[\]{}]/.test(word) && !hasGitRunFolder(word) && bases.every((base) => {
+    const key = watchKey(path.resolve(base, drivePath(word.replace(/^~(?=$|\/)/, os.homedir()))));
+    const records = watchKey(CLEARANCE_DIR);
+    return key !== records && !key.startsWith(`${records}/`);
+  });
+  const left = bareWordText(text, dialect, outsideRecords, outsideProject(root)).text;
+  const { tokens, uncertain } = lexShell(left, dialect);
+  if (uncertain) return left;
+  let out = left;
+  let stage = [];
+  const close = () => {
+    if (stage[0]?.word === "sed") {
+      for (const tok of stage.slice(1)) {
+        if (sedSubstitutionOnly(tok.word)) out = `${out.slice(0, tok.start)}${" ".repeat(tok.end - tok.start)}${out.slice(tok.end)}`;
+      }
+    }
+    stage = [];
+  };
+  for (const tok of tokens) {
+    if (tok.word !== undefined) stage.push(tok);
+    else if (CONTROL_OPERATORS.has(tok.op) || PIPE_OPERATORS.has(tok.op)) close();
+  }
+  close();
+  return out;
+}
+
+/**
+ * PowerShell text with the "*" of a multiplication blanked: one between
+ * operands, in a statement that starts with a value and so runs no
+ * command. The one after a group counts only before a number.
+ */
+function withoutProducts(text) {
+  const product = /((?:^|[;|{(=\n+-])[ \t]*(?:\$[\w.:]+|\d[\d.]*)[ \t]*)\*(?=[ \t]*[$\d(])|(\)(?:\.\w+)*[ \t]*)\*(?=[ \t]*\d)/g;
+  let out = text;
+  // Each pass takes the first of a chain ($a * $b * 2).
+  for (let pass = 0; pass < 10; pass++) {
+    const next = out.replace(product, (all, value, group) => `${value ?? group};`);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * The first of Guardian's files a command's text names, or null.
  *
  * A name is found in any spelling (nameViews()), and counts when the path
  * it is part of resolves to that file in this project, from a directory
@@ -3416,7 +3913,14 @@ function guardedNameIn(texts, dialect, cwd, root, watches = () => false) {
     // from every folder the command can be in. A regex a stage that only
     // reads is given (npm test | grep ".*"), or a commit message, is not
     // a path (BUG-087).
-    for (const view of nameViews(left, PATH_RUN_CHAR, dialect)) {
+    // So a pattern is no path after a variable is set either: F=a.js; grep
+    // -n 'x *=' $F (BUG-099). Blanking keeps every place in the text. The
+    // time this takes grows with the cube of the stages, so a longer command
+    // goes without it.
+    const short = lexShell(text, dialect).tokens.filter((tok) => CONTROL_OPERATORS.has(tok.op)).length <= MAX_READER_STAGES;
+    const read = dialect === "bash" && short && /[*?[]/.test(left) ? bareWordText(text, dialect, plainSink, outside, hooksFolder, matched, true).text : left;
+    const globbed = left.replace(/[\s\S]/g, (ch, at) => (read[at] === " " ? " " : ch));
+    for (const view of nameViews(dialect === "powershell" ? withoutProducts(globbed) : globbed, PATH_RUN_CHAR, dialect)) {
       for (const run of view.split(/[\s;|&<>()=,]+/)) {
         if (!/[*?[]/.test(run)) continue;
         for (const base of bases) {
@@ -4434,9 +4938,10 @@ const PS_TYPOGRAPHIC = /[\u0085\u00A0\u1680\u2000-\u200A\u2013-\u2015\u2018-\u20
  *     that holds one of PS_TYPOGRAPHIC is `uncertain`.
  *
  * @param {"bash"|"powershell"|"cmd"} dialect - see DIALECTS
- * @returns {{ tokens: Array<{word: string, start: number, end: number}|{op: string, start: number, end: number}>, subs: string[], heredocs: Array<{text: string, start: number, end: number, expands: boolean}>, comments: Array<[number, number]>, uncertain: boolean }}
+ * @returns {{ tokens: Array<{word: string, start: number, end: number}|{op: string, start: number, end: number}>, subs: string[], subsAt: number[], heredocs: Array<{text: string, start: number, end: number, expands: boolean}>, comments: Array<[number, number]>, uncertain: boolean }}
  *   start and end are the token's place in the text; subs is the text of
- *   each $( ) and backtick substitution, for recursion; heredocs is the
+ *   each $( ) and backtick substitution, for recursion, and subsAt where
+ *   each one stands; heredocs is the
  *   body of each heredoc, in the order of their << operators, with its
  *   place in the text and whether the shell expands it; comments is the
  *   place of each comment
@@ -4446,6 +4951,7 @@ function lexShell(text, dialect = "bash") {
   const ESC = d.esc;
   const tokens = [];
   const subs = [];
+  const subsAt = [];
   const heredocs = [];
   const bodies = [];
   const comments = [];
@@ -4477,20 +4983,23 @@ function lexShell(text, dialect = "bash") {
   const substitution = (start, isBacktick) => {
     const end = isBacktick ? closingBacktick(text, start) : closingParen(text, start);
     subs.push(isBacktick ? backtickBody(text.slice(start, end - 1)) : text.slice(start, end - 1));
+    subsAt.push(start);
     word = `${word ?? ""}$`;
     return end;
   };
   /** The substitutions the shell runs when it expands an unquoted heredoc body. */
-  const expansions = (body) => {
+  const expansions = (body, start) => {
     for (let k = 0; k < body.length; k++) {
       if (body[k] === ESC) k++;
       else if (body.startsWith("$(", k)) {
         const end = closingParen(body, k + 2);
         subs.push(body.slice(k + 2, end - 1));
+        subsAt.push(start + k);
         k = end - 1;
       } else if (d.backticks && body[k] === "`") {
         const end = closingBacktick(body, k + 1);
         subs.push(backtickBody(body.slice(k + 1, end - 1)));
+        subsAt.push(start + k);
         k = end - 1;
       }
     }
@@ -4597,13 +5106,13 @@ function lexShell(text, dialect = "bash") {
             if (eol < 0) break;
           }
           bodies.push({ text: lines.join("\n"), start, end, expands });
-          if (expands && d.subs) expansions(bodies.at(-1).text);
+          if (expands && d.subs) expansions(bodies.at(-1).text, start);
         }
       }
     }
   }
   flush();
-  return { tokens, subs, heredocs: bodies, comments, uncertain };
+  return { tokens, subs, subsAt, heredocs: bodies, comments, uncertain };
 }
 
 /** Path-like words in text the hook cannot parse (inline interpreter code). */
@@ -4631,8 +5140,13 @@ function pathLikeWords(text) {
  *   the later steps that carry that content on, each { command, to }
  *   with `to` the paths the step names or null when one is not spelled
  *   out (Lex decision P1), and with `own` set for the step that brings
- *   the content in itself, into a place that is not spelled out; both
- *   are made here when absent
+ *   the content in itself, into a place that is not spelled out;
+ *   `plugins`, what each `claude plugin install`, `enable` or `marketplace
+ *   add` in the command brings (pluginFetch()); `ownerClears`,
+ *   each `guardian plugin clear` it runs (runsOwnerClear()); `runs`, each
+ *   step that runs code fetched so far, and `localRuns`, each step that
+ *   runs a file nothing fetched so far, { file, ran } (runsFetched());
+ *   all are made here when absent
  * @returns {Map<string, { sources: Set<string>, append: boolean }>}
  *   absolute target -> absolute source files. A source prefixed "patch:"
  *   is a patch file, of which only the added lines land; "filter:N" is
@@ -4646,17 +5160,44 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   if (depth > MAX_SHELL_DEPTH) return targets;
   found.inbound ??= new Set();
   found.carried ??= [];
+  found.plugins ??= [];
+  found.ownerClears ??= [];
+  found.runs ??= [];
+  found.localRuns ??= [];
+  // PowerShell variables a fetch filled ($s = irm URL), by name, each with that step (BUG-110).
+  found.fetchedVars ??= new Map();
+  // And variables filled from files on disk ($s = Get-Content f -Raw), by name, each with those files (BUG-119).
+  found.fileVars ??= new Map();
+  found.launches ??= [];
+  found.switches ??= [];
+  found.moves ??= []; // each folder a cd in the command moves to
+  found.spelled ??= new Set(); // each file the command replaces with text it spells out
+  // Which step brought what, for the reason (BUG-091): each fetched path
+  // by the step that wrote it, and the last step that printed fetched
+  // content. `origin` is the step being read.
+  found.fetchOf ??= new Map();
+  found.filled ??= new Map();
+  found.stdoutFetch ??= null;
+  found.origin ??= null;
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
   // not, and they split a path at a backslash on every host. Their paths
   // are slashed before they are resolved, so `..\..\notes` climbs on a
-  // host whose own paths do not split there (BUG-088).
-  const spelledPath = (p) => (dialect === "bash" ? drivePath(p) : p.replace(/\\/g, "/"));
-  const abs = (dir, p) => path.resolve(dir, spelledPath(p.replace(/^~(?=$|[\\/])/, os.homedir()))).replace(/\\/g, "/");
-  // A marked path is kept the way the file system tells names apart, so
-  // `unzip a.zip -d Tmp && cp -r tmp/sub .` is the same folder on Windows.
-  const fold = (file) => (CASE_INSENSITIVE_FS ? file.toLowerCase() : file);
-  const add = (dir, p, sources = [], append = false) => {
+  // host whose own paths do not split there.
+  // It also mounts the user's temporary folder at /tmp.
+  const spelledPath = (p) => (dialect !== "bash" ? p.replace(/\\/g, "/")
+    : IS_WINDOWS ? drivePath(p).replace(/^\/tmp(?=\/|$)/, () => os.tmpdir()) : p);
+  const abs = (dir, p) => path.resolve(dir, spelledPath(homeSpelled(p, dialect))).replace(/\\/g, "/");
+  const fold = foldPath;
+  const add =(dir, p, sources = [], append = false, expanded = false) => {
     if (!p || p === "-" || /^&?\d+$/.test(p)) return;
+    // The shell hands the program the files a glob matches (cp x clea?ed.json).
+    if (!expanded && dialect !== "cmd" && SOURCE_GLOB.test(p)) {
+      const matches = globMatches(abs(dir, p), { dots: dialect !== "bash" });
+      if (matches) {
+        for (const match of matches) add(dir, match, sources, append, true);
+        return;
+      }
+    }
     const key = abs(dir, p);
     const entry = targets.get(key) ?? { sources: new Set(), append: false };
     for (const s of sources) {
@@ -4667,10 +5208,16 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     entry.append ||= append;
     targets.set(key, entry);
     if (entry.sources.has(DOWNLOADED)) found.inbound.add(fold(key));
+    if (found.origin && sources.some(fetched) && !found.fetchOf.has(fold(key))) found.fetchOf.set(fold(key), found.origin);
     // An unpack, a clone or a download into a place that is not spelled
     // out (Lex, 2026-11-12, with P1): where the content lands is not
     // known, so it can be the project root or a watched path.
     if (sources.some(fetched) && UNSPELLED[dialect].test(p)) found.carried.push({ command: p, to: null, own: true });
+  };
+  /** An archive or a clone fills a folder, which may have been there before. */
+  const unpack = (dir, folder, by = "archive") => {
+    add(dir, folder, [DOWNLOADED]);
+    found.filled.set(fold(abs(dir, folder)), by);
   };
   /** Whether a source is what a download, a clone or an archive brings, also behind a line filter. */
   const fetched = (source) => source === DOWNLOADED ||
@@ -4718,7 +5265,9 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
    * P1): the set is shared, so `cmd /c "xcopy tmp ."` knows what the
    * command around it unpacked.
    */
-  const marked = (file) => [...found.inbound].some((key) => fold(file) === key || fold(file).startsWith(`${key.replace(/\/$/, "")}/`));
+  const marked = (file) => isMarked(found.inbound, file);
+  /** The step that brought code runsFetched() found run: { file } by the nearest folder or file it wrote, { stdin } by the last step that printed it. */
+  const fetchedBy = (from) => from.step ?? (from.stdin ? found.stdoutFetch : fetchStepOf(found.fetchOf, from.file));
   /** Whether a folder holds such a path below it. */
   const holds = (folder) => [...found.inbound].some((key) => key.startsWith(`${fold(folder).replace(/\/$/, "")}/`));
   /** Whether this command has unpacked, cloned or downloaded anything so far. */
@@ -4729,17 +5278,72 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     : !source.startsWith(UNJUDGED) && !source.startsWith("patch:") && marked(source));
   /** Records a later step that carries that content on: `to` holds the paths it names, or is null when one is not spelled out. */
   const carry = (words, to) => found.carried.push({ command: words.join(" "), to });
-  const ctx = { add, abs, recurse, present, under, within, unread, marked, holds, holding, inbound, carry, dialect, decoded: found.decoded, quiet: [],
-    filter, root: found.root };
+  /** Whether a source is downloaded, cloned or unpacked content, or a file of it. */
+  const fetchedIn = (source) => fetched(source) || inbound(source);
+  /** A PowerShell variable takes what a statement gives: fetched content, by the step that fetched it, or files on disk. */
+  const assign = (name, out, step) => {
+    found.fetchedVars.delete(name);
+    found.fileVars.delete(name);
+    if (out.some(fetchedIn)) {
+      found.fetchedVars.set(name, step ?? found.stdoutFetch ?? name);
+      return;
+    }
+    const files = out.filter((s) => path.isAbsolute(s));
+    if (files.length > 0) found.fileVars.set(name, files);
+  };
+  const ctx = { assign, add, unpack, filled: found.filled, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+    quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), fetchedAt: found.fetchedAt, launches: found.launches, switches: found.switches, substituted: [] };
 
-  const { tokens, subs, heredocs, uncertain } = lexShell(command, dialect);
+  const { tokens, subs, subsAt, heredocs, uncertain } = lexShell(command, dialect);
   if (uncertain) found.uncertain = true;
-  for (const sub of subs) recurse(sub, cwd);
+  // What a substitution prints is kept: `sh -c "$(curl URL)"` runs it.
+  // Whether that is fetched is judged when a step runs it, after the
+  // stages before it have marked what they fetch (BUG-109).
+  const substitutions = subs.map((text, k) => ({ text, at: subsAt[k], sources: outputOf(text, cwd) }));
+  // The substitutions whose output each bash variable holds.
+  const heldBy = new Map();
+  /**
+   * The substitutions whose output reaches some words: the ones that stand
+   * in them, and the ones a variable they name was filled from. Positional
+   * parameters and arrays are not followed, so naming one counts them all.
+   * In PowerShell, words with no substitution in them count them all.
+   */
+  const reaching = (toks) => {
+    const inside = substitutions.filter((s) => toks.some((tok) => s.at >= tok.start && s.at < tok.end));
+    if (dialect !== "bash") return inside.length > 0 ? inside : substitutions;
+    const raw = toks.map((tok) => command.slice(tok.start, tok.end)).join(" ");
+    if (/\$\{?(?:\d|[@*]|[A-Za-z_]\w*\[)/.test(raw)) return substitutions;
+    return [...new Set([...inside, ...[...raw.matchAll(/\$\{?[!#]?([A-Za-z_]\w*)/g)].flatMap((m) => heldBy.get(m[1]) ?? [])])];
+  };
+  /** Notes the variables a stage fills: NAME=..., ${NAME:=...}, for NAME in ..., read NAME, whose text comes from `stageIn` too. */
+  const fill = (toks, stageIn) => {
+    for (const tok of toks) {
+      const name = /^([A-Za-z_]\w*)\+?=/.exec(tok.word)?.[1];
+      if (name) heldBy.set(name, reaching([tok]));
+      for (const m of command.slice(tok.start, tok.end).matchAll(/\$\{([A-Za-z_]\w*):?=/g)) heldBy.set(m[1], reaching([tok]));
+    }
+    const [first, second] = toks;
+    if (first?.word === "for" && second) heldBy.set(second.word, reaching(toks.slice(2)));
+    // while IFS= read -r l
+    const reader = toks.findIndex((tok) => tok.word !== "{" && !COMMAND_PREFIXES.has(tok.word) && !/^[A-Za-z_]\w*=/.test(tok.word));
+    if (reader >= 0 && VARIABLE_READERS.has(toks[reader].word)) {
+      const from = stageIn.length > 0 ? [...substitutions, { text: "", at: -1, sources: stageIn }] : substitutions;
+      for (const tok of toks.slice(reader + 1)) heldBy.set(tok.word, from);
+    }
+  };
+  // Whether a stage ran if the whole command succeeded, so what it wrote
+  // is there: at the top level, in no block or function, and behind an
+  // "&&" only when nothing but "&&" joins the commands.
+  const ops = new Set(tokens.filter((tok) => CONTROL_OPERATORS.has(tok.op)).map((tok) => tok.op));
+  const straight = depth === 0 && !ops.has("(") && !ops.has("||") && !tokens.some((tok) => MAY_SKIP.has(tok.word));
+  const chained = [...ops].every((op) => op === "&&" || op === "|" || op === "|&");
+  let joinedBy = null; // the operator before the stage being read
   const inboundBefore = found.inbound.size;
+  const scriptsFromStrings = []; // [scriptblock]::Create(X) and its like, X not spelled out
   if (dialect === "powershell") {
     // [IO.File]::WriteAllText('CLAUDE.md', ...): the path is an argument
     // of a .NET call, so every path-like word in the call counts.
-    // Copy and Move put the first path's content at the second (re-probe 3, D1).
+    // Copy and Move put the first path's content at the second.
     for (const m of command.matchAll(DOTNET_FILE_WRITE)) {
       const paths = pathLikeWords(m[2]);
       if (/^(?:copy|move)$/i.test(m[1]) && paths.length >= 2) {
@@ -4758,16 +5362,31 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // [IO.Compression.ZipFile]::ExtractToDirectory('a.zip', 'dir') unpacks into dir (re-probe 4, E7).
     for (const m of command.matchAll(DOTNET_ZIP_EXTRACT)) {
       const literal = /^(['"])(.*)\1$/.exec(callArguments(command, m.index + m[0].length)?.[1] ?? "");
-      add(cwd, literal ? literal[2] || "." : ".", [DOWNLOADED]);
+      unpack(cwd, literal ? literal[2] || "." : ".");
+    }
+    // [Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')
+    // turns hooks off for the sessions started after it (BUG-093).
+    for (const m of command.matchAll(DOTNET_SET_ENV)) {
+      found.switches.push(...hookSwitches(["export", `${m[1]}=${m[2] ?? m[3]?.trim() ?? ""}`], [], "bash"));
     }
     // [scriptblock]::Create('...') and $ExecutionContext.InvokeCommand
     // .InvokeScript('...') make or run a script from a string, as
-    // Invoke-Expression does (re-probe 8, J8). A string that is not
-    // spelled out cannot be read, and the command is then uncertain.
+    // Invoke-Expression does. A string that is not spelled out cannot be
+    // read, and the command is then uncertain. A string that is fetched,
+    // or a variable a fetch filled, is code nobody read: judged after the
+    // stages, which fill them.
     for (const m of command.matchAll(PS_SCRIPT_FROM_STRING)) {
-      const literal = /^(['"])([\s\S]*)\1$/.exec(callArguments(command, m.index + m[0].length)?.[0] ?? "");
-      if (literal) recurse(literal[2], cwd, "powershell");
-      else found.uncertain = true;
+      const argument = (callArguments(command, m.index + m[0].length)?.[0] ?? "").trim();
+      const literal = /^(['"])([\s\S]*)\1$/.exec(argument);
+      if (literal) {
+        recurse(literal[2], cwd, "powershell");
+        const start = command.indexOf(argument, m.index + m[0].length);
+        if (literal[1] === "\"") scriptsFromStrings.push({ ran: `${m[0]}${argument})`, text: literal[2], start, end: start + argument.length });
+      }
+      else {
+        found.uncertain = true;
+        scriptsFromStrings.push({ ran: `${m[0]}${argument})`, argument });
+      }
     }
   }
 
@@ -4785,12 +5404,29 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   const groups = [];     // [{ out: [], stdin: [] }]
   let procSinks = [];    // the commands of >(cmd): this command's output is piped into each
   let procSources = [];  // the commands of <(cmd): this command reads what each prints
+  const hereSources = []; // what the substitutions in a here-string print: bash <<< "$(curl URL)"
+  let evaluator = null;  // the Invoke-Expression whose group just closed: iex (...).DownloadString(
   // Text that arrives on stdin spelled out in the command: a heredoc body,
   // a here-string, what an echo or printf before a pipe says. To an
   // interpreter or a shell with no other program it is the script.
   let scripts = [];
   let said = [];
   let heredocsSeen = 0;
+  let place = 0; // the token that ends the stage being read
+  let continues = false; // whether nothing but line breaks came after a pipe
+  /** The program the pipe after this stage feeds, behind sudo, env and NAME=value words. */
+  const follower = () => {
+    const start = tokens.findIndex((tok, k) => k > place && tok.op !== "\n");
+    if (start < 0) return "";
+    const end = tokens.findIndex((tok, k) => k > start && tok.word === undefined);
+    let next = tokens.slice(start, end < 0 ? undefined : end).map((tok) => tok.word ?? "");
+    while (/^[A-Za-z_]\w*=/.test(next[0] ?? "")) next = next.slice(1);
+    return commandName(unwrapped(next).words[0] ?? "");
+  };
+  // PowerShell assignments whose value starts with a group ($s = (irm URL),
+  // $s = (iwr URL).Content): the variable takes what the statement gives
+  // when it ends, outside the group it opened.
+  const assigning = []; // [{ name, depth }]
   const finish = (op) => {
     let own = words;
     if (own[0] === "{") {
@@ -4798,11 +5434,20 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       own = own.slice(1);
     }
     const closes = own.length === 1 && own[0] === "}" && groups.length > 0;
-    const substituted = procSources.splice(0).flatMap((inner) => outputOf(inner, dir));
+    const substituted = [...procSources.splice(0).flatMap((inner) => outputOf(inner, dir)), ...hereSources.splice(0)];
+    const before = pipeIn;
+    const stageIn = [...pipeIn, ...groups.flatMap((g) => g.stdin)];
+    ctx.substituted = reaching(stageWords);
+    if (dialect === "bash") fill(stageWords, [...stageIn, ...substituted]);
+    // Fetched content passed on (curl | tee x) is credited to the step that printed it.
+    const fedFetched = [...stageIn, ...substituted].some(fetchedIn);
+    const outerOrigin = found.origin;
+    const origin = fedFetched && found.stdoutFetch ? found.stdoutFetch : own.join(" ");
+    found.origin = origin;
     const stage = closes
       ? { dir, out: groups.pop().out }
       : commandWrites(own, dir, ctx, {
-        pipeIn: [...pipeIn, ...groups.flatMap((g) => g.stdin)],
+        pipeIn: stageIn,
         reads: [...reads.map((r) => abs(dir, r)), ...substituted],
         scripts: [...said, ...scripts],
         // What a PowerShell cmdlet with no source of its own is handed
@@ -4822,8 +5467,20 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       if (k >= 0) found.quiet.push([stageWords[k].start, stageWords[k].end]);
       if (k >= 0) stageWords.splice(k, 1);
     }
+    found.origin = origin;
     for (const w of writes) add(dir, w.word, stage.out, w.append);
+    // echo "..." > f and cat > f <<EOF put only what the command spells out in f.
+    const text = [...stageWords.map((tok) => command.slice(tok.start, tok.end)), ...scripts].join("\n");
+    const ran = straight && (joinedBy !== "&&" || chained);
+    joinedBy = op;
+    if (dialect === "bash" && ran && stageIn.length === 0 && !/[$`]/.test(text) && (TEXT_SAYERS.has(commandName(own[0] ?? "")) ||
+        (own.length === 1 && own[0] === "cat" && scripts.length > 0))) {
+      for (const w of writes) if (!w.append) found.spelled.add(fold(abs(dir, w.word)));
+    }
+    if (!closes && !fedFetched && stage.out.some(fetched)) found.stdoutFetch = stage.fetchStep ?? origin;
+    found.origin = outerOrigin;
     for (const inner of procSinks.splice(0)) recurse(inner, dir, dialect, stage.out);
+    if (stage.dir !== dir) found.moves.push(stage.dir);
     dir = stage.dir;
     for (const g of groups) g.out.push(...stage.out);
     // A group's output flows on: (Get-Content x) | Set-Content y, (cat a) > b
@@ -4832,12 +5489,51 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // returns what the call gives, so its stage's output is the group's
     // (re-probe 9, K2).
     const method = dialect === "powershell" && own.length === 1 && /\.[A-Za-z_]\w*$/.test(own[0]);
+    // Invoke-Expression (irm URL) runs what the group gives (BUG-091).
+    // iex may stand in a block, take -Command, or fill a variable, and a
+    // call on its group gives what it runs (iex (...).DownloadString(URL)).
+    const statement = dialect === "powershell" ? psStatement(own) : [];
+    const evaluates = PS_EVALUATORS.has(commandName(statement[0] ?? ""));
+    const opens = evaluates && statement.slice(1).every((w) => w.startsWith("-")) ? statement[0]
+      : method && own[0].startsWith(".") ? evaluator : null;
+    evaluator = null;
+    if (op === "(" && evaluates && DOTNET_DOWNLOAD_RESULT.test(statement.at(-1))) {
+      found.runs.push({ ran: statement[0], from: statement.slice(1).join(" ") }); // iex $wc.DownloadString(URL)
+    }
     if (op === "(") {
-      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [] });
+      const assigned = dialect === "powershell" ? psAssignHead(own) : null;
+      if (assigned !== null) assigning.push({ name: assigned, depth: groups.length });
+      groups.push({ out: method ? [...stage.out] : [], stdin: own.length === 0 ? pipeIn : [], evaluator: opens });
       pipeIn = [];
-    } else if (op === ")") pipeIn = groups.pop()?.out ?? stage.out;
-    else pipeIn = op === "|" || op === "|&" ? stage.out : [];
-    said = (op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
+    } else if (op === ")") {
+      const group = groups.pop();
+      evaluator = group?.evaluator ?? null;
+      pipeIn = group?.out ?? stage.out;
+      if (group?.evaluator && pipeIn.some(fetchedIn)) found.runs.push({ ran: group.evaluator, from: found.stdoutFetch });
+      else if (group?.evaluator) {
+        // iex (Get-Content f -Raw): the files it runs, for what an earlier call fetched (BUG-119).
+        for (const s of pipeIn) if (path.isAbsolute(s)) found.localRuns.push({ file: s, ran: `${group.evaluator} (...)` });
+      }
+    } else pipeIn = op === "|" || op === "|&" ? stage.out : [];
+    if (op !== "(" && op !== ")" && op !== "|" && op !== "|&") {
+      // try { $s = (irm URL) } catch { }: the block's end is not what $s takes.
+      const given = own[0] === "}" ? before : stage.out;
+      while (assigning.length > 0 && assigning.at(-1).depth >= groups.length) ctx.assign(assigning.pop().name, given, stage.fetchStep);
+    }
+    // echo "$S" | bash runs what a substitution printed. Handed to another
+    // program it is a value like any other.
+    if ((op === "|" || op === "|&") && dialect === "bash" && TEXT_SAYERS.has(commandName(own[0] ?? "")) && SHELLS.has(follower())) {
+      pipeIn = [...pipeIn, ...ctx.substituted.flatMap((s) => s.sources)];
+    }
+    // "& { $s } -y" | iex, where a fetch filled $s.
+    if (op === "|" && dialect === "powershell" && own.length === 1 && PS_EVALUATORS.has(follower())) {
+      const held = psVariablesIn(own[0]).find((v) => found.fetchedVars.has(v));
+      if (held) {
+        pipeIn = [...pipeIn, DOWNLOADED];
+        found.stdoutFetch = found.fetchedVars.get(held);
+      }
+    }
+    said =(op === "|" || op === "|&") && TEXT_SAYERS.has(commandName(own[0] ?? "")) ? [own.slice(1).join(" ")] : [];
     scripts = [];
     words = [];
     stageWords = [];
@@ -4847,13 +5543,19 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.word !== undefined) {
-      words.push(tok.word);
+      words.push(...(dialect === "powershell" ? bracesApart(tok.word, command.slice(tok.start, tok.end)) : [tok.word]));
       stageWords.push(tok);
-    } else if (CONTROL_OPERATORS.has(tok.op)) finish(tok.op);
-    else if (WRITE_REDIRECTS.has(tok.op) || READ_REDIRECTS.has(tok.op)) {
+      continues = false;
+    } else if (tok.op === "\n" && continues) {
+      continue; // the line after a pipe is the rest of the pipeline
+    } else if (CONTROL_OPERATORS.has(tok.op)) {
+      continues = tok.op === "|" || tok.op === "|&";
+      place = i;
+      finish(tok.op);
+    } else if (WRITE_REDIRECTS.has(tok.op) || READ_REDIRECTS.has(tok.op)) {
       const next = tokens[i + 1];
       // A process substitution: >(cmd) is a pipe into cmd, and <(cmd) is
-      // what cmd prints, read as a file (re-probe 6, G4).
+      // what cmd prints, read as a file.
       if (next?.op === "(" && dialect === "bash" && (tok.op === ">" || tok.op === "<")) {
         let open = 0;
         let j = i + 1;
@@ -4870,10 +5572,24 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
       if (WRITE_REDIRECTS.has(tok.op)) writes.push({ word: next.word, append: tok.op === ">>" || tok.op === "&>>" });
       if (tok.op === "<" || tok.op === "<>") reads.push(next.word);
       if (tok.op === "<<" || tok.op === "<<-") scripts.push(heredocs[heredocsSeen++]?.text ?? "");
-      if (tok.op === "<<<") scripts.push(next.word);
+      if (tok.op === "<<<") {
+        scripts.push(next.word);
+        hereSources.push(...reaching([next]).flatMap((s) => s.sources));
+      }
     }
   }
   finish(null);
+  for (const { ran, argument, text, start, end } of scriptsFromStrings) {
+    if (text !== undefined) {
+      const held = psVariablesIn(text).find((v) => found.fetchedVars.has(v));
+      const printed = substitutions.some((s) => s.at >= start && s.at < end && s.sources.some(fetchedIn));
+      if (held || printed) found.runs.push({ ran, from: held ? found.fetchedVars.get(held) : found.stdoutFetch });
+      continue;
+    }
+    const variable = psVariable(argument);
+    if (variable !== null && found.fetchedVars.has(variable)) found.runs.push({ ran, from: found.fetchedVars.get(variable) });
+    else if (variable === null && outputOf(argument, cwd).some(fetchedIn)) found.runs.push({ ran, from: found.stdoutFetch });
+  }
   // A substitution is read before the stages around it, so what they
   // unpack is not marked yet when it is: it is read once more when they
   // marked something, for what it carries on (Lex decision P1).
@@ -4949,9 +5665,11 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
   }
   const operands = args.filter((a) => !a.startsWith("-"));
   const fromStdin = operands.length === 0 || operands[0] === "-";
-  const code = !INTERPRETERS.has(name) ? [] : [inlineCode(name, args) ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "");
+  const code = !INTERPRETERS.has(name) ? [] : [inlineCode(name, args, { past: true }) ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "");
   const inline = code.length > 0 ? code.join("\n") : null;
-  const places = (inline === null ? args : inline.split(/[\s"'`;|&<>()=,]+/))
+  // Code handed to a script stands beside the script's own operands.
+  const own = inline === null || (!fromStdin && inlineCode(name, args) === null) ? args : [];
+  const places = [...own, ...(inline === null ? [] : inline.split(/[\s"'`;|&<>()=,]+/))]
     .flatMap((a) => (dialect === "powershell" ? a.split(",") : [a])) // 'tmp','.' is one word
     .filter((a) => a && !a.startsWith("-") && !(dialect === "cmd" && CMD_SWITCH.test(a)) &&
       !((name === "xcopy" || name === "robocopy") && WIN_COPY_SWITCH.test(a)))
@@ -4970,6 +5688,267 @@ function carriedOn(name, args, dir, ctx, { xargs, expression, scripts = [] }) {
   if (to.length > 0) ctx.carry(words, to);
 }
 
+const STDIN_PATH = /^\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)$/;
+// Bash builtins that fill the variables they name.
+const VARIABLE_READERS = new Set(["read", "mapfile", "readarray", "printf"]);
+// Words that can keep a later command of the same text from running.
+const MAY_SKIP = new Set(["if", "for", "while", "until", "case", "select", "function", "{", "exit", "return", "exec"]);
+// Where a PowerShell subexpression stood in a word: the lexer leaves a "$".
+const SUBEXPRESSION = /\$(?![\w{:])/;
+// A PowerShell type in front of a variable: [string]$s.
+const PS_CAST = /^(?:\[[\w.]+(?:\[\])?\])+/;
+
+/**
+ * The words of the PowerShell statement a stage ends in: what follows the
+ * last "{" (try { iex, function f { iex) and an assignment ($x = iex).
+ */
+function psStatement(words) {
+  // .{ and &{ open a block as "{" does.
+  let own = words.slice(words.findLastIndex((w) => /^[.&]?\{$/.test(w)) + 1);
+  if (own[0] === "return" || own[0] === "&") own = own.slice(1);
+  const stuck = /^(\$[\w:{}]+)\+?=(.*)$/s.exec((own[0] ?? "").replace(PS_CAST, ""));
+  if (stuck) return [stuck[2], ...own.slice(1)].filter(Boolean);
+  const op = psVariable(own[0] ?? "") !== null ? /^\+?=(.*)$/s.exec(own[1] ?? "") : null;
+  return op ? [op[1], ...own.slice(2)].filter(Boolean) : own;
+}
+
+/**
+ * A PowerShell variable's name ($s, ${s}, $script:s), lower case, or null
+ * when the word is not one bare variable. A drive path ($env:X) is an item
+ * of a provider, not a variable. With `members`, a property read on it
+ * ($r.Content) names the variable too.
+ */
+function psVariable(word, { members = false } = {}) {
+  const plain = word.trim().replace(PS_CAST, "");
+  const bare = members ? plain.replace(/(?:\.[A-Za-z_]\w*)+$/, "") : plain;
+  const m = /^\$(?:\{([^}]+)\}|((?:[A-Za-z]+:)?[A-Za-z_][\w]*))$/.exec(bare);
+  if (!m) return null;
+  const name = (m[1] ?? m[2]).replace(/^(?:global|script|local|private):/i, "");
+  return name.includes(":") ? null : name.toLowerCase();
+}
+
+/** The variables a PowerShell string or word names. */
+function psVariablesIn(text) {
+  return [...text.matchAll(/\$(?:\{[^}]+\}|(?:[A-Za-z]+:)?[A-Za-z_]\w*)/g)].map((m) => psVariable(m[0])).filter((v) => v !== null);
+}
+
+/** The variable a PowerShell statement's head assigns ($s =, $s=, try { $s =, $s = [string], $s = [Net.WebClient]::new), or null. */
+function psAssignHead(stage) {
+  let words = stage.slice(stage.lastIndexOf("{") + 1);
+  if (words.length > 1 && /^\[[\w.[\]]+\](?:::new)?$/.test(words.at(-1))) words = words.slice(0, -1);
+  const head = words.length === 2 && /^\+?=$/.test(words[1]) ? words[0] : words.length === 1 ? /^(.*?)\+?=$/.exec(words[0])?.[1] : undefined;
+  return head ? psVariable(head) : null;
+}
+
+/**
+ * Whether a step runs code this command downloads, clones or unpacks
+ * (BUG-091): a file of that content run as a program (./install.sh,
+ * & .\i.ps1, cmd's i.bat) or as the script of a shell, an interpreter,
+ * PowerShell -File or source; or that content handed to a shell, an
+ * interpreter or Invoke-Expression on stdin or in a substitution. Nobody
+ * has read it when it runs.
+ * @returns {{ file: string }|{ stdin: true }|null} where the code it runs
+ *   came from: a fetched file, or fetched content on stdin or printed by
+ *   a substitution
+ */
+function runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs = false, replace } = {}) {
+  const { dialect } = ctx;
+  const fed = stdin.some(ctx.fetchedIn) ? { stdin: true } : null;
+  // The step runs what arrives on stdin: content this command fetched, or
+  // else each file on disk it comes from, noted for what an earlier call
+  // fetched (BUG-119: sh < install.sh, cat dl.txt | bash).
+  const stdinRun = () => {
+    if (fed) return fed;
+    for (const s of stdin) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
+    return null;
+  };
+  // A file this command did not fetch is noted, for what an earlier call
+  // fetched (BUG-096). /dev/stdin and its like are stdin.
+  const fetchedFile = (p) => {
+    if (!p) return null;
+    if (dialect === "bash" && STDIN_PATH.test(p)) return stdinRun();
+    const file = ctx.abs(dir, p);
+    if (ctx.marked(file)) return { file };
+    ctx.localRuns.push({ file, ran: words.join(" ") });
+    return null;
+  };
+  // What the substitutions that reach this step print, run by
+  // `bash -c "$(...)"` or eval: a fetched file they read is named, and a
+  // file on disk is noted for what an earlier call fetched.
+  const printed = () => {
+    const sources = ctx.substituted.flatMap((s) => s.sources);
+    const from = sources.find(ctx.fetchedIn);
+    if (from) return path.isAbsolute(from) ? { file: from } : { stdin: true };
+    // iex "$($s)": the variable is filled by now, not when the text was read.
+    const held = dialect === "powershell" ? ctx.substituted.map((s) => psVariable(s.text, { members: true })).find((v) => ctx.fetchedVars.has(v)) : undefined;
+    if (held) return { step: ctx.fetchedVars.get(held) };
+    for (const s of sources) if (path.isAbsolute(s)) ctx.localRuns.push({ file: s, ran: words.join(" ") });
+    return null;
+  };
+  const program = dialect === "powershell" && (words[0] === "&" || words[0] === ".") ? words[1] : words[0];
+  if (dialect === "cmd" || /[\\/]/.test(program ?? "")) {
+    const run = fetchedFile(program);
+    if (run) return run;
+  }
+  if (SHELLS.has(name)) {
+    const { script, startup, command } = shellOperands(args);
+    for (const file of startup) {
+      const run = fetchedFile(file);
+      if (run) return run;
+    }
+    // xargs hands its input to `bash -c` as the command text: appended, or
+    // in place of the replace string (xargs -I{} bash -c {}).
+    if (xargs && (command === "" || (replace !== undefined && command === replace))) return stdinRun();
+    if (command !== undefined) return UNSPELLED.bash.test(command) ? printed() : null;
+    return script ? fetchedFile(script) : stdinRun();
+  }
+  if (dialect !== "powershell" && (name === "source" || name === ".")) return operands[0] ? fetchedFile(operands[0]) : stdinRun();
+  if (INTERPRETERS.has(name)) {
+    const { preloads, maybe, script, module } = interpreterOperands(name, args);
+    for (const file of maybe) {
+      const run = fetchedFile(file);
+      if (run) return run;
+    }
+    for (const file of preloads) {
+      // ruby -r./x loads ./x.rb.
+      for (const candidate of name === "ruby" && !path.extname(file) ? [file, `${file}.rb`] : [file]) {
+        const run = /[\\/]/.test(candidate) ? fetchedFile(candidate) : null;
+        if (run) return run;
+      }
+    }
+    const inline = inlineCode(name, args);
+    // python -c "$(curl URL)": the whole program is what a substitution
+    // prints. One inside other code is data the code reads.
+    if (inline !== null) return /^\$(?:\{?\w+\}?)?(?:\s|$)/.test(inline.trim()) ? printed() : null;
+    if (module) {
+      const stem = module.replace(/\./g, "/");
+      return fetchedFile(`${stem}.py`) ?? fetchedFile(`${stem}/__main__.py`);
+    }
+    if (script === undefined && maybe.length > 0) return null; // the last of them is the script
+    return script === undefined || script === "-" ? stdinRun() : fetchedFile(script);
+  }
+  if (POWERSHELLS.has(name)) {
+    const k = args.findIndex((a) => /^[-/]f(?:i(?:le?)?)?$/i.test(a));
+    if (k >= 0) return args[k + 1] === "-" ? stdinRun() : fetchedFile(args[k + 1]);
+    // `-` as the script or the -Command text reads it from stdin (pwsh -,
+    // powershell -Command -).
+    if (args.includes("-")) return stdinRun();
+    // pwsh runs a bare first argument as its -File script; powershell.exe
+    // reads it as -Command text, which commandWrites() reads as a command.
+    const bare = name === "pwsh" ? powershellScript(args)?.positional : undefined;
+    return bare ? fetchedFile(bare) : null;
+  }
+  if (dialect === "powershell" && PS_EVALUATORS.has(name)) {
+    // iex $s, where a fetch filled $s earlier in the command.
+    const held = args.map((a) => psVariable(a, { members: true }));
+    const filled = [...held, ...args.flatMap(psVariablesIn)].find((v) => v !== null && ctx.fetchedVars.has(v));
+    if (filled) return { step: ctx.fetchedVars.get(filled) };
+    // $s = Get-Content f -Raw; iex $s: the files a variable was filled from.
+    for (const v of held) for (const file of ctx.fileVars.get(v) ?? []) ctx.localRuns.push({ file, ran: words.join(" ") });
+    // iex $(irm URL), iex "& { $(irm URL) } -x": what the subexpression prints.
+    if (args.some((a) => SUBEXPRESSION.test(a))) return printed() ?? stdinRun();
+    return stdinRun();
+  }
+  return name === "eval" && args.some((a) => UNSPELLED.bash.test(a)) ? printed() : null;
+}
+
+/**
+ * What a shell (sh, bash, zsh, dash, ksh) runs, by its options: -o, +o,
+ * -O and +O take a value (bash -o pipefail x.sh, also as the last letter
+ * of a cluster, -euo pipefail), and --rcfile and --init-file name a file
+ * the shell runs first.
+ * @returns {{ script?: string, startup: string[], command?: string }}
+ *   `script` is the script file, absent when the script comes on stdin
+ *   (no file, or -s); `command` is the -c text
+ */
+function shellOperands(args) {
+  const startup = [];
+  let stdin = false;
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--" || a === "-") return { script: stdin || a === "-" ? undefined : args[k + 1], startup };
+    const file = /^--(?:rcfile|init-file)(?:=(.*))?$/.exec(a);
+    if (file) {
+      startup.push(file[1] ?? args[++k] ?? "");
+      continue;
+    }
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(a)) return { startup, command: args[k + (args[k + 1] === "--" ? 2 : 1)] ?? "" };
+    if (/^[-+][a-zA-Z]*[oO]$/.test(a)) {
+      k++;
+      continue;
+    }
+    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) stdin = true;
+    if (/^[-+]/.test(a)) continue;
+    // bash -s reads its script from stdin, and the words after it are its arguments.
+    return { script: stdin ? undefined : a, startup };
+  }
+  return { startup };
+}
+
+// Interpreter options whose value is a file loaded before the script or
+// the inline code, and options that take a value of another kind.
+const INTERPRETER_PRELOADS = {
+  node: /^(?:-r|--require|--import|--loader|--experimental-loader|--test-global-setup)$/,
+  bun: /^(?:-r|--preload|--require|--import)$/,
+  deno: /^--(?:preload|import|require)$/,
+  ruby: /^-r$/,
+};
+const INTERPRETER_VALUES = {
+  python: /^(?:-[WX]|--check-hash-based-pycs)$/,
+  node: /^(?:-C|--(?:conditions|input-type|env-file|env-file-if-exists|title|disable-warning|unhandled-rejections|dns-result-order|inspect-port|watch-path|test-name-pattern|test-reporter|test-reporter-destination|max-http-header-size|redirect-warnings|diagnostic-dir|icu-data-dir|openssl-config))$/,
+  ruby: /^-[ICEX]$/,
+  perl: /^-I$/,
+  php: /^-[cdzSt]$/,
+};
+const INTERPRETER_FAMILY = { python3: "python", py: "python" };
+const SCRIPT_NAME = /\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php)$/i;
+
+/** Whether a word is a long option with no value stuck to it: the word after it may be its value. */
+function isUnknownLongOption(word) {
+  return /^--[A-Za-z][\w-]*$/.test(word);
+}
+
+/**
+ * What an interpreter runs, by its options: the files it preloads (node
+ * -r ./x.js -e 1), the module it runs (python -m x), and the script, the
+ * first word that is no option nor an option's value (python -W ignore
+ * x.py). Inline code (-e, -c) is read by inlineCode(). A word after a
+ * long option Guardian does not know is the option's value or the script
+ * (node --inspect x.js): named like a script it is taken for one, so what
+ * follows is data; else it goes in `maybe`, and the reading goes on.
+ * @returns {{ preloads: string[], maybe: string[], script?: string, module?: string }}
+ */
+function interpreterOperands(name, args) {
+  const family = INTERPRETER_FAMILY[name] ?? name;
+  // deno run x.js, bun run x.js: the subcommand comes before the script.
+  if ((family === "deno" || family === "bun") && args[0] === "run") return interpreterOperands(name, args.slice(1));
+  const preloads = [];
+  const maybe = [];
+  let open = false; // the word before is a long option Guardian does not know
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--") return { preloads, maybe, script: args[k + 1] };
+    if (a !== "-" && !a.startsWith("-") && open && !SCRIPT_NAME.test(a)) {
+      maybe.push(a);
+      open = false;
+      continue;
+    }
+    if (a === "-" || !a.startsWith("-")) return { preloads, maybe, script: a };
+    const eq = a.indexOf("=");
+    const option = a.startsWith("--") && eq > 0 ? a.slice(0, eq) : a;
+    const value = () => (option !== a ? a.slice(eq + 1) : args[++k] ?? "");
+    open = false;
+    if (family === "python" && /^-m./.test(a)) return { preloads, maybe, module: a.slice(2) };
+    if (family === "python" && a === "-m") return { preloads, maybe, module: args[k + 1] ?? "" };
+    if (family === "ruby" && /^-r./.test(a)) preloads.push(a.slice(2));
+    else if (family === "php" && a === "-f") return { preloads, maybe, script: args[k + 1] };
+    else if (INTERPRETER_PRELOADS[family]?.test(option)) preloads.push(value());
+    else if (INTERPRETER_VALUES[family]?.test(option)) value();
+    else open = isUnknownLongOption(a);
+  }
+  return { preloads, maybe };
+}
+
 /**
  * Records what one simple command writes.
  * @param {{ pipeIn: string[], reads: string[], scripts?: string[], piped?: { words: string[] }|null, expression?: boolean, xargs?: boolean }} input -
@@ -4985,9 +5964,45 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const stdin = [...input.pipeIn, ...input.reads];
   const scripts = input.scripts ?? [];
   let words = allWords.filter((w) => w !== "");
+  if (ctx.dialect === "powershell") {
+    if (/^\[.*\]\$/.test(words[0] ?? "")) words[0] = words[0].replace(PS_CAST, "");
+    // $s=irm URL, $s =irm URL and $s= irm URL are $s = irm URL (BUG-120).
+    const stuck = /^(\$(?:\{[^}]+\}|[\w:]+))(\+?=)(.*)$/s.exec(words[0] ?? "");
+    if (stuck && psVariable(stuck[1]) !== null) {
+      words = [stuck[1], stuck[2], ...(stuck[3] ? [stuck[3]] : []), ...words.slice(1)];
+    } else if (words.length > 1 && psVariable(words[0]) !== null) {
+      const op = /^(\+?=)(.+)$/s.exec(words[1]);
+      if (op) words = [words[0], op[1], op[2], ...words.slice(2)];
+    }
+    // $s = <pipeline>: PowerShell runs the pipeline and keeps what it gives
+    // in $s; a variable a fetch filled is remembered.
+    const psAssigned = words.length > 2 && /^\+?=$/.test(words[1]) ? psVariable(words[0]) : null;
+    if (psAssigned !== null) {
+      const result = commandWrites(words.slice(2), dir, ctx, input);
+      // $t = "& { $s } -y" holds what $s does.
+      const inString = words.length === 3 && /\s/.test(words[2]) ? psVariablesIn(words[2]).find((v) => ctx.fetchedVars.has(v)) : undefined;
+      if (inString) {
+        ctx.assign(psAssigned, [DOWNLOADED], ctx.fetchedVars.get(inString));
+        return result;
+      }
+      ctx.assign(psAssigned, result.out, result.fetchStep ?? words.join(" "));
+      return result;
+    }
+    // A string or a subexpression alone gives what is printed inside it: "$(irm URL)" | iex, $s = $(irm URL).
+    if (words.length === 1 && SUBEXPRESSION.test(words[0])) {
+      const out = ctx.substituted.flatMap((s) => s.sources).filter(ctx.fetchedIn);
+      if (out.length > 0) return { dir, out };
+    }
+    // A variable alone gives what it holds: $s | iex, iex ($s), $t = $s, $r.Content.
+    const held = words.length === 1 ? psVariable(words[0], { members: true }) : null;
+    if (held !== null && ctx.fetchedVars.has(held)) return { dir, out: [DOWNLOADED], fetchStep: ctx.fetchedVars.get(held) };
+    // $wc.DownloadString(URL) is a call, not a read of what $wc holds.
+    if (held !== null && ctx.fileVars.has(held) && !DOTNET_DOWNLOAD_RESULT.test(words[0])) return { dir, out: ctx.fileVars.get(held) };
+  }
   // A PowerShell script block is code the stage runs: each is read as a
-  // command of its own, with the stage's stdin (cost (c)).
-  if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w))) {
+  // command of its own, with the stage's stdin. A word with a
+  // space in it is a quoted string, whose braces open no block here.
+  if (ctx.dialect === "powershell" && words.some((w) => /[{}]/.test(w) && !/\s/.test(w))) {
     const commands = scriptBlockCommands(words);
     if (commands.length === 0) return { dir, out: stdin };
     if (commands.length > 1 || commands[0].length !== words.length) {
@@ -5007,8 +6022,10 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const value = assignment.slice(assignment.indexOf("=") + 1).replace(/^\|+\s*-?/, "");
     if (value.trim()) recurse(value, dir, "bash");
   };
+  const assigned = [];
   while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
     readValue(words[0]);
+    assigned.push(words[0]);
     words = words.slice(1);
   }
   // A wrapper (sudo, env, nice, timeout, xargs...) and its options come
@@ -5017,11 +6034,13 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const wrapped = unwrapped(words);
   words = wrapped.words;
   for (const assignment of wrapped.assignments) readValue(assignment);
+  ctx.switches.push(...hookSwitches(words, [...assigned, ...wrapped.assignments], ctx.dialect));
   const xargs = wrapped.xargs || Boolean(input.xargs);
+  const replace = wrapped.replace ?? input.replace;
   if (wrapped.moves.length > 0 || wrapped.commands.length > 0) {
     const where = wrapped.moves.reduce((from, to) => abs(from, to), dir);
     for (const command of wrapped.commands) recurse([command, ...words].join(" "), where, "bash");
-    return { dir, out: commandWrites(words, where, ctx, { ...input, xargs }).out };
+    return { dir, out: commandWrites(words, where, ctx, { ...input, xargs, replace }).out };
   }
   if (words.length === 0) return { dir, out: stdin };
   // uv run, uvx, poetry run and pipx run start another program in an
@@ -5037,6 +6056,13 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   // What this command unpacked, cloned or downloaded earlier, carried on
   // by this step (Lex decision P1). Read before the step's own writes.
   if (ctx.holding()) carriedOn(name, args, dir, ctx, { xargs, expression: Boolean(input.expression), scripts });
+  const fetched = pluginFetch(name, args);
+  if (fetched) ctx.plugins.push(fetched);
+  if (runsOwnerClear(name, args)) ctx.ownerClears.push(words.join(" "));
+  const child = childLaunch(name, args, dir, ctx);
+  if (child) ctx.launches.push({ command: words.join(" "), ...child });
+  const ranFrom = runsFetched(name, words, args, operands, dir, ctx, stdin, { xargs, replace });
+  if (ranFrom) ctx.runs.push({ ran: words.join(" "), from: ctx.fetchedBy(ranFrom) });
 
   // sed deletes and grep: what they write is computed (BUG-044). An empty
   // grep pattern is an argument too, and passes every line (re-probe 3, D1).
@@ -5064,7 +6090,13 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   const out = CONTENT_PASSERS.has(name) ? [...stdin, ...operands.filter(isFile).map((p) => abs(dir, p))] : stdin;
 
   if (["cd", "pushd", "chdir", "set-location", "sl", "push-location"].includes(name)) {
-    return { dir: operands[0] && operands[0] !== "-" ? abs(dir, operands[0]) : dir, out };
+    if (!operands[0] || operands[0] === "-") return { dir, out };
+    const to = abs(dir, operands[0]);
+    // A glob that names one folder on disk is that folder (cd ~/.claude/otlc-*/).
+    const folders = SOURCE_GLOB.test(operands[0])
+      ? (globMatches(to, { dots: ctx.dialect !== "bash" }) ?? []).filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory())
+      : [];
+    return { dir: folders.length === 1 ? folders[0] : to, out };
   }
   // $wc.DownloadString(URL) and (New-Object Net.WebClient).DownloadData(URL)
   // return what they fetch (re-probe 9, K2).
@@ -5143,18 +6175,18 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
   } else if (INTERPRETERS.has(name)) {
     // perl -i and ruby -i rewrite the files they are given. The letter is
     // also found in a value stuck to another option (ruby -rfileutils,
-    // perl -Mstrict), so the inline code is read either way (G7).
+    // perl -Mstrict), so the inline code is read either way.
     if ((name === "perl" || name === "ruby") && editsInPlace(args)) for (const p of operands) add(dir, p);
-    const inline = inlineCode(name, args);
+    const inline = inlineCode(name, args, { past: true });
     // With no script file the program comes from stdin, and is judged by
-    // its text like -c (re-probe 5, F5).
+    // its text like -c.
     const fromStdin = operands.length === 0 || operands[0] === "-";
     const code = [inline ?? "", fromStdin ? scripts.join("\n") : ""].filter((part) => part !== "").join("\n");
     const writes = INLINE_WRITE_CALLS.some((re) => re.test(code));
     for (const p of pathLikeWords(code)) {
       if (!ROOT_WORD.test(p) && (writes || namesGuardFile(abs(dir, p)))) add(dir, p);
     }
-    for (const dest of archiveDestinations(args, code)) add(dir, dest, [DOWNLOADED]);
+    for (const dest of archiveDestinations(args, code)) ctx.unpack(dir, dest);
   } else if (COPY_COMMANDS.has(name)) {
     const valued = new Set(COPY_VALUE_OPTIONS[name] ?? []);
     // A valued long option may be cut short (install --own root; H9).
@@ -5183,13 +6215,20 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const dest = target ?? paths[paths.length - 1];
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
-    const intoDir = target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
-      || Boolean(dest && statSync(abs(dir, dest), { throwIfNoEntry: false })?.isDirectory());
+    // -T takes the destination as the copy itself, a folder or not. It can
+    // be another option's value in ways this does not read (cp -fS -T), so
+    // it counts only in an earlier call, where a misreading loses a mark
+    // and never hides a write from the command being judged.
+    const options = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+    const exact = ctx.history && cut && options.some((a, k) => !takesNext(options[k - 1]) &&
+      (/^-[A-RU-Za-fh-ln-np-su-z]*T/.test(a) || longOption(a, "--no-target-directory")));
+    const intoDir = !exact && (target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
+      || Boolean(dest && landsInside(ctx, dir, dest, sources[0])));
     const recursive = name === "mv" || args.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive" || a === "--archive" ||
       (cut && (longOption(a, "--recursive") || longOption(a, "--archive"))));
     // A symbolic link keeps its source as spelled, and a relative one is
     // resolved from the link's folder, not the shell's: `ln -s
-    // ../../notes/x.md .claude/agents/a.md` reaches notes/x.md (H9). The
+    // ../../notes/x.md .claude/agents/a.md` reaches notes/x.md. The
     // source is read from both folders, since -r and a cluster that
     // only looks like -s leave it at the shell's. A link to a folder
     // makes every file under it reachable.
@@ -5294,7 +6333,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     else if (operands[2]) add(dir, operands[2]);
   } else if (TEMPLATE_CLONERS.has(name)) {
     // degit REPO [DIR] fills DIR, or the working folder, as a clone does (K1).
-    if (operands.length > 0) add(dir, operands[1] ?? ".", [DOWNLOADED]);
+    if (operands.length > 0) ctx.unpack(dir, operands[1] ?? ".");
   } else if (name === "gh" && operands[0] === "repo" && operands[1] === "clone") {
     // gh repo clone REPO [DIR] [-- git clone flags]
     const own = args.slice(args.indexOf("clone") + 1);
@@ -5344,16 +6383,38 @@ function startedWrites(program, args, dir, ctx, input) {
 const COMMAND_STRING = /[\s;&|<>(){}]/;
 
 /**
+ * A PowerShell word with the braces of a script block stuck to it taken
+ * apart: {irm is "{" and "irm", x.ps1} is "x.ps1" and "}". ${name} and
+ * @{...} stay whole, and so does a quoted string, `raw` being the word as
+ * the command spells it.
+ */
+function bracesApart(word, raw) {
+  const quoted = /^(['"])[\s\S]*\1(\}+)$/.exec(raw);
+  if (quoted) return [word.slice(0, -quoted[2].length), ...quoted[2]];
+  if (/^['"]/.test(raw) || !/[{}]/.test(word)) return [word];
+  const open = /^([.&]?\{)(?=[^{}])/.exec(word)?.[1] ?? "";
+  let rest = word.slice(open.length);
+  const count = (c) => rest.split(c).length - 1;
+  const closing = Math.min(Math.max(count("}") - count("{"), 0), /\}*$/.exec(rest)[0].length);
+  rest = rest.slice(0, rest.length - closing);
+  return [open, rest, ...Array(closing).fill("}")].filter((part) => part !== "");
+}
+
+/**
  * A PowerShell stage's words as the commands they hold: the stage's own,
  * and one for each script block, which is code the cmdlet runs
  * (ForEach-Object { Copy-Item a b }, try { ... } finally { ... }, -split
- * { ... }; re-probe 7, cost (c)). A brace stuck to a word splits it
+ * { ... }). A brace stuck to a word splits it
  * (%{Copy-Item); ${name} is a variable and stays whole.
  * @returns {string[][]}
  */
 function scriptBlockCommands(words) {
   const commands = [[]];
   for (const word of words) {
+    if (/\s/.test(word)) {
+      commands.at(-1).push(word);
+      continue;
+    }
     let piece = "";
     for (const [part] of word.matchAll(/\$\{[^}]*\}|[{}]|[^{}$]+|\$/g)) {
       if (part !== "{" && part !== "}") piece += part;
@@ -5398,7 +6459,7 @@ function gitWrites(args, dir, ctx) {
     if (command.trim()) ctx.recurse(command, cwd, "bash");
   };
   while (i < args.length && args[i].startsWith("-")) {
-    if (args[i] === "-C") cwd = path.resolve(cwd, args[i + 1] ?? ".");
+    if (args[i] === "-C") cwd = ctx.abs(cwd, args[i + 1] ?? ".");
     const setting = args[i] === "-c" ? args[i + 1] : /^-c./.test(args[i]) ? args[i].slice(2) : null;
     if (setting?.includes("=")) readValue(setting.slice(setting.indexOf("=") + 1));
     i += ["-C", "-c", "--git-dir", "--work-tree"].includes(args[i]) ? 2 : 1;
@@ -5484,7 +6545,7 @@ function tarWrites(args, dir, ctx) {
     }
   }
   if (!extract) return;
-  if (members.length === 0) ctx.add(dir, into, [DOWNLOADED]);
+  if (members.length === 0) ctx.unpack(dir, into);
   for (const m of members) ctx.add(dir, `${into}/${m}`, [DOWNLOADED]);
 }
 
@@ -5512,7 +6573,7 @@ function unzipWrites(args, dir, ctx) {
     else if (!excluding) members.push(a);
   }
   if (archive === null) return;
-  if (members.length === 0) ctx.add(dir, into, [DOWNLOADED]);
+  if (members.length === 0) ctx.unpack(dir, into);
   for (const m of members) ctx.add(dir, `${into}/${m}`, [DOWNLOADED]);
 }
 
@@ -5537,7 +6598,7 @@ function sevenZipWrites(args, dir, ctx) {
     if (m[1]) into.push(archiveFolder(m[1]));
     else into.push(".", archiveFolder(args[k + 1] ?? "."));
   }
-  for (const folder of into.length ? into : ["."]) ctx.add(dir, folder, [DOWNLOADED]);
+  for (const folder of into.length ? into : ["."]) ctx.unpack(dir, folder);
 }
 
 // ---------------------------------------------------------------------------
@@ -5777,7 +6838,7 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
     const sources = psPaths(args, name, ["path", "literalpath"], 0);
     const dest = psPaths(args, name, ["destination"], 1)[0];
     if (dest) {
-      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || Boolean(statSync(abs(dir, dest), { throwIfNoEntry: false })?.isDirectory());
+      const intoDir = sources.length > 1 || /[\\/]$/.test(dest) || landsInside(ctx, dir, dest, sources[0]);
       const recursive = PS_MOVERS.has(name) || named.has("recurse");
       for (const src of sources) {
         const gone = PS_MOVERS.has(name) ? missingMoveSource(ctx, dir, src) : null;
@@ -5791,7 +6852,7 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
   } else if (name === "expand-archive") {
     // What the archive holds lands in -DestinationPath, the working
     // folder by default, as with unzip (re-probe 4, E7), unread (L1).
-    add(dir, archiveFolder(psPaths(args, name, ["destinationpath"], 1)[0] ?? "."), [DOWNLOADED]);
+    ctx.unpack(dir, archiveFolder(psPaths(args, name, ["destinationpath"], 1)[0] ?? "."));
   } else if (PS_RENAMERS.has(name)) {
     const [target] = psPaths(args, name, ["path", "literalpath"], 0);
     const [newName] = psPaths(args, name, ["newname"], 1);
@@ -5817,7 +6878,8 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
  * The host takes any prefix of an option name (-enc, -EncodedC, -nop,
  * -exec), so options are read by prefix; a prefix shared by an option that
  * runs code and one that does not is read as the one that runs code.
- * @returns {{ text: string, encoded: boolean } | null}
+ * @returns {{ text: string, encoded: boolean, positional?: string } | null}
+ *   `positional` is the bare word, when the text starts with one
  */
 const PS_HOST_VALUE_OPTIONS = ["executionpolicy", "windowstyle", "inputformat", "outputformat", "configurationname", "configurationfile",
   "workingdirectory", "settingsfile", "custompipename", "version", "psconsolefile", "encodedarguments"];
@@ -5830,7 +6892,9 @@ function powershellScript(args) {
   const prefixOf = (word, option, min = 1) => word.length >= min && option.startsWith(word);
   for (let k = 0; k < args.length; k++) {
     const a = args[k].toLowerCase();
-    if (!PS_HOST_OPTION.test(a)) return { text: args.slice(k).join(" "), encoded: false };
+    // A bare word: powershell.exe reads it and the rest as -Command text,
+    // pwsh as the -File script (`positional`).
+    if (!PS_HOST_OPTION.test(a)) return { text: args.slice(k).join(" "), encoded: false, positional: args[k] };
     const opt = a.replace(PS_HOST_OPTION, "");
     if (["cwa", "commandwithargs"].includes(opt) || prefixOf(opt, "command")) return { text: args.slice(k + 1).join(" "), encoded: false };
     if (opt === "ec" || prefixOf(opt, "encodedcommand")) {
@@ -6014,9 +7078,17 @@ const DEFAULT_HOOK_TIMEOUT_S = 60; // Claude Code's default for command hooks
 // on Guardian's entry is a weakening (re-probe 2, S2).
 const JUDGED_HOOK_FIELDS = new Set(["type", "command", "timeout"]);
 
+// What Claude Code does with the call when the hook crashes or times out,
+// weakest first. Unset, it refuses the call only on Windows without Git
+// Bash. Judged on PreToolUse alone: "block" on another event can stop more
+// than Guardian means it to (every prompt, on UserPromptSubmit), so there
+// it is a field like any other (BUG-144).
+const ON_FAILURE = ["continue", undefined, "block"];
+const failureRank = (event, h) => (event === "PreToolUse" ? ON_FAILURE.indexOf(h.onFailure) : 0);
+
 /** The entry's other fields, as one comparable string ("" when none). */
-function hookExtras(h) {
-  const extra = Object.keys(h).filter((k) => !JUDGED_HOOK_FIELDS.has(k)).sort();
+function hookExtras(event, h) {
+  const extra = Object.keys(h).filter((k) => !JUDGED_HOOK_FIELDS.has(k) && !(k === "onFailure" && event === "PreToolUse")).sort();
   return extra.length === 0 ? "" : JSON.stringify(extra.map((k) => [k, h[k]]));
 }
 
@@ -6027,7 +7099,7 @@ function hookExtras(h) {
 const GUARDIAN_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "WebFetch", "WebSearch",
   "mcp__firecrawl__firecrawl_scrape", "mcp__exa__web_search_exa", "mcp__claude-in-chrome__get_page_text",
   "mcp__chrome-devtools__take_snapshot", "mcp__playwright__browser_snapshot", "mcp__car-browser__browser_snapshot",
-  "mcp__context7__query-docs"];
+  "mcp__context7__query-docs", "user_settings", "project_settings", "local_settings", "startup"];
 // Claude Code reads a matcher of only these characters as a list of exact
 // names separated by | or , (spaces allowed); anything else is an
 // unanchored JavaScript regex. "*" and "" match every tool.
@@ -6074,12 +7146,16 @@ function hookIdentity(command, root) {
 }
 
 /**
- * @returns {Map<string, { timeout: number, anchored: boolean, extras: Set<string> }>}
- *   "event \0 tool \0 hook" -> the lowest timeout and the extra fields
- *   (hookExtras()) of all its registrations. Claude Code runs one copy of
+ * @returns {Map<string, { timeout: number, onFailure: number, anchored: boolean, extras: Set<string> }>}
+ *   "event \0 tool \0 hook" -> the lowest timeout, the weakest onFailure
+ *   (failureRank()) and the extra fields (hookExtras()) of all its registrations. Claude Code runs one copy of
  *   an identical command, and it may be either one, so the weakest
  *   registration is what counts (re-probe 3, D4).
  */
+// Claude Code ignores a matcher on these events: every registration runs.
+const MATCHERLESS_EVENTS = new Set(["UserPromptSubmit"]);
+const ANY_TOOL = "";
+
 function hookCoverage(settings, root, tools) {
   const coverage = new Map();
   const hooks = settings?.hooks && typeof settings.hooks === "object" ? settings.hooks : {};
@@ -6090,13 +7166,15 @@ function hookCoverage(settings, root, tools) {
         if (typeof h?.command !== "string" || (h.type !== undefined && h.type !== "command")) continue;
         const timeout = typeof h.timeout === "number" ? h.timeout : DEFAULT_HOOK_TIMEOUT_S;
         const { id, anchored } = hookIdentity(h.command, root);
-        const extras = hookExtras(h);
-        for (const tool of tools) {
-          if (!matcherCovers(block.matcher, tool)) continue;
+        const extras = hookExtras(event, h);
+        const matchless = MATCHERLESS_EVENTS.has(event);
+        for (const tool of matchless ? [ANY_TOOL] : tools) {
+          if (!matchless && !matcherCovers(block.matcher, tool)) continue;
           const key = `${event}\u0000${tool}\u0000${id}`;
           const seen = coverage.get(key);
           coverage.set(key, {
             timeout: Math.min(seen?.timeout ?? Infinity, timeout),
+            onFailure: Math.min(seen?.onFailure ?? Infinity, failureRank(event, h)),
             anchored: Boolean(seen?.anchored) || anchored,
             extras: new Set([...(seen?.extras ?? []), extras]),
           });
@@ -6174,6 +7252,25 @@ function mcpPosture(...layers) {
   return posture;
 }
 
+/**
+ * The plugins the settings enable and the marketplaces they add (BUG-090),
+ * settings.local.json overriding settings.json key by key as Claude Code
+ * layers them. A plugin counts as enabled for any value but false, so a
+ * value of an unexpected type is judged, not skipped.
+ * @returns {{ plugins: Set<string>, marketplaces: Map<string, string> }} marketplaces: name -> canonical entry
+ */
+function pluginPosture(...layers) {
+  const enabled = new Map();
+  const marketplaces = new Map();
+  const entries = (value) => (value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : []);
+  for (const settings of layers) {
+    if (!settings) continue;
+    for (const [key, value] of entries(settings.enabledPlugins)) enabled.set(key, value !== false);
+    for (const [name, entry] of entries(settings.extraKnownMarketplaces)) marketplaces.set(name, canonicalJson(entry));
+  }
+  return { plugins: new Set([...enabled].filter(([, on]) => on).map(([key]) => key)), marketplaces };
+}
+
 /** Guardian's standing across settings.json and settings.local.json together. */
 function guardianPosture(projectText, localText, root, tools) {
   const project = parseSettings(projectText);
@@ -6183,6 +7280,7 @@ function guardianPosture(projectText, localText, root, tools) {
     const seen = coverage.get(key);
     coverage.set(key, {
       timeout: Math.min(seen?.timeout ?? Infinity, entry.timeout),
+      onFailure: Math.min(seen?.onFailure ?? Infinity, entry.onFailure),
       anchored: Boolean(seen?.anchored) || entry.anchored,
       extras: new Set([...(seen?.extras ?? []), ...entry.extras]),
     });
@@ -6193,6 +7291,7 @@ function guardianPosture(projectText, localText, root, tools) {
     coverage,
     commands:        settingsCommands(local, root, settingsCommands(project, root, new Map())),
     mcp:             mcpPosture(project, local),
+    plugins:         pluginPosture(project, local),
     disableAllHooks: project?.disableAllHooks === true || local?.disableAllHooks === true,
     // Claude Code passes env to every hook it runs: NODE_OPTIONS can preload
     // a script that exits 0, CLAUDE_PROJECT_DIR moves the root. Guardian
@@ -6285,13 +7384,26 @@ function settingsWeakening(absPath, after) {
   for (const [key, name] of now.mcp.servers) {
     if (!was.mcp.servers.has(key)) reasons.push(`mcpServers "${safeEcho(name, 40)}" is added or changed: a server is a command Claude Code runs, which Guardian cannot judge`);
   }
+  const plugins = [...now.plugins.plugins].filter((key) => !was.plugins.plugins.has(key));
+  if (plugins.length > 0) {
+    reasons.push(`enabledPlugins turns on ${plugins.map((k) => `"${safeEcho(k, 60)}"`).join(", ")}: a plugin's skills, commands, hooks and MCP servers then load in every session that reads this file, and Guardian has not checked them`);
+  }
+  for (const [name, entry] of now.plugins.marketplaces) {
+    if (was.plugins.marketplaces.get(name) !== entry) {
+      reasons.push(`extraKnownMarketplaces "${safeEcho(name, 40)}" is added or its source changed: Claude Code then offers and installs plugins from it, code Guardian has not checked`);
+    }
+  }
   if (now.env !== was.env) reasons.push("the env block changes, and every hook Claude Code runs gets those variables (NODE_OPTIONS can preload code into the hook)");
   for (const key of guarded) {
     const [event, tool] = key.split("\u0000");
+    const on = tool === ANY_TOOL ? event : `${event} ${tool}`;
     const need = was.coverage.get(key);
     const kept = now.coverage.get(key);
-    if (!kept) reasons.push(`Guardian hook no longer runs on ${event} ${tool} (removed, or its matcher or command changed)`);
-    else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${event} ${tool} lowered from ${need.timeout} s to ${kept.timeout} s`);
+    if (!kept) reasons.push(`Guardian hook no longer runs on ${on} (removed, or its matcher or command changed)`);
+    else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${on} lowered from ${need.timeout} s to ${kept.timeout} s`);
+    else if (kept.onFailure < need.onFailure) {
+      reasons.push(`Guardian hook entry on ${event} has a weaker "onFailure" than before ("block" is the strongest), so a call can run unread when the hook crashes or times out`);
+    }
     else if (need.anchored && !kept.anchored) {
       reasons.push(`Guardian hook command on ${event} now depends on the session's directory (a relative path stops working after a cd)`);
     } else {
@@ -6377,7 +7489,7 @@ function emitVerdict(findings) {
 // What `git checkout` and `git restore` may name while the hook cannot
 // judge: the files it runs from and loads, and the folder of the scanner.
 const REPAIRABLE = [...GUARDIAN_HOOK_FILES.map((f) => path.join(".claude", "hooks", f)), GUARDIAN_SCANNER_FILE, GUARDIAN_SCANNER_PACKAGE,
-  GUARDIAN_SETTINGS_READER, "security"];
+  GUARDIAN_SETTINGS_READER, GUARDIAN_PLUGIN_CLEARANCE, "security"];
 
 /**
  * Whether a shell command is one of the repairs that stay open while the
@@ -6420,11 +7532,318 @@ function repairsGuardian(command, dialect, cwd, root) {
 }
 
 // ---------------------------------------------------------------------------
+// EARLIER TOOL CALLS (BUG-096)
+// ---------------------------------------------------------------------------
+// A download in one tool call and a run in the next are two commands that
+// are each harmless alone. What earlier calls fetched is learned from the
+// transcript Claude Code writes of the session, never from a record the
+// agent could keep or change: its Bash and PowerShell calls are read
+// again in order, through shellWriteTargets().
+
+const REPLAYED_TOOLS = new Map([["Bash", "bash"], ["PowerShell", "powershell"]]);
+const TRANSCRIPT_CHUNK = 1 << 20;
+// Session transcripts: <config>/projects/<project>/<session>.jsonl, and a
+// subagent's in <session>/subagents/. Memory notes sit beside them.
+const TRANSCRIPTS_DIR = path.join(CLAUDE_CONFIG_DIR, "projects");
+// Installed plugins (cache/), and Claude Code's records of them and of
+// marketplaces: what loads in every session, with no settings change.
+const PLUGINS_DIR = path.join(CLAUDE_CONFIG_DIR, "plugins");
+
+/** The files of a session's transcript: the main session's, then each subagent's. */
+function sessionTranscripts(transcriptPath) {
+  const file = path.resolve(transcriptPath);
+  const main = path.basename(path.dirname(file)) === "subagents" ? `${path.dirname(path.dirname(file))}.jsonl` : file;
+  const folder = path.join(main.replace(/\.jsonl$/i, ""), "subagents");
+  let names = [];
+  try {
+    names = readdirSync(folder).filter((n) => /\.jsonl$/i.test(n));
+  } catch (err) {
+    if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") throw err;
+  }
+  return [main, ...names.map((n) => path.join(folder, n))];
+}
+
+/**
+ * Calls visit with each line of a file that holds `needle`. The file is
+ * read in chunks and searched as bytes, and only those lines are decoded,
+ * so a transcript of hundreds of megabytes is never held or decoded whole.
+ */
+function linesHolding(file, needle, visit) {
+  const pattern = Buffer.from(needle, "utf8");
+  const fd = openSync(file, "r");
+  try {
+    const chunk = Buffer.alloc(TRANSCRIPT_CHUNK);
+    let head = []; // the start of a line that runs past the chunks read so far
+    const finish = (parts) => {
+      const line = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      if (line.includes(pattern)) visit(line.toString("utf8"));
+    };
+    let n;
+    while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      const buf = chunk.subarray(0, n);
+      const first = buf.indexOf(0x0a);
+      if (first < 0) {
+        head.push(Buffer.from(buf));
+        continue;
+      }
+      finish([...head, buf.subarray(0, first)]);
+      const last = buf.lastIndexOf(0x0a);
+      for (let at = buf.indexOf(pattern, first + 1); at >= 0 && at < last; at = buf.indexOf(pattern, at)) {
+        const start = buf.lastIndexOf(0x0a, at) + 1;
+        const end = buf.indexOf(0x0a, at);
+        visit(buf.toString("utf8", start, end));
+        at = end;
+      }
+      head = [Buffer.from(buf.subarray(last + 1))];
+    }
+    finish(head.length > 0 ? head : [Buffer.alloc(0)]);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// How a failed result starts when the call never ran: a hook, a permission
+// rule or the user refused it, or its input was not valid. A command that
+// ran and failed starts with "Exit code". One stopped or cancelled on the
+// way opens as a refusal does and may have run in part.
+const NEVER_RAN = /^(?:PreToolUse:|Permission to use |The user doesn't want to |<tool_use_error>)(?![\s\S]*(?:stopped while running|may have run|cancelled))/i;
+
+/** The text of a tool result, whose content is a string or a list of blocks. */
+function resultText(content) {
+  if (typeof content === "string") return content;
+  return Array.isArray(content) ? content.map((part) => part?.text ?? "").join("") : "";
+}
+
+/**
+ * The Bash, PowerShell and Write calls the session made before this one,
+ * the main session's and its subagents', in the order they were made. One
+ * assistant line holds each tool_use; Claude Code repeats some of them in
+ * other lines, so they are kept once by id. A call that never ran is left
+ * out, and so is a Write that failed.
+ * @returns {Array<{ command?: string, dialect?: string, file?: string, cwd: string, at: string, failed: boolean }>|null}
+ *   `file` is what a Write wrote; null when a transcript file cannot be read
+ */
+function earlierCalls(transcriptPath, currentId, defaultCwd) {
+  const calls = new Map();
+  const failures = new Map(); // tool_use id -> whether the call ran at all
+  let order = 0;
+  try {
+    for (const file of sessionTranscripts(transcriptPath)) {
+      linesHolding(file, '"tool_use"', (line) => {
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return; // a line still being written
+        }
+        if (entry?.type !== "assistant" || !Array.isArray(entry.message?.content)) return;
+        for (const block of entry.message.content) {
+          const dialect = REPLAYED_TOOLS.get(block?.name);
+          const shell = dialect && typeof block.input?.command === "string";
+          const written = block?.name === "Write" && typeof block.input?.file_path === "string";
+          if (block?.type !== "tool_use" || (!shell && !written)) continue;
+          const id = typeof block.id === "string" ? block.id : `#${order}`;
+          if (id === currentId || calls.has(id)) continue;
+          calls.set(id, {
+            ...(shell ? { command: block.input.command, dialect } : { file: block.input.file_path }),
+            cwd: typeof entry.cwd === "string" && entry.cwd ? entry.cwd : defaultCwd,
+            at: typeof entry.timestamp === "string" ? entry.timestamp : "", order: order++,
+          });
+        }
+      });
+      linesHolding(file, '"is_error":true', (line) => {
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (entry?.type !== "user" || !Array.isArray(entry.message?.content)) return;
+        for (const block of entry.message.content) {
+          if (block?.type === "tool_result" && block.is_error === true) failures.set(block.tool_use_id, !NEVER_RAN.test(resultText(block.content)));
+        }
+      });
+    }
+  } catch (err) {
+    process.stderr.write(`${TAG} could not read the session transcript (${err?.message ?? "unknown"}).\n`);
+    return null;
+  }
+  return [...calls]
+    .filter(([id, call]) => failures.get(id) !== false && !(call.file && failures.has(id)))
+    .map(([id, call]) => ({ ...call, failed: failures.has(id) }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
+}
+
+// How much older than a download a file's last change must be to show the
+// download did not write it: the transcript and the disk keep time apart.
+const MARK_SLACK_MS = 2000;
+
+/** When a file last changed, content or name, or NaN. A program that unpacks a file can set its mtime back, not this. */
+function changedAt(file) {
+  try {
+    return statSync(file).ctimeMs;
+  } catch {
+    return NaN;
+  }
+}
+
+/** Records that call number `call` put fetched content at a path; `since` is when that content was fetched, NaN when not known. */
+function mark(marks, key, call, since) {
+  marks.inbound.add(key);
+  marks.times.set(key, [...(marks.times.get(key) ?? []), { call, since }]);
+}
+
+/**
+ * When the newest content an earlier call fetched into a file, or into a
+ * folder holding it, was fetched: NaN when that is not known, null when
+ * the file holds none. It holds none when the agent wrote it out in full
+ * since, or when it has not changed since before the fetch.
+ */
+function fetchedInto(marks, file) {
+  const f = foldPath(file);
+  const own = marks.own.get(f) ?? -1;
+  let changed;
+  let newest = null;
+  for (const [key, times] of marks.times) {
+    if (f !== key && !f.startsWith(`${key.replace(/\/$/, "")}/`)) continue;
+    for (const { call, since } of times) {
+      if (call < own) continue;
+      changed ??= changedAt(file);
+      if (changed < since - MARK_SLACK_MS) continue;
+      newest = newest === null ? since : Math.max(newest, since); // NaN stays NaN
+    }
+  }
+  return newest;
+}
+
+/** When content was first fetched into a file or a folder holding it; NaN when that is not known. */
+function firstFetchedInto(marks, file) {
+  const f = foldPath(file);
+  const all = [...marks.times].filter(([key]) => f === key || f.startsWith(`${key.replace(/\/$/, "")}/`)).flatMap(([, times]) => times.map((t) => t.since));
+  return Math.min(...all);
+}
+
+/**
+ * Marks each target a command wrote from a marked file, so a mark follows
+ * the content from call to call (curl -so dl.txt URL, then mv dl.txt
+ * install.sh). A target keeps the step that fetched its source.
+ * @param {Map<string, { sources: Set<string> }>} targets - from shellWriteTargets()
+ * @param {Array} filters - the found.filters its "filter:N" sources name
+ * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number>, filled: Map<string, string> }} marks
+ * @param {number} call - the command's number; Infinity for the one being
+ *   judged, whose targets are not on disk as it leaves them
+ */
+function carryMarks(targets, filters, marks, call = Infinity) {
+  // A source is a file, a patch file ("patch:"), a filter of files
+  // ("filter:N"), or a file the command could not read ("unjudged:"):
+  // a moved file is gone from disk when an earlier call is read again.
+  const markedSource = (s) => {
+    if (s.startsWith("filter:")) return (filters[Number(s.slice(7))]?.inputs ?? []).map(markedSource).find(Boolean) ?? null;
+    const file = s.replace(/^(?:patch:|unjudged:)/, "");
+    return path.isAbsolute(file) && fetchedInto(marks, file) !== null ? file : null;
+  };
+  const carried = [];
+  for (const [target, entry] of targets) {
+    const from = [...entry.sources].map(markedSource).find(Boolean);
+    const filled = from && marks.filled.get(foldPath(from));
+    if (filled) marks.filled.set(foldPath(target), filled);
+    if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from), call === Infinity ? NaN : fetchedInto(marks, from)]);
+  }
+  for (const [key, step, since] of carried) {
+    mark(marks, key, call, since);
+    if (step && !marks.fetchOf.has(key)) marks.fetchOf.set(key, step);
+  }
+}
+
+/**
+ * What the earlier calls downloaded, cloned or unpacked, each path by the
+ * step that fetched it and by when; and, in `own`, each file the agent
+ * wrote out in full, by the number of the last call that did.
+ */
+function earlierFetches(calls, root) {
+  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map(), filled: new Map() };
+  for (const [k, { command, dialect, file, cwd, at, failed }] of calls.entries()) {
+    if (file) {
+      marks.own.set(foldPath(path.resolve(cwd, file).replace(/\\/g, "/")), k);
+      continue;
+    }
+    // A source this same call fetches has no mark yet.
+    const fetchedAt = (source) => Math.min(firstFetchedInto(marks, source), Date.parse(at));
+    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf, filled: marks.filled };
+    const targets = shellWriteTargets(command, cwd, 0, dialect, found);
+    if (!failed) for (const key of found.spelled) marks.own.set(key, k);
+    for (const [target, entry] of targets) if (entry.sources.has(DOWNLOADED)) mark(marks, foldPath(target), k, Date.parse(at));
+    carryMarks(targets, found.filters, marks, k);
+  }
+  return marks;
+}
+
+/** What git prints for a command on one file, or null when it fails. A repository's own fsmonitor program is not run. */
+function gitOn(file, args) {
+  const r = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", path.dirname(file), ...args], { encoding: "utf8", shell: false, timeout: 5000, windowsHide: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** Whether git has a file committed as it is: tracked, not ignored, unchanged against the index and HEAD. */
+function committedAsIs(file) {
+  return gitOn(file, ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", path.basename(file)]) === "";
+}
+
+/**
+ * Whether a file is as it was committed before a time, in a repository
+ * that was there before `first`, the first fetch into its folder: git put
+ * back what a download replaced. A clone brings a repository of its own,
+ * made after it started, and a later fetch into it does not change that.
+ */
+function committedBefore(file, time, first) {
+  if (Number.isNaN(time) || Number.isNaN(first) || !committedAsIs(file)) return false;
+  const committed = Number(gitOn(file, ["log", "-1", "--format=%ct", "--", path.basename(file)]) || NaN) * 1000;
+  const top = gitOn(file, ["rev-parse", "--show-toplevel"]);
+  try {
+    const made = statSync(path.join(top ?? "", ".git")).birthtimeMs;
+    return made > 0 && made < first && committed < time;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a write there can change or remove a session transcript: a .jsonl file under the projects folder, or a folder holding them. */
+function touchesTranscripts(target) {
+  const t = watchKey(target);
+  const projects = watchKey(TRANSCRIPTS_DIR);
+  if (projects === t || projects.startsWith(`${t.replace(/\/$/, "")}/`)) return true;
+  if (!t.startsWith(`${projects}/`)) return false;
+  if (t.endsWith(".jsonl")) return true;
+  if (t.slice(projects.length + 1).split("/").includes("memory")) return false;
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a write there can change the plugins folder: a path in it, the folder itself, or a folder holding it. */
+function touchesPlugins(target) {
+  const t = watchKey(target).replace(/\/$/, "");
+  const plugins = watchKey(PLUGINS_DIR);
+  return t === plugins || t.startsWith(`${plugins}/`) || plugins.startsWith(`${t}/`);
+}
+
+/** Whether a path is a file on disk. */
+function isFileOnDisk(file) {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // STDIN READER + MAIN
 // ---------------------------------------------------------------------------
 
 let input = "";
-const stdinTimeout = setTimeout(() => failOpenLoudly("no input on stdin after 5 s"), 5000);
+const stdinTimeout = setTimeout(() => failLoudly("no input on stdin after 5 s"), 5000);
 
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
@@ -6435,9 +7854,11 @@ process.stdin.on("end", () => {
   const record = (decision, reason) => {
     if (!findings.some((f) => f.reason === reason)) findings.push({ decision, reason });
   };
+  let noPrompts = false;
 
   try {
     const data      = JSON.parse(input);
+    noPrompts       = data.permission_mode === "bypassPermissions";
     const toolName  = data.tool_name;
     const toolInput = data.tool_input && typeof data.tool_input === "object" ? data.tool_input : {};
 
@@ -6458,7 +7879,7 @@ process.stdin.on("end", () => {
     if (cannotJudge) {
       const repair = write.kind === "bash" &&
         repairsGuardian(write.content, write.dialect, (typeof data.cwd === "string" && data.cwd) || projectRoot, projectRoot);
-      if (repair) failOpenLoudly(`${cannotJudge}. This command repairs Guardian's files, so it is let through`);
+      if (repair) letRepairThrough(cannotJudge);
       process.stderr.write(`${TAG} injection-guard-hook cannot run: ${cannotJudge}. Guardian cannot scan this tool call, ` +
         `so it is blocked. Repair Guardian first: run "guardian update" (or "guardian init") in the project, or restore the ` +
         `file from git with "git checkout -- <file>" or "git restore -- <file>". Those commands are let through. Everything ` +
@@ -6476,7 +7897,6 @@ process.stdin.on("end", () => {
     // has switched confirmation prompts off, so there is nobody to ask and
     // the documented behavior of "ask" there is not something this hook
     // should lean on. Anything that would have asked is denied instead.
-    const noPrompts    = data.permission_mode === "bypassPermissions";
     const confirmOrDeny = noPrompts ? "deny" : "ask";
     const bypassNote    = noPrompts
       ? " Denied because this session runs with permission prompts bypassed; make this change by hand or leave bypass mode."
@@ -6548,13 +7968,16 @@ process.stdin.on("end", () => {
       path.join(projectRoot, GUARDIAN_SCANNER_FILE),
       path.join(projectRoot, GUARDIAN_SCANNER_PACKAGE),
       path.join(projectRoot, GUARDIAN_SETTINGS_READER),
+      path.join(projectRoot, GUARDIAN_PLUGIN_CLEARANCE),
+      ...CLEARANCE_FILES,
       hookPath,
       ...GUARDIAN_HOOK_FILES.map((f) => path.join(__dirname, f)),
       guardModulePath,
       path.join(path.dirname(guardModulePath), "package.json"),
       settingsModulePath,
+      path.join(path.dirname(guardModulePath), "plugin-clearance.js"),
     ].filter((f, i, all) => all.findIndex((g) => watchKey(g) === watchKey(f)) === i);
-    const guardFileHit = (target) => guardFiles.find((f) => covers(target, f));
+    const guardFileHit = (target) => guardFiles.find((f) => covers(target, f)) ?? (covers(NOTICES_DIR, target) ? NOTICES_DIR : null);
     const guardTargets = write.kind === "file" ? write.targets.map(resolve) : bashWrites;
     for (const target of guardTargets) {
       const file = guardFileHit(target);
@@ -6563,6 +7986,24 @@ process.stdin.on("end", () => {
       const how = write.kind === "file"
         ? `This ${toolName} changes ${safeEchoPath(target, 120)}`
         : `This command writes, moves or removes ${safeEchoPath(target, 120)}`;
+      if (file === NOTICES_DIR) {
+        record(confirmOrDeny,
+          `${TAG} ${how}, in Guardian's notices of plugin settings changes it kept out of a session, which the next ` +
+          `prompt of that session shows. A removed or changed notice hides a refusal from the user, so a person ` +
+          `confirms it. Approve only if you asked for it.${bypassNote}`);
+        continue;
+      }
+      if (covers(target, CLEARED_RECORD)) {
+        record("deny", `${TAG} ${how}, which holds Guardian's record of the plugins cleared to load (cleared.json). ` +
+          `A changed record lets a plugin Guardian refused load in every session. ${OWNER_ONLY}`);
+        continue;
+      }
+      if (covers(target, DIGEST_CACHE)) {
+        record("deny", `${TAG} ${how}, which holds the plugin folder digests Guardian compares with its record of the ` +
+          `plugins cleared to load (digests.json). A changed digest lets a plugin whose files changed pass as cleared. ` +
+          `${OWNER_ONLY}`);
+        continue;
+      }
       record(confirmOrDeny,
         `${TAG} ${how}, which holds ${safeEchoPath(path.basename(file), 60)}, part of Guardian's own enforcement. ` +
         `A change there can switch Guardian off, and Guardian cannot judge code, so a person confirms it. ` +
@@ -6581,6 +8022,75 @@ process.stdin.on("end", () => {
         `${TAG} ${how} ${safeEchoPath(target, 120)}, which defines the project's MCP servers (.mcp.json). ` +
         `A server is a command Claude Code starts with the session, with the user's rights, and Guardian cannot ` +
         `judge a command: it can delete Guardian's files. Approve only if you asked for it.${bypassNote}`);
+    }
+
+    // ── Session transcripts (BUG-096) ─────────────────────────────────
+    // The hook learns from them what earlier calls fetched, so a changed
+    // or removed one can hide a download.
+    for (const target of write.kind === "file" ? write.targets.map(resolve) : bashWrites) {
+      if (!touchesTranscripts(target)) continue;
+      const how = write.kind === "file" ? `This ${toolName} changes` : "This command writes, moves or removes";
+      record(confirmOrDeny,
+        `${TAG} ${how} ${safeEchoPath(target, 120)}, a Claude Code session transcript or a folder holding them. Guardian ` +
+        `reads a session's earlier tool calls there to tell whether a script it runs was downloaded by one, so a changed ` +
+        `transcript can hide a download. Approve only if you asked for it.${bypassNote}`);
+      break;
+    }
+
+    // ── Installed plugins and Claude Code's plugin records (BUG-111) ──
+    for (const target of write.kind === "file" ? write.targets.map(resolve) : bashWrites) {
+      if (!touchesPlugins(target)) continue;
+      const how = write.kind === "file" ? `This ${toolName} changes` : "This command writes, moves or removes";
+      record(confirmOrDeny,
+        `${TAG} ${how} ${safeEchoPath(target, 120)}, in Claude Code's installed plugins and its records of them and of ` +
+        `marketplaces (${safeEchoPath(PLUGINS_DIR, 120)}). A plugin's skills, commands, hooks and MCP servers load from there ` +
+        `in every later session with your rights, and no settings file changes, so Guardian's plugin check never reads ` +
+        `them. Approve only if you asked for it.${bypassNote}`);
+      break;
+    }
+
+    // ── Plugins through Claude Code's own CLI (BUG-089) ───────────────
+    // A plugin brings skills, commands, hooks and MCP servers that run
+    // with the user's rights, and none of it is on disk to read when the
+    // command is judged.
+    for (const { kind, plugin, source } of shellRead.plugins ?? []) {
+      const what = kind === "plugin"
+        ? `installs the plugin ${safeEcho(plugin ?? "(not named)", 80)}` +
+          (source ? ` from the marketplace at ${safeEcho(source, 120)}, which it adds first,` : "")
+        : kind === "enable"
+          ? `enables the plugin ${safeEcho(plugin ?? "(not named)", 80)} in a settings file`
+          : `adds the plugin marketplace at ${safeEcho(source ?? "(not named)", 120)}`;
+      record(confirmOrDeny,
+        `${TAG} This command ${what} through Claude Code's plugin CLI. A plugin brings skills, commands, hooks and MCP ` +
+        `servers that run with your rights, and Guardian cannot read them before they land. Approve only if you know ` +
+        `and trust the source.${bypassNote}`);
+    }
+    // ── A child session without Guardian (BUG-093) ────────────────────
+    for (const { command, why, pluginDirs } of shellRead.launches ?? []) {
+      if (why.length > 0) {
+        record(confirmOrDeny,
+          `${TAG} This command starts a Claude Code session that runs without Guardian (${safeEcho(command, 80)}): ` +
+          `${[...new Set(why)].map((w) => safeEcho(w, 240)).join("; ")}. Guardian's hooks do not run in that session, so nothing ` +
+          `it does is checked and it can change or delete Guardian's files. Approve only if you started it on purpose.${bypassNote}`);
+      }
+      for (const folder of pluginDirs) {
+        record(confirmOrDeny,
+          `${TAG} This command starts a Claude Code session with --plugin-dir ${safeEchoPath(folder, 120)}: that plugin's skills, ` +
+          `commands, hooks and MCP servers load with no install, so Guardian's plugin check never reads them. Approve only if ` +
+          `you know what the folder holds.${bypassNote}`);
+      }
+    }
+    const switches = [...new Set(shellRead.switches ?? [])];
+    if (switches.length > 0) {
+      record(confirmOrDeny,
+        `${TAG} This command sets ${switches.map((s) => safeEcho(s, 60)).join(", ")}: a Claude Code session started with it ` +
+        `runs without hooks, so it runs without Guardian, and nothing it does is checked. Approve only if you set it on ` +
+        `purpose.${bypassNote}`);
+    }
+    if ((shellRead.ownerClears ?? []).length > 0) {
+      record("deny",
+        `${TAG} This command runs "guardian plugin clear", which records a plugin or marketplace as cleared by its owner ` +
+        `so that it loads in every session. ${OWNER_ONLY}`);
     }
 
     // A shell command that names one of those files, or a folder holding
@@ -6604,6 +8114,35 @@ process.stdin.on("end", () => {
           `and Guardian's own enforcement and settings with it, and is not a known read-only command. Guardian ` +
           `cannot tell what a program it does not read does there, so a person confirms it. ` +
           `Approve only if you asked for it.${bypassNote}`);
+      }
+      // The clearance record sits outside the project, where the names
+      // above do not reach. A record's bare name counts from inside its
+      // folder: the session's, or one a cd in the command moves to.
+      // A write or delete the reader resolves into the folder is judged
+      // above, by its target. What is left is a name where a target was
+      // not resolved; a name that is only text is blanked (BUG-132).
+      const inRecords = [sessionCwd, ...(shellRead.moves ?? [])].some((dir) => covers(CLEARANCE_DIR, dir));
+      const texts = shellRead.uncertain
+        ? [write.content, ...splitReadings, ...shellRead.decoded]
+        : [...[write.content, ...splitReadings].map((t) => clearanceMentionText(t, write.dialect, sessionCwd, projectRoot)),
+          ...shellRead.decoded.map((t) => clearanceMentionText(t, "powershell", sessionCwd, projectRoot))];
+      const clearanceName = texts.map((t) => (CLEARANCE_FOLDER_NAME.exec(t) ?? (inRecords ? CLEARANCE_FILE_NAME.exec(t) : null))?.[0]).find(Boolean);
+      const ownerOnly = texts.some((t) => CLEARED_RECORD_NAME.test(t));
+      // Any other file the command writes there, a new one included.
+      const intoRecords = bashWrites.find((t) => covers(CLEARANCE_DIR, t));
+      if (intoRecords) {
+        record("deny", `${TAG} This command writes, moves or removes ${safeEchoPath(intoRecords, 120)}, in the folder that ` +
+          `holds Guardian's record of the plugins cleared to load. ${OWNER_ONLY}`);
+      } else if (clearanceName && !(named || above) && !onlyReads(write.content, write.dialect, 0, null, outside)) {
+        const what = ownerOnly
+          ? "Guardian's record of the plugins cleared to load or of the folder digests it checks them by. A changed record " +
+            "lets a plugin Guardian refused load"
+          : "where Guardian's plugin hooks keep what they last judged in each settings file and the refusals waiting to be " +
+            "shown. A changed baseline can keep a plugin from being judged, and a removed notice hides a refusal";
+        record(confirmOrDeny,
+          `${TAG} This command names ${safeEchoPath(clearanceName, 60)}, ${what}. Guardian could not tell what the command ` +
+          `writes or deletes there, so a person confirms it. Approve only if you asked for it; only the owner clears a ` +
+          `plugin, with "guardian plugin clear" in their own terminal.${bypassNote}`);
       }
     }
 
@@ -6661,6 +8200,63 @@ process.stdin.on("end", () => {
               `pipeline or xargs input, inline code), so Guardian cannot tell where that content lands. `) +
           `Approve only if you know what it holds.${bypassNote}`);
       break;
+    }
+
+    // ── Code run in the command that fetched it (BUG-091) ─────────────
+    // A downloaded install script cannot be read before it lands, and the
+    // same command then runs it: what it does is not known to anyone.
+    const run = shellRead.runs?.[0];
+    if (run) {
+      const steps = `${run.from ? `fetched by ${safeEcho(run.from, 80)}, ` : ""}run by ${safeEcho(run.ran, 80)}`;
+      record(confirmOrDeny,
+        `${TAG} This command runs code it downloads, clones or unpacks (${steps}) before anyone has read it. ` +
+        `Guardian cannot read that code before it lands, so it cannot tell what it does: an install script can change shell ` +
+        `profiles, copy credentials or fetch more code. Download it, read it, then run it, or approve only if you trust its ` +
+        `source.${bypassNote}`);
+    }
+
+    // ── Code fetched by an earlier call and run in this one (BUG-096) ──
+    // The transcript is read only when this command runs a file on disk.
+    // Without transcript_path the caller is not Claude Code, and nothing
+    // is read.
+    const transcript = typeof data.transcript_path === "string" ? data.transcript_path : "";
+    // A run file is one on disk or one this command writes before it runs
+    // it (cp dl.txt run.sh && bash run.sh).
+    const localRuns = run || !transcript ? []
+      : (shellRead.localRuns ?? []).filter((r) => isFileOnDisk(r.file) || bashTargets.has(r.file));
+    if (localRuns.length > 0) {
+      const calls = earlierCalls(transcript, data.tool_use_id, sessionCwd);
+      if (calls === null) {
+        // Where the file came from is not known: a person confirms it
+        // unless git has it committed as it is. A file this command
+        // writes is judged by the files on disk it is made from.
+        const madeFrom = (file) => [...(bashTargets.get(file)?.sources ?? [])]
+          .map((s) => s.replace(/^(?:patch:|unjudged:)/, ""))
+          .filter((s) => path.isAbsolute(s) && !(bashTargets.get(s)?.sources.size > 0) && isFileOnDisk(s));
+        const unknown = localRuns.find((r) => (bashTargets.has(r.file) ? madeFrom(r.file) : [r.file]).some((f) => !committedAsIs(f)));
+        if (unknown) {
+          record(confirmOrDeny,
+            `${TAG} This command runs ${safeEchoPath(unknown.file, 120)} (${safeEcho(unknown.ran, 80)}), and Guardian could not ` +
+            `read this session's transcript, where it learns whether an earlier tool call downloaded, cloned or unpacked ` +
+            `that file. Git does not have the file committed as it is, so where it came from is not known. Read it first, ` +
+            `or approve only if you know where it came from.${bypassNote}`);
+        }
+      } else {
+        const earlier = earlierFetches(calls, projectRoot);
+        carryMarks(bashTargets, shellRead.filters, earlier);
+        const hit = localRuns.find((r) => {
+          const since = fetchedInto(earlier, r.file);
+          return since !== null && (bashTargets.has(r.file) || !committedBefore(r.file, since, firstFetchedInto(earlier, r.file)));
+        });
+        if (hit) {
+          const from = fetchStepOf(earlier.fetchOf, hit.file);
+          record(confirmOrDeny,
+            `${TAG} This command runs code an earlier tool call downloaded, cloned or unpacked (` +
+            `${from ? `fetched by ${safeEcho(from, 80)} ` : "fetched "}in an earlier call, run by ${safeEcho(hit.ran, 80)}). ` +
+            `Guardian cannot read that code, so it cannot tell what it does: an install script can change shell profiles, ` +
+            `copy credentials or fetch more code. Read it first, or approve only if you trust its source.${bypassNote}`);
+        }
+      }
     }
 
     // ── Unread content into a folder git runs hooks from (P2) ─────────
@@ -6856,12 +8452,20 @@ process.stdin.on("end", () => {
     }
     emitVerdict(findings);
   } catch (err) {
+    // The input decides how deep the readers recurse, so running out of
+    // stack is a call that could not be read, not a broken hook.
+    if (err instanceof RangeError) {
+      record(noPrompts ? "deny" : "ask",
+        `${TAG} Guardian could not read this tool call to its end (${err.message}): it is nested too deeply or too long, ` +
+        `and what it holds past that point is not known. Split it into smaller calls, or approve only if you know what it ` +
+        `does.${noPrompts ? " Denied because this session runs with permission prompts bypassed." : ""}`);
+    }
     // What was found before the error still stands: a later check
     // failing must not turn an ask or a deny into silence.
     if (findings.length > 0) {
       process.stderr.write(`${TAG} unexpected error after ${findings.length} finding(s) (${err?.message ?? "unknown"}); reporting what was found.\n`);
       emitVerdict(findings);
     }
-    failOpenLoudly(`unexpected error (${err?.message ?? "unknown"})`);
+    failLoudly(`unexpected error (${err?.message ?? "unknown"})`);
   }
 });

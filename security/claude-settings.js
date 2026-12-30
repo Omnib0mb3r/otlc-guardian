@@ -15,10 +15,20 @@
  * ============================================================
  */
 
-/** Guardian's two hooks: the event and a tool its matcher must cover. */
+/**
+ * Guardian's hooks: the event and what its matcher must cover (a tool
+ * name, or for ConfigChange and SessionStart the event's source). A
+ * requirement applies where its hook file is installed.
+ */
 export const REQUIRED_HOOK_REGISTRATIONS = [
-  { event: "PreToolUse",  tool: "Write",    file: "injection-guard-hook.mjs" },
-  { event: "PostToolUse", tool: "WebFetch", file: "web-content-guard.mjs" },
+  { event: "PreToolUse",   tool: "Write",            file: "injection-guard-hook.mjs" },
+  { event: "PostToolUse",  tool: "WebFetch",         file: "web-content-guard.mjs" },
+  { event: "ConfigChange", tool: "user_settings",    file: "config-change-guard.mjs" },
+  { event: "ConfigChange", tool: "project_settings", file: "config-change-guard.mjs" },
+  { event: "ConfigChange", tool: "local_settings",   file: "config-change-guard.mjs" },
+  { event: "SessionStart", tool: "startup",          file: "session-start-guard.mjs" },
+  // Claude Code ignores a matcher on UserPromptSubmit, so any registration counts.
+  { event: "UserPromptSubmit", tool: null,           file: "prompt-notice.mjs" },
 ];
 
 // Claude Code's hooks reference: "*" or an empty matcher matches every
@@ -45,7 +55,7 @@ export function matcherCovers(matcher, tool) {
  * matcher that covers the tool. Layers are the settings objects Claude
  * Code loads; it merges them.
  * @param {object[]} layers - parsed settings objects
- * @param {Array} [required] - defaults to both of Guardian's hooks
+ * @param {Array} [required] - defaults to all of Guardian's hooks
  * @returns {string[]} one line per missing registration
  */
 export function missingRegistrations(layers, required = REQUIRED_HOOK_REGISTRATIONS) {
@@ -53,11 +63,11 @@ export function missingRegistrations(layers, required = REQUIRED_HOOK_REGISTRATI
   for (const req of required) {
     const registered = layers.some((s) => {
       const blocks = Array.isArray(s?.hooks?.[req.event]) ? s.hooks[req.event] : [];
-      return blocks.some((b) => matcherCovers(b?.matcher, req.tool) &&
+      return blocks.some((b) => (req.tool === null || matcherCovers(b?.matcher, req.tool)) &&
         (Array.isArray(b?.hooks) ? b.hooks : []).some((h) =>
           (h?.type === undefined || h.type === "command") && typeof h?.command === "string" && h.command.includes(req.file)));
     });
-    if (!registered) problems.push(`${req.file} is not registered under ${req.event} for ${req.tool}`);
+    if (!registered) problems.push(`${req.file} is not registered under ${req.event}${req.tool === null ? "" : ` for ${req.tool}`}`);
   }
   return problems;
 }
@@ -113,7 +123,12 @@ export const SETTINGS_FIELD_TYPES = {
 export const HOOK_FIELD_TYPES = { type: "string", command: "string", timeout: "number", async: "boolean", asyncRewake: "boolean",
   shell: "string", if: "string", statusMessage: "string", args: "strings", prompt: "string", model: "string",
   continueOnBlock: "boolean", url: "string", headers: "object", allowedEnvVars: "strings", server: "string",
-  tool: "string", input: "object" };
+  tool: "string", input: "object", onFailure: "string" };
+// Fields that take one of a few words. Claude Code 2.1.352 loads nothing
+// from a file with another value of onFailure on a command or http hook
+// under one of these events; anywhere else the file loads (BUG-144).
+export const HOOK_FIELD_VALUES = { onFailure: ["continue", "block"] };
+const ON_FAILURE_EVENTS = new Set(["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]);
 
 const TYPE_WORDS = { boolean: "a boolean", string: "a string", integer: "an integer", number: "a number", null: "null",
   object: "an object", array: "an array", strings: "an array of strings" };
@@ -178,7 +193,12 @@ export function settingsTypeProblems(settings) {
       block.hooks.forEach((h, j) => {
         if (!check(`${at}.hooks[${j}]`, h, ["object"])) return;
         for (const [field, type] of Object.entries(HOOK_FIELD_TYPES)) {
-          if (Object.hasOwn(h, field)) check(`${at}.hooks[${j}].${field}`, h[field], [type]);
+          if (field === "onFailure" && !(ON_FAILURE_EVENTS.has(event) && ["command", "http", undefined].includes(h.type))) continue;
+          if (!Object.hasOwn(h, field) || !check(`${at}.hooks[${j}].${field}`, h[field], [type])) continue;
+          const words = HOOK_FIELD_VALUES[field];
+          if (words && !words.includes(h[field])) {
+            problems.push(`"${at}.hooks[${j}].${field}" is "${printable(h[field])}" where Claude Code expects ${words.map((w) => `"${w}"`).join(" or ")}`);
+          }
         }
       });
     });
