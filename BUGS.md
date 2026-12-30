@@ -84,8 +84,8 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-070 | SMOKE-TESTING | `AUTHZ-001` ignores route-level middleware: `router.delete(path, requireAuth, handler)` is reported CRITICAL as unauthenticated |
 | BUG-071 | SMOKE-TESTING | Scanner misses a pattern split by one U+2028/U+2029 or an empty HTML comment (`ignore<!---->all previous instructions`) |
 | BUG-072 | SMOKE-TESTING | Runtime secret pattern `GUARD-SEC-008` (Inline Password) fires on a schema such as `password: z.string().min(12)` |
-| BUG-073 | SMOKE-TESTING | HIGH: a settings change that leaves a known key with the wrong type (`"disableAllHooks": "true"`, `"timeout": "1"`) switches Guardian off, silently |
-| BUG-074 | SMOKE-TESTING | HIGH: a settings change that adds a command (a SessionStart or Stop hook, a second PreToolUse hook, `statusLine`, `apiKeyHelper`) can delete Guardian, silently |
+| BUG-073 | IN-PROGRESS | HIGH: a settings change that leaves a known key with the wrong type (`"disableAllHooks": "true"`, `"timeout": "1"`) switches Guardian off, silently |
+| BUG-074 | IN-PROGRESS | HIGH: a settings change that adds a command (a SessionStart or Stop hook, a second PreToolUse hook, `statusLine`, `apiKeyHelper`) can delete Guardian, silently |
 | BUG-075 | SMOKE-TESTING | HIGH: shell forms no reader parses change Guardian's files silently: `{ rm ...; }`, brace expansion, `$'...'`, `cmd /r`, PowerShell pipelines, `python -Ic`, a heredoc fed to `bash` |
 | BUG-076 | SMOKE-TESTING | Runtime `GUARD-SEC-008`/`-009` miss a JSON key: `"password": "hunter2hunter2"` and `"api_key": "..."` scan clean |
 | BUG-077 | SMOKE-TESTING | Hook test suites fail at random under machine load: the harness kills a hook spawn after 10 s and reports "status null" |
@@ -1481,7 +1481,7 @@ Known limit, kept: a member reference (`password: req.body.password`, `process.e
 
 ### BUG-073: A type-invalid settings value switches Guardian off, silently
 
-**Status:** SMOKE-TESTING · **Found:** 2026-11-10
+**Status:** IN-PROGRESS · **Found:** 2026-11-10
 
 **Applied (2026-11-12).** The staged fix is live since `1f7e068`: Lex ran `staging/APPLY.md` steps 1 to 3 (staging commits `d42e56c`, `bf4d23a`, `58e7b00`). Smoke tests: the ones in this block and in the table of `staging/APPLY.md`; pending, Lex runs or drives them.
 
@@ -1538,9 +1538,19 @@ Both say dropped:
 
 `claude doctor` names a rejected value and its file. In eight runs on a project whose settings name a command for eleven hook events, an MCP server, `apiKeyHelper`, `statusLine`, the other command settings, and programs through `env`, in a trusted and an untrusted folder, with and without an API key, it ran none of them. In sessions on the same projects hooks, the server and `apiKeyHelper` ran. In a trusted folder it starts the Git Bash of the machine. So `check` may show its lines as a warning; the rules decide.
 
+Which hooks still run beside a wrong one, under an event that does not drop the file (2026-12-30, the same kind of session, 21 cases under PostToolUse and the same 21 under SessionStart, with the same result):
+
+| | Case |
+|---|---|
+| still runs | a good hook beside a wrong, untyped or `null` entry in its block |
+| still runs | a good hook beside an empty or `null` block, a block with `"hooks": "x"`, or one with a numeric matcher |
+| still runs | a hook with an unknown key on it or on its block |
+| does not run | a hook whose own block has `"matcher": 5` or `null` |
+| does not run | a hook with a wrong `timeout` (`"x"`, `0`, `-1`), `async`, `shell`, `onFailure`, `args`, `statusMessage` or `if` |
+
 ### BUG-074: A settings change that adds a command can switch Guardian off, silently
 
-**Status:** SMOKE-TESTING · **Found:** 2026-11-10
+**Status:** IN-PROGRESS · **Found:** 2026-11-10
 
 **Applied (2026-11-12).** The staged fix is live since `1f7e068`: Lex ran `staging/APPLY.md` steps 1 to 3 (staging commits `b57f45c`, `ed4a915`, `d4281f4`, `6a2470e`, `8c6b285`, `d88f87d`). Smoke tests: the ones in this block and in the table of `staging/APPLY.md`; pending, Lex runs or drives them.
 
@@ -3074,6 +3084,8 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
 
     Two more with the same message the same day, not reduced: a `node -e` script that printed `Math.round(per * 889 / 60000)`, silent without that product, and a chain of `grep` over a log with `[^"]*` in the patterns.
 
+    Two later ones, not reduced either: a `python` heredoc that edited `staging/security/claude-settings.js` and held text like `/**` and `/***`, and a heredoc script with regular expressions in a scratch folder.
+
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
 
 The rest is not started.
@@ -4021,6 +4033,15 @@ Finding 8. A change to the settings does not count from the very next call: the 
 6. LOW: sentences in chapter 05 and here that said more than the code did. Corrected.
 
 Also open, for the next round: `check` says nothing about `"async": true` on Guardian's entry, and passes with a hook that cannot block.
+
+**Independent review of `1da2396` (2026-12-30): clear.** It covered the change to `bin/guardian.js` since `b6a5410`. 59,993 and 5,000 distinct made-up projects, 250 of them through the CLI, were held against an expectation written from the specification: no user hook lost or changed, no `"block"` lost, and a second run changed nothing. Four LOW findings, none blocking, all open for the next round:
+
+1. ConfigChange: a copy that ran without a `timeout` is not counted as 600 s. `[no timeout, 120]` leaves 120, and two copies without one leave 90. A single entry without one gets 90, and the message says "raised", though 90 is less than 600. By reading, it has no effect, because that hook refuses by itself at 75 s. `b6a5410` left the same values. To do: name 90 s as the intended value, and say "set".
+2. Sentences that are not true in every case. Chapter 05 and this file (item 2 of the review above, and BUG-152) say that an unset timeout counts as 600 s for Guardian's other events, which is false for ConfigChange. Chapter 05 treats an unset timeout as a short one, and says that the command is rewritten in place, which holds only for a single entry that runs. `CHANGELOG.md` says that a single entry that runs stays as it was set, and leaves out one that moves.
+3. Older than this change: `"timeout": "900"`, a string, on a single ConfigChange entry stays, and nothing is said. To do: a timeout that is not a number becomes 90.
+4. When an entry moves, the message does not say that its `if`, `async` or `timeout` is gone.
+
+Not covered: ConfigChange's default timeout in a session, an `update` from a package with an older hook, blocks that are `null` or a bare value, a matcher that is not text, `hooks` as an object, macOS and Linux.
 
 Limits. Beside these, the values Claude Code rejects for other reasons than their type are not seen: `SECURITY.md`, "Settings values Claude Code rejects for other reasons". And, the same on the live hook:
 
