@@ -3967,7 +3967,7 @@ Fixed in the second round too: `init` keeps an older `security/claude-settings.j
 | 3 | MEDIUM | `init` and `update` can leave Guardian with a weaker entry than the one that ran | fixed, live in `bin/guardian.js` |
 | 4 | MEDIUM | an `http` hook with Guardian's command beside its `url` is added silently, and runs | open, in BUG-074 |
 | 5 | LOW | `disableAllHooks` is read from the two files with OR | open, below |
-| 6 | LOW | false questions when a dropped file is put right | open, below |
+| 6 | LOW | false questions when a dropped file is put right | fixed in staging, except `permissions.allow` |
 | 7 | LOW | a plugin in a dropped file enters the ConfigChange baseline | open, below |
 | 8 | LOW | `staging/APPLY.md` says when a settings change counts, and is wrong | corrected |
 
@@ -3982,6 +3982,8 @@ Finding 6, staged only. Each of these repairs asks for no reason:
 - Both files are dropped, and `settings.json` has `watchPaths`: putting `settings.local.json` right says "watchPaths loses 1 entry". The baseline takes its config from the other file and the result is computed without it.
 - The repaired file has `"env": {}`, or an `env` equal to the other file's.
 - It has `"permissions": {"allow": [5]}` beside a Stop command. Claude Code loads that file (BUG-073), so nothing takes effect that did not before.
+
+The first two are fixed in `settingsWeakening()` (2026-12-30): every view of a change is given the `otlcGuardian` settings of `settings.json`, and an `env` that sets nothing the other file does not set alike is no change. The third needs the table of values and is open with BUG-073. Tests: "put right" in `tests/hook.test.js`, five of them failing before. `GUARDIAN_TEST_MATCH` runs the tests whose name holds a text.
 
 Finding 7, live too. A plugin in a settings file that is dropped when the session starts goes into the baseline, so putting the file right during the session passes the ConfigChange hook. SessionStart does list the plugin.
 

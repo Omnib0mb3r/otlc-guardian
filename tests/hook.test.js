@@ -61,12 +61,17 @@ const failures = [];
 // GUARDIAN_TEST_ONLY names a file with one test name per line (a name's
 // first line): only those run, for a rerun of the tests a loaded machine
 // failed to start a hook for (0xC0000142; BUG-077).
+// GUARDIAN_TEST_MATCH is plain text: only the tests whose name holds it run,
+// e.g. GUARDIAN_TEST_MATCH="(BUG-149)". With both set a test must pass both.
+// A filter that leaves no test to run fails the suite.
 const ONLY = process.env.GUARDIAN_TEST_ONLY
   ? new Set(readFileSync(process.env.GUARDIAN_TEST_ONLY, "utf8").split(/\r?\n/).filter(Boolean))
   : null;
+const MATCH = process.env.GUARDIAN_TEST_MATCH || "";
+const wanted = (name) => (!ONLY || ONLY.has(name.split("\n")[0])) && name.includes(MATCH);
 let filtered = 0;
 function test(name, fn) {
-  if (ONLY && !ONLY.has(name.split("\n")[0])) {
+  if (!wanted(name)) {
     filtered++;
     return;
   }
@@ -2353,6 +2358,37 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     const held = { ...settings(), otlcGuardian: { extendDefaults: false, ignorePaths: ["docs/x.md"] } };
     expectSilent(onDisk({ [PROJECT_FILE]: json({ ...DROPPED, ...held }) }, PROJECT_FILE, "Write", { content: json({ ...RIGHT, ...held }) }));
   });
+  // The hook reads otlcGuardian from settings.json whether or not Claude
+  // Code drops the file, and an env that adds no variable changes nothing.
+  const repairs = (edited, other, held, otherHeld) => onDisk({ [other]: json(otherHeld), [edited]: json({ ...DROPPED, ...held }) },
+    edited, "Write", { content: json({ ...RIGHT, ...held }) });
+  const CONFIG = { extendDefaults: false, watchPaths: ["notes/"], ignorePaths: ["docs/x.md"] };
+  test("a dropped settings.local.json put right is silent beside a dropped settings.json with otlcGuardian settings (BUG-149)", () => {
+    expectSilent(repairs(LOCAL_FILE, PROJECT_FILE, { model: "opus" }, { ...DROPPED, ...settings(), otlcGuardian: CONFIG }));
+  });
+  test("a watch path taken out while a dropped settings.json is put right asks beside a dropped settings.local.json (BUG-149)", () => {
+    asksAbout(onDisk({ [LOCAL_FILE]: json(DROPPED), [PROJECT_FILE]: json({ ...DROPPED, ...settings(), otlcGuardian: { watchPaths: ["notes/"] } }) },
+      PROJECT_FILE, "Write", { content: json({ ...RIGHT, ...settings() }) }), "watchPaths loses 1 entry");
+  });
+  for (const [edited, other] of [[LOCAL_FILE, PROJECT_FILE], [PROJECT_FILE, LOCAL_FILE]]) {
+    const env = { A: "1", B: "2" };
+    test(`a dropped ${edited} with an empty env put right is silent (BUG-149)`, () => {
+      expectSilent(repairs(edited, other, { env: {} }, settings()));
+    });
+    test(`a dropped ${edited} put right is silent when the other file has its env (BUG-149)`, () => {
+      expectSilent(repairs(edited, other, { env }, { ...settings(), env }));
+      expectSilent(repairs(edited, other, { env: { B: "2" } }, { ...settings(), env }));
+    });
+    for (const [what, held, otherHeld] of [
+      ["another value than the other file has", { A: "1", B: "3" }, { ...settings(), env }],
+      ["a variable the other file does not have", { ...env, C: "3" }, { ...settings(), env }],
+      ["the env of the other file, which is dropped too", env, { ...DROPPED, ...settings(), env }],
+    ]) {
+      stagedOnly(`a dropped ${edited} put right asks when its env has ${what} (BUG-149)`, () => {
+        asksAbout(repairs(edited, other, { env: held }, otherHeld), "env block", "takes effect");
+      });
+    }
+  }
   stagedOnly("an edit Guardian cannot follow asks when disableAllHooks stands only in a dropped file (BUG-149)", () => {
     asksAbout(onDisk({ [LOCAL_FILE]: json({ ...DROPPED, disableAllHooks: true }) }, LOCAL_FILE, "Edit", { old_string: "not there", new_string: "y" }), "cannot see the resulting file");
   });
@@ -10070,8 +10106,13 @@ console.log(`🔍 [OTLC GUARDIAN] hook.test.js RESULTS`);
 console.log(`   Passed : ${passed}`);
 console.log(`   Failed : ${failed}`);
 if (skipped > 0) console.log(`   Skipped: ${skipped} (fixed in staging only, not yet live)`);
-if (ONLY) console.log(`   Filtered: ${filtered} (not in GUARDIAN_TEST_ONLY)`);
+if (ONLY || MATCH) console.log(`   Filtered: ${filtered} (left out by GUARDIAN_TEST_ONLY or GUARDIAN_TEST_MATCH)`);
 console.log(`   Total  : ${passed + failed}`);
+
+if ((ONLY || MATCH) && passed + failed === 0) {
+  console.error(`\n❌ No test ran: GUARDIAN_TEST_ONLY or GUARDIAN_TEST_MATCH leaves none.\n`);
+  process.exit(1);
+}
 
 if (failures.length > 0) {
   console.error(`\n❌ FAILURES:`);

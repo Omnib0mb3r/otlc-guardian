@@ -7370,18 +7370,17 @@ function settingsWeakening(absPath, after) {
   // A file Claude Code drops keeps no hook running and has switched nothing
   // on or off, so the change is judged without it as well: without the
   // other file before and after, and without the edited one before. The
-  // hook reads its own config from a dropped file too, so that stays.
+  // hook reads its own config from a dropped file too, so every view has
+  // the config of the whole pair.
+  const ownConfig = ({ extendDefaults, ignorePaths, watchPaths }) => ({ extendDefaults, ignorePaths, watchPaths });
   const drops = (text) => {
     const parsed = parseSettings(text);
     return parsed !== null && dropsSettings(parsed);
   };
   const besides = drops(other) ? [other, ""] : [other];
-  const before = besides.map((beside) => ({ beside, was: pair(current, beside, current), newly: false }));
-  if (drops(current)) {
-    const { extendDefaults, ignorePaths, watchPaths } = was;
-    before.push(...besides.map((beside) =>
-      ({ beside, was: { ...pair("", beside), extendDefaults, ignorePaths, watchPaths }, newly: true })));
-  }
+  const views = (text, newly) => besides.map((beside) =>
+    ({ beside, was: { ...pair(text, beside, text), ...ownConfig(was) }, newly }));
+  const before = [...views(current, false), ...(drops(current) ? views("", true) : [])];
 
   if (after === null) {
     // Any settings file can set disableAllHooks, so an unseen result is
@@ -7402,8 +7401,16 @@ function settingsWeakening(absPath, after) {
 
   const reasons = settingsTypeProblems(parsedAfter)
     .map((p) => `${p}, so Claude Code loads nothing from the file, hooks and permission rules included`);
+  const configAfter = ownConfig(pair(after, other));
+  // Whether the result's env sets anything the other file does not set alike.
+  const addsEnv = (beside) => {
+    const held = parseSettings(beside)?.env;
+    return Object.entries(parsedAfter.env ?? {}).some(([name, value]) => canonicalJson(held?.[name]) !== canonicalJson(value));
+  };
   for (const { beside, was: standing, newly } of before) {
-    for (const reason of postureWeakening(standing, pair(after, beside))) {
+    const now = { ...pair(after, beside), ...configAfter };
+    if (newly && !addsEnv(beside)) now.env = standing.env;
+    for (const reason of postureWeakening(standing, now)) {
       if (reasons.includes(reason)) continue;
       reasons.push(newly ? `${reason} (Claude Code loaded nothing from this file before, so what it holds takes effect now)` : reason);
     }
