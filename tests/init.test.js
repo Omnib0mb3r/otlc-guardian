@@ -1205,6 +1205,64 @@ describe("BUG-148: the commands read a settings file as Claude Code decodes it",
   }
 });
 
+// Of several copies of Guardian's entry one is kept. It must be no weaker
+// than the strongest copy that ran: Claude Code runs only type "command".
+describe("BUG-149: init and update keep the strongest of Guardian's entries", () => {
+  const PRE = "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell";
+  const WEB = "^(?:WebFetch|WebSearch|mcp__.*)$";
+  const FILES = { PreToolUse: "injection-guard-hook.mjs", PostToolUse: "web-content-guard.mjs" };
+  const entry = (event, fields = {}) => JSON.parse(JSON.stringify({ type: "command", command: ANCHORED(FILES[event]), ...fields }));
+  const http = (fields = {}) => entry("PreToolUse", { type: "http", url: "http://127.0.0.1:9/x", ...fields });
+  const untyped = (event, fields = {}) => entry(event, { type: undefined, ...fields });
+  const kept = (command, event, blocks) => withTempDir((dir) => {
+    const file = path.join(dir, ".claude", "settings.json");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hooks: { [event]: blocks } }, null, 2));
+    runCli(dir, command);
+    return JSON.parse(readFileSync(file, "utf8")).hooks[event]
+      .flatMap((b) => b.hooks.filter((h) => h.command?.includes(FILES[event])).map((h) => ({ matcher: b.matcher, ...h })));
+  });
+  const BLOCK = { onFailure: "block" };
+  for (const [name, event, blocks, matcher, fields] of [
+    ["an http copy with async in front", "PreToolUse",
+      [{ matcher: PRE, hooks: [http({ async: true }), entry("PreToolUse", BLOCK)] }], PRE, BLOCK],
+    ["an untyped copy with a short timeout and async in front", "PostToolUse",
+      [{ matcher: WEB, hooks: [untyped("PostToolUse", { timeout: 0.001, async: true }), entry("PostToolUse")] }], WEB, {}],
+    ["an http copy with async in a wider block in front", "PreToolUse",
+      [{ matcher: "*", hooks: [http({ async: true })] }, { matcher: PRE, hooks: [entry("PreToolUse", BLOCK)] }], PRE, BLOCK],
+    ["an untyped copy in a block of its own in front of a wider one", "PreToolUse",
+      [{ matcher: PRE, hooks: [untyped("PreToolUse", { timeout: 1 })] }, { matcher: "*", hooks: [entry("PreToolUse", BLOCK)] }], "*", BLOCK],
+    ["a copy that runs, with async and a short timeout, in front", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { async: true, timeout: 1 }), entry("PreToolUse", BLOCK)] }], PRE, BLOCK],
+    ["two copies that run, each weak in another field", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { timeout: 0.001 }), entry("PreToolUse", { async: true })] }], PRE, BLOCK],
+    ["a weak copy in a wider block and a strong one under a narrower matcher", "PreToolUse",
+      [{ matcher: "*", hooks: [entry("PreToolUse", { async: true })] }, { matcher: "Write|Edit", hooks: [entry("PreToolUse")] }], "*", BLOCK],
+    ["a longer timeout on the second copy", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse"), entry("PreToolUse", { timeout: 300 })] }], PRE, { ...BLOCK, timeout: 300 }],
+    ["a longer timeout under a narrower matcher", "PreToolUse",
+      [{ matcher: "Write|Edit", hooks: [entry("PreToolUse", { timeout: 300 })] }], PRE, { ...BLOCK, timeout: 300 }],
+    ["\"continue\" on a copy that never ran", "PreToolUse",
+      [{ matcher: PRE, hooks: [http({ onFailure: "continue" }), entry("PreToolUse")] }], PRE, BLOCK],
+    ["\"block\" on the second copy of another hook", "PostToolUse",
+      [{ matcher: WEB, hooks: [entry("PostToolUse"), entry("PostToolUse", BLOCK)] }], WEB, BLOCK],
+    ["a field that every copy has", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { if: "Bash(rm *)", async: true }), entry("PreToolUse", { if: "Bash(rm *)" })] }], PRE,
+      { ...BLOCK, if: "Bash(rm *)" }],
+    ["a status message on the first copy", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { statusMessage: "checking" }), entry("PreToolUse")] }], PRE,
+      { ...BLOCK, statusMessage: "checking" }],
+  ]) {
+    for (const command of ["init", "update"]) {
+      test(`${command}: ${name}`, () => assert.deepEqual(kept(command, event, blocks), [{ matcher, ...entry(event, fields) }]));
+    }
+  }
+  test("one entry keeps every field the user set on it", () => {
+    const fields = { async: true, timeout: 5, if: "Bash(rm *)", onFailure: "continue" };
+    assert.deepEqual(kept("update", "PreToolUse", [{ matcher: PRE, hooks: [entry("PreToolUse", fields)] }]), [{ matcher: PRE, ...entry("PreToolUse", fields) }]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // BUG-002: the installed audit runs, and a fresh install passes its own rules
 // ---------------------------------------------------------------------------

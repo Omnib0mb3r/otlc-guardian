@@ -3964,14 +3964,16 @@ Fixed in the second round too: `init` keeps an older `security/claude-settings.j
 |---|---|---|---|
 | 1 | HIGH | an entry with a valid type and without a field Claude Code requires drops the file, silently | open, in BUG-073 |
 | 2 | HIGH | other values Claude Code rejects drop the file, silently | open, in BUG-073 with every shape tried |
-| 3 | MEDIUM | `init` and `update` can leave Guardian with a weaker entry than the one that ran | open, below |
+| 3 | MEDIUM | `init` and `update` can leave Guardian with a weaker entry than the one that ran | fixed, live in `bin/guardian.js` |
 | 4 | MEDIUM | an `http` hook with Guardian's command beside its `url` is added silently, and runs | open, in BUG-074 |
 | 5 | LOW | `disableAllHooks` is read from the two files with OR | open, below |
 | 6 | LOW | false questions when a dropped file is put right | open, below |
 | 7 | LOW | a plugin in a dropped file enters the ConfigChange baseline | open, below |
-| 8 | LOW | `staging/APPLY.md` says when a settings change counts, and is wrong | open, below |
+| 8 | LOW | `staging/APPLY.md` says when a settings change counts, and is wrong | corrected |
 
 Finding 3. With `{"type": "http", "url": ..., "command": <Guardian's>, "async": true}` put first in the PreToolUse block, which is silent (finding 4), `guardian update` keeps that first entry, sets its type to `command` and deletes the one that ran, so `"async": true` is left. The same on PostToolUse, with an entry without a type and `"timeout": 0.001, "async": true`. `mergeClaudeSettings()` takes the first Guardian entry it finds, and the type repair of `ea867e5`, which is live, makes it run.
+
+Fixed (2026-12-30): `strengthenEntry()` gives the entry that is kept the strongest value of each field among the copies that ran, and a block whose entry ran is chosen before one whose entry did not. With a single copy every field the user set stays. An unset `timeout` is taken as 60 s, as in the hook (BUG-152). Tests: "BUG-149: init and update keep the strongest of Guardian's entries" in `tests/init.test.js`, run through the CLI; both inputs above failed before, with `init` and with `update`.
 
 Finding 5, live too. `"disableAllHooks": false` in `settings.local.json` overrides `true` in `settings.json` (real session: the hooks ran; without the `false` they did not). Taking the `false` out is silent and turns the hooks off. `guardianPosture()` takes them for off when either file says so.
 

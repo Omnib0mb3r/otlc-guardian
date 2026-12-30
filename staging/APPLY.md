@@ -1051,9 +1051,11 @@ clone with them. A hook test that fails with "The test
 harness stopped the hook after N ms" on a loaded machine is BUG-077, not
 the apply: rerun that suite.
 
-Each call starts the hook file afresh, and Claude Code 2.1.352 takes up a
-change to the settings from the next call. So each step reaches a session
-that is open in this repo at once.
+Each call starts the hook file afresh, so a copied hook file reaches a
+session that is open in this repo from its next call. Claude Code 2.1.352
+takes up a change to the settings a moment later: the call right after the
+change still used the old settings, and one about 8 seconds later used the
+new ones.
 
 ## Step 4: cleanup (the worker agent does this; none of it is a protected file)
 
