@@ -1529,7 +1529,14 @@ Both say dropped:
 - under PreToolUse: `"timeout": "5"`, `"async": "true"`, `"args": [5]`, `"matcher": 5`, a block of `{}` or `null`, an entry of `null`; under PermissionRequest a string for the blocks;
 - `"env": "x"`, `"cleanupPeriodDays": 1.5` or `"x"`, `"model": 5` or `null`, `"verbose": "x"`, `"enabledMcpjsonServers": [5]`, `"$schema": 5`, `"apiKeyHelper": 5`.
 
-The next round gives the check a source other than a table copied by hand.
+**The next round (started 2026-12-30): rules made from the published schema.** Built, and not used by the hook, `check` or AGT-003 yet:
+
+- `scripts/settings-rules.mjs` makes `staging/security/settings-rules.json` from the schema at a named commit, and applies the corrections: the places where sessions showed Claude Code to differ. `staging/security/settings-rules.js` checks a settings object against it.
+- `tests/settings-shapes.js` holds 1,067 settings and what Claude Code 2.1.352 did with each in a real session: the shapes above, 75 more, and one wrong value for every rule of the schema. `tests/settings-rules.test.js` holds the rules against all of them, and they agree. The corrections were written from the same sessions.
+- Seen there: an empty text drops the file only as an `http` hook's `url` or in its `allowedEnvVars`, or where a marketplace list wants a URL; 31 settings load with a value of the wrong type; `spinnerVerbs` needs `mode`, which the schema does not say.
+- Decided: a known name with a value the rules reject asks. A name the rules do not know does not ask: the hook lets it through with a note, and `check` and AGT-003 warn.
+
+`claude doctor` names a rejected value and its file. In eight runs on a project whose settings name a command for eleven hook events, an MCP server, `apiKeyHelper`, `statusLine`, the other command settings, and programs through `env`, in a trusted and an untrusted folder, with and without an API key, it ran none of them. In sessions on the same projects hooks, the server and `apiKeyHelper` ran. In a trusted folder it starts the Git Bash of the machine. So `check` may show its lines as a warning; the rules decide.
 
 ### BUG-074: A settings change that adds a command can switch Guardian off, silently
 
@@ -3051,6 +3058,15 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
     With `/* One run. */` the reason names `.claude` instead. Without the last line, so that nothing runs the file, it is silent.
 
 18. Denied by the live hook, open (2026-12-30): one command that set two shell variables, ran a test suite through a pipe, and then staged and committed files by name with `git -C $R`, among them `staging/security/claude-settings.js`. The reason named `security/claude-settings.js`, the live file, for its staged copy, which is not guarded. A plain `git add` with the same names, then `git commit`, passed. Not reduced to a smallest form.
+19. Denied by the live hook in bypass mode, open (2026-12-30). A `sed` over a script in a scratch folder outside the project:
+
+    ```bash
+    sed -i 's/^const deny = /export const deny = /; s/^async function session/export async function session/; s/^if (process.argv\[2\] === "doctor")/if (path.resolve(process.argv[1]) !== import.meta.filename) { \/* imported *\/ } else if (process.argv[2] === "doctor")/; s/^process.exit(0);$/if (path.resolve(process.argv[1]) === import.meta.filename) process.exit(0);/' shapes2.mjs && node sweep.mjs count
+    ```
+
+    It stood behind a `cd` to that folder. The message: "This command names .claude, part of Guardian's own enforcement or settings, and is not a known read-only command. Guardian does not read every shell, interpreter and script form, so any command that names its files is confirmed by a person. To read them use the Read tool, cat or Get-Content. Approve only if you asked for it. Denied because this session runs with permission prompts bypassed; make this change by hand or leave bypass mode." The command does not hold `.claude`. A guess, not reproduced: `\/* imported *\/` is read as a glob, as in item 17.
+
+    Two more with the same message the same day, not reduced: a `node -e` script that printed `Math.round(per * 889 / 60000)`, silent without that product, and a chain of `grep` over a log with `[^"]*` in the patterns.
 
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
 

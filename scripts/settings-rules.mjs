@@ -18,8 +18,9 @@ const REPO = "SchemaStore/schemastore";
 const FILE = "src/schemas/json/claude-code-settings.json";
 const OUT = new URL("../staging/security/settings-rules.json", import.meta.url);
 
-// Dropped without loss: prose, and uniqueItems, which Claude Code does not check.
-const PROSE = new Set(["description", "default", "examples", "title", "uniqueItems", "$schema", "$id", "allowTrailingCommas"]);
+// Dropped without loss: prose, and two rules Claude Code does not apply,
+// uniqueItems and minLength (one exception, in CORRECTIONS).
+const PROSE = new Set(["description", "default", "examples", "title", "uniqueItems", "minLength", "$schema", "$id", "allowTrailingCommas"]);
 
 // Events under which a wrong hook entry makes Claude Code drop the file.
 // Under any other it leaves the entry out and loads the rest.
@@ -30,6 +31,15 @@ const TEXT = { type: "string" };
 const YES_NO = { type: "boolean" };
 const HOOK = "$defs.hookCommand.anyOf";
 const KINDS = ["command", "prompt", "agent", "http", "mcp_tool"];
+/** One of a few words, which Claude Code checks, or a number, which it lets pass. */
+const word = (words) => ({ anyOf: [{ enum: words }, { type: "number" }] });
+
+// Settings that load with a value of the wrong type.
+const UNCHECKED = ["askUserQuestionTimeout", "autoConnectIde", "autoInstallIdeExtension", "browserExternalPageTools", "deniedMcpServers",
+  "diffTool", "disableBrowserExternalNavigation", "disableMobileSimulatorTools", "externalEditorContext", "footerLinksRegexes",
+  "forceLoginGatewayUrl", "managedMcpServers", "permissionExplainerEnabled", "policyHelper", "preferredNotifChannel",
+  "requireCoworkFullVmSandbox", "skippedMarketplaces", "skippedPlugins", "spinnerTipsOverride", "sshHostAllowlist", "subagentStatusLine",
+  "teammateDefaultModel", "viewMode", "vimInsertModeRemaps"];
 
 // [place in the schema, the rule there, the shapes in tests/settings-shapes.js that show it]
 const CORRECTIONS = [
@@ -41,32 +51,38 @@ const CORRECTIONS = [
   ["properties.otlcGuardian", ANY, ["otlc-number"]],
   // Claude Code is stricter.
   [`${HOOK}.3.properties.url`, { type: "string", format: "uri" }, ["http-bad-url", "http-url-env", "http-url-empty", "http-url-localhost", "http-url-spaces"]],
+  [`${HOOK}.3.properties.allowedEnvVars.items`, { type: "string", minLength: 1 }, ["hook|3.allowedEnvVars[] text", "hook|3.allowedEnvVars[] type"]],
+  ["properties.spinnerVerbs.required", ["mode", "verbs"], ["spinner-no-mode", "spinner-mode-verbs", "spinner-no-verbs"]],
   // Claude Code is more lenient.
-  [`${HOOK}.0.properties.command`, TEXT, ["cmd-empty"]],
-  [`${HOOK}.1.properties.prompt`, TEXT, ["prompt-empty"]],
-  [`${HOOK}.4.properties.server`, TEXT, ["mcp-server-empty"]],
+  ...UNCHECKED.map((name) => [`properties.${name}`, ANY, [`${name} type`]]),
+  ["properties.theme", ANY, ["theme-word", "theme kind"]],
+  ["properties.strictPluginOnlyCustomization", ANY, ["strictPluginOnlyCustomization kind", "strictPluginOnlyCustomization|0 type"]],
+  [`${HOOK}.4.properties.onFailure`, ANY, ["hook|4.onFailure type", "hook|4.onFailure word"]],
+  ["properties.spinnerVerbs.properties.verbs", { type: "array", items: TEXT }, ["spinner-mode-verbs-empty", "spinner-mode-verb-empty",
+    "spinner-mode-verbs-number", "spinner-mode-verb-number"]],
+  ["properties.fallbackModel", { type: "array", items: TEXT }, ["fallbackModel many", "fallbackModel type", "fallbackModel[] type"]],
+  ["properties.blockedMarketplaces.items.anyOf.2.properties.url", TEXT, ["blockedMarketplaces[]|2.url text", "blockedMarketplaces[]|2.url type"]],
+  ["properties.worktree.properties.bgIsolation", ANY, ["worktree.bgIsolation type", "worktree.bgIsolation word"]],
+  ...["bwrapPath", "socatPath", "enabledPlatforms"].map((name) => [`properties.sandbox.properties.${name}`, ANY, [`sandbox.${name} type`]]),
   ["$defs.permissionRule", ANY, ["allow-number", "allow-bad-rule", "deny-number", "deny-empty-rule", "ask-number", "ask-bad-rule"]],
-  ["properties.permissions.properties.additionalDirectories.items", TEXT, ["dirs-empty", "dirs-number"]],
   ["properties.effortLevel", ANY, ["effort-zzz", "effort-number"]],
   ["properties.forceLoginMethod", ANY, ["login-zzz", "login-number"]],
   ["properties.teammateMode", ANY, ["teammate-zzz", "teammate-number"]],
   ["properties.editorMode", ANY, ["editor-zzz", "editor-number"]],
-  ["properties.theme", TEXT, ["theme-word"]],
-  ["properties.viewMode", TEXT, ["viewMode-word"]],
-  ["properties.preferredNotifChannel", TEXT, ["notif-word"]],
-  ["properties.askUserQuestionTimeout", TEXT, ["askTimeout-word"]],
-  ["properties.minimumVersion", TEXT, ["minimumVersion-word"]],
   ["properties.env", { type: "object" }, ["env-number", "env-null", "env-object", "env-bad-name", "env-tier-word", "env-string"]],
   ["properties.allowedMcpServers", ANY, ["allowedMcp-number", "allowedMcp-string"]],
-  ["properties.deniedMcpServers.items", ANY, ["deniedMcp-number"]],
-  ["properties.statusLine.properties.refreshInterval", { type: "integer" }, ["statusLine-refresh-0"]],
-  ["properties.sandbox.properties.network.properties.httpProxyPort", { type: "integer", maximum: 65535 }, ["sandbox-port-0"]],
+  ["properties.statusLine.properties.refreshInterval", ANY, ["statusLine-refresh-0", "statusLine.refreshInterval type"]],
+  ...["httpProxyPort", "socksProxyPort"].map((name) => [`properties.sandbox.properties.network.properties.${name}`, { type: "integer" },
+    ["min", "max", "type"].map((what) => `sandbox.network.${name} ${what}`)]),
 ];
 
-// In extraKnownMarketplaces only the word that names the kind of source counts.
-const MARKETPLACE = "properties.extraKnownMarketplaces.additionalProperties";
+// In extraKnownMarketplaces only the words that name a kind of source count,
+// the marketplace's own and that of a plugin it lists.
+const MARKETPLACE = "properties.extraKnownMarketplaces";
 const MARKETPLACE_SHAPES = ["market-bad-source", "market-empty", "market-number", "market-source-string", "market-source-empty",
-  "market-github-no-repo", "market-extra-key", "market-url-bad", "market-autoupdate-str"];
+  "market-github-no-repo", "market-extra-key", "market-url-bad", "market-autoupdate-str", "extraKnownMarketplaces type",
+  "extraKnownMarketplaces.*.source|0.source type", "extraKnownMarketplaces.*.source|7.plugins[].source|0.source type",
+  "extraKnownMarketplaces.*.source|7.plugins[].source|0.source word"];
 
 /** The schema's rules in the checker's keywords. Under `names` the keys are settings names, not keywords. */
 function reduce(node, at = "", names = false) {
@@ -111,14 +127,18 @@ async function main(wanted) {
 
   const kinds = source.$defs.hookCommand.anyOf.map((form) => form.properties.type.const);
   if (kinds.join() !== KINDS.join()) throw new Error(`the kinds of hook changed: ${kinds.join(", ")}`);
-  const words = [source.properties.extraKnownMarketplaces.additionalProperties.properties.source, source.properties.strictKnownMarketplaces.items,
-    source.properties.blockedMarketplaces.items].flatMap((list) => list.anyOf.map((form) => form.properties.source.const));
+  const words = (...lists) => [...new Set(lists.flatMap((list) => list.anyOf.map((form) => form.properties.source.const)))];
+  const known = source.properties.extraKnownMarketplaces.additionalProperties.properties.source;
+  const listed = known.anyOf.find((form) => form.properties.source.const === "settings").properties.plugins.items.properties.source;
+  const marketplace = { additionalProperties: { properties: { source: { properties: {
+    source: word(words(known, source.properties.strictKnownMarketplaces.items, source.properties.blockedMarketplaces.items)),
+    plugins: { items: { properties: { source: { properties: { source: word(words(listed)) } } } } },
+  } } } } };
 
   const schema = reduce(source);
   const events = [...new Set([...Object.keys(schema.properties.hooks.properties), ...STRICT_EVENTS])];
   delete schema.properties.hooks;
-  const corrections = [...CORRECTIONS,
-    [MARKETPLACE, { properties: { source: { properties: { source: { enum: [...new Set(words)] } } } } }, MARKETPLACE_SHAPES]];
+  const corrections = [...CORRECTIONS, [MARKETPLACE, marketplace, MARKETPLACE_SHAPES]];
   for (const [place, rule] of corrections) correct(schema, place, rule);
 
   const rules = {
