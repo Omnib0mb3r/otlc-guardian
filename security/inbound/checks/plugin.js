@@ -188,11 +188,12 @@ const YAML_ESCAPE = /\\(?:x([\dA-Fa-f]{2})|u([\dA-Fa-f]{4})|U([\dA-Fa-f]{8}))/g;
 const KEY_LINE = /^( *)((?:- +)*)([A-Za-z_][\w-]*):(?: +(.*))?$/;
 const LIST_ITEM = /^ *(?:- +)+([^ ].*)$/;
 const COMMENT = /^[ \t]*#/;
-// Values on one line: plain text, a quoted string with no backslash, a list
-// with no list or mapping in it. A comment can follow the last two.
+// Values on one line: plain text, a quoted string with no backslash, lists
+// with no list or mapping in them and words between ([issue] or [pr]). A
+// comment can follow the last two.
 const PLAIN = /^[^\s\-?:,[\]{}#&*!|>'"%@\x60]/;
 const QUOTED = /^(?:"[^"\\]*"|'[^']*')[ \t]*(?:[ \t]#.*)?$/;
-const LIST = /^\[(?:"[^"\\]*"|'[^']*'|[^[\]{}"'#])*\][ \t]*(?:[ \t]#.*)?$/;
+const LIST = /^(?:\[(?:"[^"\\]*"|'[^']*'|[^[\]{}"'#])*\][^[\]{}"'#:]*)+(?:#.*)?$/;
 const BLOCK_TEXT = /^[|>][+-]?[ \t]*$/;
 // Characters some parsers read as a line break, as space or not at all.
 const UNCERTAIN = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff]/;

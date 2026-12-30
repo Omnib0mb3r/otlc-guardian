@@ -6202,9 +6202,12 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const dest = target ?? paths[paths.length - 1];
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
-    // -T takes the destination as the copy itself, a folder or not.
+    // -T takes the destination as the copy itself, a folder or not. It can
+    // be another option's value in ways this does not read (cp -fS -T), so
+    // it counts only in an earlier call, where a misreading loses a mark
+    // and never hides a write from the command being judged.
     const options = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
-    const exact = cut && options.some((a, k) => !takesNext(options[k - 1]) &&
+    const exact = ctx.history && cut && options.some((a, k) => !takesNext(options[k - 1]) &&
       (/^-[A-RU-Za-fh-ln-np-su-z]*T/.test(a) || longOption(a, "--no-target-directory")));
     const intoDir = !exact && (target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
       || Boolean(dest && landsInside(ctx, dir, dest, sources[0])));
