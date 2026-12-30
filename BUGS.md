@@ -155,7 +155,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-141 | SMOKE-TESTING | MEDIUM (staged): an owner's clearance is lost when Guardian clears another version of the same plugin for another project |
 | BUG-142 | SMOKE-TESTING | HIGH: a command in a plugin's Markdown (a skill's `hooks` frontmatter, an inline command) passes the folder check clean |
 | BUG-143 | SMOKE-TESTING | HIGH: a shell name followed by about 40 `--option` words in a plugin's text hangs the folder check, so the ConfigChange hook is killed and the plugin let in (not BUG-139, where the time goes on reading many files; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-085, the shell reader dropping text; not BUG-113, what this pattern is for) |
-| BUG-144 | OPEN | HIGH: a padded command keeps the PreToolUse hook busy past its timeout, and Claude Code then runs the command unjudged (not BUG-143 or BUG-139, the plugin folder check in the ConfigChange hook, which has its own limit; not BUG-142, what that check misses; not BUG-137, a plugin refusal that is forgotten; not BUG-023, a scanner pattern on a comment flood; not BUG-063, a scanner that does not load; not BUG-096, whose limits list other slow inputs but is about code fetched in an earlier call) |
+| BUG-144 | IN-PROGRESS | HIGH: a padded command keeps the PreToolUse hook busy past its timeout, and Claude Code then runs the command unjudged (not BUG-143 or BUG-139, the plugin folder check in the ConfigChange hook, which has its own limit; not BUG-142, what that check misses; not BUG-137, a plugin refusal that is forgotten; not BUG-023, a scanner pattern on a comment flood; not BUG-063, a scanner that does not load; not BUG-096, whose limits list other slow inputs but is about code fetched in an earlier call) |
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
 | BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
@@ -3624,7 +3624,7 @@ Limits (independent review of `529d48e`, 2026-12-29):
 
 ### BUG-144: A padded command keeps the PreToolUse hook busy past its timeout
 
-**Status:** OPEN · **Found:** 2026-12-30
+**Status:** IN-PROGRESS · **Found:** 2026-12-30
 
 Nearest rows, ruled out: BUG-139 and BUG-143 are the plugin folder check, in the ConfigChange hook; BUG-023 was a scanner pattern on a comment flood; BUG-096 names other slow inputs in its limits (`[string]` casts, property reads, piped `echo`s) but is about code an earlier call fetched; BUG-099 is false denials.
 
@@ -3638,9 +3638,20 @@ Found by the independent review of `dfa0481`, timed again on the live hook, each
 | 4,000 line breaks after a pipe | 4 KB | deny, 11 s | deny, 28 s |
 | 10,000 line breaks after a pipe | 10 KB | no verdict at 120 s | not timed |
 
-**What a timeout does.** Claude Code's hooks reference (read 2026-12-30): "On `PreToolUse`, a timed-out `command`, `http`, or `mcp_tool` hook doesn't block the tool call, except for hooks whose failure blocks the action. The call continues through the normal permission flow, so don't count on a stalled hook to act as a gate." The same page has a setting for it: `"onFailure": "block"` on the hook entry blocks the call when the hook fails or times out, from Claude Code 2.1.295. A hook that crashes is covered by it too. Guardian's registrations do not set it. Not tried in a session.
+**What a timeout does.** Claude Code's hooks reference (read 2026-12-30): "On `PreToolUse`, a timed-out `command`, `http`, or `mcp_tool` hook doesn't block the tool call, except for hooks whose failure blocks the action. The call continues through the normal permission flow, so don't count on a stalled hook to act as a gate." The same page has a setting for it: `"onFailure": "block"` on the hook entry blocks the call when the hook fails or times out, from Claude Code 2.1.295. A hook that crashes is covered by it too. Guardian's registrations do not set it.
 
-Not started (Lex, 2026-12-30: not in this round).
+**Tried in real sessions (2026-12-30).** Claude Code 2.1.352 on Windows with Git Bash, a throwaway config folder, a mock API and bypass mode, once with `-p` and once in the interactive terminal, with the same outcome. The hook was a stand-in registered as Guardian's is: one that dies with 0xC0000005, and one that runs past a 3 s timeout. The command was `echo ran > marker.txt`.
+
+| Hook | `onFailure` | Did the command run | What the terminal showed | What Claude was told |
+|---|---|---|---|---|
+| crashes | not set | yes | "PreToolUse:Bash hook failed", "exited with code 1. No stderr output" | nothing |
+| crashes | `"block"` | no | "Not run · permission denied", `failed; blocking because onFailure is "block"` | the same reason, as an error |
+| times out | not set | yes | nothing | nothing |
+| times out | `"block"` | no | "Not run · permission denied", `timed out; blocking because onFailure is "block"` | the same reason, as an error |
+
+A native stack overflow in Node gave the same two results as the crash (with `-p` only). Not tried: default mode, macOS and Linux, a Claude Code older than 2.1.295.
+
+No hook entry is changed yet.
 
 ### BUG-145: Hooks defined in a marketplace entry pass the folder check and run
 
@@ -3689,8 +3700,20 @@ Both failed with `Hook exited with non-zero status 3221225477:` and an empty std
 
 The second input was run 200 times more through the staged hook, the live hook and an empty script: no crash. At one crash in several thousand runs that says little.
 
-**Why it matters.** Claude Code does not take a hook that fails for a deny, so the call may go through unjudged. `"onFailure": "block"` on the hook entry would cover it (BUG-144, not tried in a session).
+**The crash rate (2026-12-30).** The staged hook, the live hook and an empty script, run interleaved on 50 inputs from the suite, two processes at the lowest priority, 86 minutes beside other work:
 
-**Cause unknown.** Next: the crash rate of the staged hook, the live hook and an empty script, run interleaved on 50 inputs from the suite, 30,000 runs each. Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a second pass, on the script that crashed, takes dumps with ProcDump. If the live hook or the empty script crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
+| Script | Runs | Non-zero exits | Mean time |
+|---|---|---|---|
+| staged | 30,000 | 1 | 129 ms |
+| live | 30,000 | 0 | 111 ms |
+| empty | 30,000 | 0 | 69 ms |
+
+The one crash was on `git clone https://example.test/r "$DIR"` in default mode, the input that failed in the suite at `8ec3fd8`: exit 3221225477 after 96 ms, with nothing on stdout or stderr. The other 599 runs of that input asked. So the hook died before it wrote a verdict. Apart from that crash, the staged and the live hook gave the same verdict on every input. Memory was not short at the time.
+
+One crash does not separate the scripts: at equal rates it would fall on the staged hook one time in three.
+
+**Why it matters.** A hook that dies without a verdict lets the call through: tried in a real session, the command ran (BUG-144). `"onFailure": "block"` on the hook entry stops it.
+
+**Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. If the live hook crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply. Next: that one input, 5,000 runs each on the staged and the live hook, then a dump pass if only the staged one crashes.
 
 <!-- DETAILS END -->
