@@ -1210,7 +1210,9 @@ describe("BUG-148: the commands read a settings file as Claude Code decodes it",
 describe("BUG-149: init and update keep the strongest of Guardian's entries", () => {
   const PRE = "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell";
   const WEB = "^(?:WebFetch|WebSearch|mcp__.*)$";
-  const FILES = { PreToolUse: "injection-guard-hook.mjs", PostToolUse: "web-content-guard.mjs" };
+  const SOURCES = "user_settings|project_settings|local_settings";
+  const FILES = { PreToolUse: "injection-guard-hook.mjs", PostToolUse: "web-content-guard.mjs", ConfigChange: "config-change-guard.mjs",
+    UserPromptSubmit: "prompt-notice.mjs" };
   const entry = (event, fields = {}) => JSON.parse(JSON.stringify({ type: "command", command: ANCHORED(FILES[event]), ...fields }));
   const http = (fields = {}) => entry("PreToolUse", { type: "http", url: "http://127.0.0.1:9/x", ...fields });
   const untyped = (event, fields = {}) => entry(event, { type: undefined, ...fields });
@@ -1239,25 +1241,49 @@ describe("BUG-149: init and update keep the strongest of Guardian's entries", ()
     ["a weak copy in a wider block and a strong one under a narrower matcher", "PreToolUse",
       [{ matcher: "*", hooks: [entry("PreToolUse", { async: true })] }, { matcher: "Write|Edit", hooks: [entry("PreToolUse")] }], "*", BLOCK],
     ["a longer timeout on the second copy", "PreToolUse",
-      [{ matcher: PRE, hooks: [entry("PreToolUse"), entry("PreToolUse", { timeout: 300 })] }], PRE, { ...BLOCK, timeout: 300 }],
+      [{ matcher: PRE, hooks: [entry("PreToolUse"), entry("PreToolUse", { timeout: 900 })] }], PRE, { ...BLOCK, timeout: 900 }],
     ["a longer timeout under a narrower matcher", "PreToolUse",
-      [{ matcher: "Write|Edit", hooks: [entry("PreToolUse", { timeout: 300 })] }], PRE, { ...BLOCK, timeout: 300 }],
+      [{ matcher: "Write|Edit", hooks: [entry("PreToolUse", { timeout: 900 })] }], PRE, { ...BLOCK, timeout: 900 }],
     ["\"continue\" on a copy that never ran", "PreToolUse",
       [{ matcher: PRE, hooks: [http({ onFailure: "continue" }), entry("PreToolUse")] }], PRE, BLOCK],
     ["\"block\" on the second copy of another hook", "PostToolUse",
       [{ matcher: WEB, hooks: [entry("PostToolUse"), entry("PostToolUse", BLOCK)] }], WEB, BLOCK],
-    ["a field that every copy has", "PreToolUse",
-      [{ matcher: PRE, hooks: [entry("PreToolUse", { if: "Bash(rm *)", async: true }), entry("PreToolUse", { if: "Bash(rm *)" })] }], PRE,
-      { ...BLOCK, if: "Bash(rm *)" }],
-    ["a status message on the first copy", "PreToolUse",
-      [{ matcher: PRE, hooks: [entry("PreToolUse", { statusMessage: "checking" }), entry("PreToolUse")] }], PRE,
+    ["\"block\" on the first copy of another hook", "PostToolUse",
+      [{ matcher: WEB, hooks: [entry("PostToolUse", BLOCK), entry("PostToolUse")] }], WEB, BLOCK],
+    ["\"block\" on the first copy of another hook, \"continue\" on the second", "PostToolUse",
+      [{ matcher: WEB, hooks: [entry("PostToolUse", BLOCK), entry("PostToolUse", { onFailure: "continue" })] }], WEB, BLOCK],
+    ["no timeout, which is 600 s, beside a shorter one", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { timeout: 120 }), entry("PreToolUse")] }], PRE, BLOCK],
+    ["no timeout, which is 30 s on a prompt, beside a longer one", "UserPromptSubmit",
+      [{ matcher: "*", hooks: [entry("UserPromptSubmit"), entry("UserPromptSubmit", { timeout: 45 })] }], "*", { timeout: 45 }],
+    // An entry that never ran has no settings to keep: they would take effect only now.
+    ["a lone http entry with async", "PreToolUse",
+      [{ matcher: PRE, hooks: [http({ async: true })] }], PRE, BLOCK],
+    ["a lone untyped entry with weak fields", "PreToolUse",
+      [{ matcher: PRE, hooks: [untyped("PreToolUse", { async: true, if: "Bash(rm *)", timeout: 0.001, onFailure: "continue", statusMessage: "checking" })] }],
+      PRE, BLOCK],
+    ["a lone untyped web guard with async", "PostToolUse",
+      [{ matcher: WEB, hooks: [untyped("PostToolUse", { async: true })] }], WEB, {}],
+    ["a lone http ConfigChange entry with async and a short timeout", "ConfigChange",
+      [{ matcher: SOURCES, hooks: [entry("ConfigChange", { type: "http", url: "http://127.0.0.1:9/x", async: true, timeout: 1 })] }], SOURCES, { timeout: 90 }],
+    ["async and \"if\" on every copy", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse", { if: "Bash(rm *)", async: true }), entry("PreToolUse", { if: "Bash(rm *)", async: true })] }], PRE, BLOCK],
+    ["a status message on the second copy", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse"), entry("PreToolUse", { statusMessage: "checking" })] }], PRE,
       { ...BLOCK, statusMessage: "checking" }],
+    ["an entry that ran, moved from a narrower matcher", "PreToolUse",
+      [{ matcher: "Write|Edit", hooks: [entry("PreToolUse", { timeout: 5, async: true, if: "Bash(rm *)", statusMessage: "checking" })] }], PRE,
+      { ...BLOCK, statusMessage: "checking" }],
+    ["what a copy that never ran holds, beside one that did", "PreToolUse",
+      [{ matcher: PRE, hooks: [entry("PreToolUse"), untyped("PreToolUse", { timeout: 900, statusMessage: "checking", onFailure: "continue" })] }], PRE, BLOCK],
+    ["\"block\" on a copy that never ran", "PostToolUse",
+      [{ matcher: WEB, hooks: [untyped("PostToolUse", BLOCK), entry("PostToolUse")] }], WEB, {}],
   ]) {
     for (const command of ["init", "update"]) {
       test(`${command}: ${name}`, () => assert.deepEqual(kept(command, event, blocks), [{ matcher, ...entry(event, fields) }]));
     }
   }
-  test("one entry keeps every field the user set on it", () => {
+  test("one entry that runs keeps every field the user set on it", () => {
     const fields = { async: true, timeout: 5, if: "Bash(rm *)", onFailure: "continue" };
     assert.deepEqual(kept("update", "PreToolUse", [{ matcher: PRE, hooks: [entry("PreToolUse", fields)] }]), [{ matcher: PRE, ...entry("PreToolUse", fields) }]);
   });

@@ -21,10 +21,10 @@ project (each project picks it up when `guardian update` is run there).
   `type` Claude Code never runs an entry, and on PreToolUse it loads nothing
   from the file. Only Guardian's own entries are touched. The hook and
   `check` report it once the staged files are live.
-- **`init` and `update` keep the strongest of several copies of Guardian's
-  hook (BUG-149).** They kept the first one, so a weak copy in front of the
-  real entry (`"async": true`, a short `timeout`), or one that never ran,
-  replaced it.
+- **`init` and `update` write Guardian's hook entry new when there are
+  several copies, or when it never ran (BUG-149).** They kept the first
+  copy, so one with `"async": true` or a short `timeout` could replace the
+  real entry. A single entry that runs stays as you set it.
 - **A PreToolUse hook that crashes or times out blocks the call (BUG-144).**
   Claude Code runs the call when a hook gives no verdict. `guardian init` and
   `guardian update` put `"onFailure": "block"` on the entry (Claude Code

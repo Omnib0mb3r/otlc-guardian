@@ -2155,7 +2155,7 @@ await describe("a hook entry without a valid type (BUG-149)", () => {
         s.hooks.Stop = [{ hooks: [mine] }];
         s.hooks.PreToolUse[0].hooks.push(mine);
         const said = mergeInto(file, s, options);
-        assert.match(said, /"type" put back/);
+        assert.match(said, /written new/);
         const after = readJson(file);
         assert.deepEqual(after.hooks.Stop, [{ hooks: [mine] }]);
         assert.deepEqual(after.hooks.PreToolUse[0].hooks[1], mine);

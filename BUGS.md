@@ -3066,6 +3066,12 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
 
     It stood behind a `cd` to that folder. The message: "This command names .claude, part of Guardian's own enforcement or settings, and is not a known read-only command. Guardian does not read every shell, interpreter and script form, so any command that names its files is confirmed by a person. To read them use the Read tool, cat or Get-Content. Approve only if you asked for it. Denied because this session runs with permission prompts bypassed; make this change by hand or leave bypass mode." The command does not hold `.claude`. A guess, not reproduced: `\/* imported *\/` is read as a glob, as in item 17.
 
+    The same message, for a `sed` over an ordinary script of this repo, run from its root. Again no `.claude` in it, and not reduced:
+
+    ```bash
+    sed -i 's/^\( *\)\(if (found.size % 100 === 0) \)\?console\.log(\(.*\));$/\1\2say(\3);/' scripts/settings-sessions.mjs; grep -n "say(\|console.log" scripts/settings-sessions.mjs
+    ```
+
     Two more with the same message the same day, not reduced: a `node -e` script that printed `Math.round(per * 889 / 60000)`, silent without that product, and a chain of `grep` over a log with `[^"]*` in the patterns.
 
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
@@ -3989,7 +3995,7 @@ Fixed in the second round too: `init` keeps an older `security/claude-settings.j
 
 Finding 3. With `{"type": "http", "url": ..., "command": <Guardian's>, "async": true}` put first in the PreToolUse block, which is silent (finding 4), `guardian update` keeps that first entry, sets its type to `command` and deletes the one that ran, so `"async": true` is left. The same on PostToolUse, with an entry without a type and `"timeout": 0.001, "async": true`. `mergeClaudeSettings()` takes the first Guardian entry it finds, and the type repair of `ea867e5`, which is live, makes it run.
 
-Fixed (2026-12-30): `strengthenEntry()` gives the entry that is kept the strongest value of each field among the copies that ran, and a block whose entry ran is chosen before one whose entry did not. With a single copy every field the user set stays. An unset `timeout` is taken as 60 s, as in the hook (BUG-152). Tests: "BUG-149: init and update keep the strongest of Guardian's entries" in `tests/init.test.js`, run through the CLI; both inputs above failed before, with `init` and with `update`.
+Fixed (2026-12-30), in two rounds. The first (`e96e172`) merged the copies field by field and was not clear: see the review of it below. Now a single entry that runs and stands in the right block stays as the user set it, with the repairs `init` and `update` make (the anchored command, ConfigChange's 90 s, `onFailure` on PreToolUse). In any other case `freshEntry()` writes Guardian's entry new. From the copies that ran it takes over `"onFailure": "block"`, `"continue"` on PreToolUse by the rule it had, a `timeout` longer than the new entry's and the first `statusMessage`; from one that never ran, nothing. A block whose entry ran is chosen before one whose entry did not. Tests: "BUG-149: init and update keep the strongest of Guardian's entries" in `tests/init.test.js`, run through the CLI.
 
 Finding 5, live too. `"disableAllHooks": false` in `settings.local.json` overrides `true` in `settings.json` (real session: the hooks ran; without the `false` they did not). Taking the `false` out is silent and turns the hooks off. `guardianPosture()` takes them for off when either file says so.
 
@@ -3999,11 +4005,22 @@ Finding 6, staged only. Each of these repairs asks for no reason:
 - The repaired file has `"env": {}`, or an `env` equal to the other file's.
 - It has `"permissions": {"allow": [5]}` beside a Stop command. Claude Code loads that file (BUG-073), so nothing takes effect that did not before.
 
-The first two are fixed in `settingsWeakening()` (2026-12-30): every view of a change is given the `otlcGuardian` settings of `settings.json`, and an `env` that sets nothing the other file does not set alike is no change. The third needs the table of values and is open with BUG-073. Tests: "put right" in `tests/hook.test.js`, five of them failing before. `GUARDIAN_TEST_MATCH` runs the tests whose name holds a text.
+The first two are fixed in `settingsWeakening()` (2026-12-30): every view of a change is given the `otlcGuardian` settings of `settings.json`, and when a dropped file is put right, an `env` it already held that is empty, or that the other file sets alike, is no change. The third needs the table of values and is open with BUG-073. Tests: "put right" in `tests/hook.test.js`, five of them failing before. `GUARDIAN_TEST_MATCH` runs the tests whose name holds a text.
 
 Finding 7, live too. A plugin in a settings file that is dropped when the session starts goes into the baseline, so putting the file right during the session passes the ConfigChange hook. SessionStart does list the plugin.
 
 Finding 8. A change to the settings does not count from the very next call: the call right after it still used the old settings.
+
+**Independent review of `e96e172` and `b6a5410` (2026-12-30): not clear.** The staged hook at `b6a5410` was: 600,000 made-up edits, with many repeats, gave none where it is silent and the live hook asks. The fault was in `init` and `update`:
+
+1. MEDIUM, blocking: with two copies, `"onFailure": "block"` on the one that was kept got lost, on every event but PreToolUse. Fixed, see finding 3.
+2. LOW: the "longest" timeout could be the shorter one, because an unset one was taken as 60 s (BUG-152). Fixed: 30 s for UserPromptSubmit, 600 s for Guardian's other events.
+3. MEDIUM, older than `e96e172`: an entry that never ran got its type back and kept its `async`, so Guardian ran without being able to block. In real sessions a payload was written after `guardian update`, and was refused with `async` taken off. Fixed, see finding 3.
+4. LOW, open, for the next round: `env` put right in one file is silent when the other file has it too but is dropped for a value Guardian does not know (BUG-073). The live hook is silent as well.
+5. LOW, open, for the next round: an empty `env` still asks when the edit adds it, in a file that is put right or a new one. The live hook asks as well.
+6. LOW: sentences in chapter 05 and here that said more than the code did. Corrected.
+
+Also open, for the next round: `check` says nothing about `"async": true` on Guardian's entry, and passes with a hook that cannot block.
 
 Limits. Beside these, the values Claude Code rejects for other reasons than their type are not seen: `SECURITY.md`, "Settings values Claude Code rejects for other reasons". And, the same on the live hook:
 
@@ -4046,6 +4063,8 @@ Nearest rows, ruled out: BUG-045 is how matchers and commands are compared; BUG-
 - With no timeout on the entry, a hook that is kept busy (BUG-144) can hold a call for up to 10 minutes before it is refused.
 
 Against the reference: BUG-139 records a SessionStart hook killed at 60 s, on 2026-12-29. So the real default has to be measured first.
+
+Measured (2026-12-30, real sessions, 2.1.352 on Windows, no `timeout` on the entry): a UserPromptSubmit hook was stopped at 30 s, as the reference says. SessionStart and PostToolUse hooks ran 130 s and a PreToolUse hook 150 s, to their own end, so 60 s is wrong there and the 600 s of the reference fits. `init` and `update` use these values since the fix of BUG-149; the PreToolUse hook does not yet.
 
 Not started. The hook is a protected file.
 

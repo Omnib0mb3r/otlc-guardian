@@ -1379,27 +1379,21 @@ function findMatcherBlock(arr, targetMatcher) {
   return arr.find((b) => canonicalMatcher(b.matcher) === target) ?? null;
 }
 
-const DEFAULT_HOOK_TIMEOUT_S = 60; // as the PreToolUse hook takes it
-const hookTimeout = (h) => (h.timeout === undefined ? DEFAULT_HOOK_TIMEOUT_S : typeof h.timeout === "number" ? h.timeout : 0);
+// Seconds Claude Code gives a command hook that sets no timeout.
+const defaultTimeout = (event) => (event === "UserPromptSubmit" ? 30 : 600);
 
 /**
- * Gives an entry of Guardian's the strongest value each field has among
- * its copies, since only this one is kept. A field Guardian does not judge
- * ("async", "if") can weaken the hook, so it stays only when every copy
- * has it alike.
- * @returns {boolean} whether the entry changed
+ * Guardian's entry written new, with what may be taken over from the copies
+ * it replaces. Any other field on them can weaken the hook ("async", "if").
+ * @param {object[]} ran - the copies Claude Code ran
+ * @param {string} [onFailure] - for a hook with blocksOnFailure
  */
-function strengthenEntry(mine, copies) {
-  const before = JSON.stringify(mine);
-  const alike = (field) => copies.every((h) => JSON.stringify(h[field]) === JSON.stringify(mine[field]));
-  for (const field of Object.keys(mine)) {
-    if (!["type", "command", "timeout", "statusMessage"].includes(field) && !alike(field)) delete mine[field];
-  }
-  if (copies.some((h) => h.onFailure === "block")) mine.onFailure = "block";
-  const { timeout } = copies.reduce((longest, h) => (hookTimeout(h) > hookTimeout(longest) ? h : longest), mine);
-  if (timeout === undefined) delete mine.timeout;
-  else mine.timeout = timeout;
-  return JSON.stringify(mine) !== before;
+function freshEntry(hook, ran, onFailure) {
+  const entry = hookEntry(hook, hook.blocksOnFailure ? onFailure : ran.find((h) => h.onFailure === "block")?.onFailure);
+  const longest = Math.max(...ran.map((h) => h.timeout).filter(Number.isFinite), 0);
+  if (longest > (entry.timeout ?? defaultTimeout(hook.event))) entry.timeout = longest;
+  const { statusMessage } = ran.find((h) => typeof h.statusMessage === "string") ?? {};
+  return statusMessage === undefined ? entry : { ...entry, statusMessage };
 }
 
 /**
@@ -1438,8 +1432,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
   let already = 0;
   let moved = 0;
   let anchored = 0;
-  let typed = 0;
-  let strengthened = 0;
+  let rewritten = 0;
   let timed = 0;
   let blocking = 0;
   const hooksDir = path.join(path.dirname(existingPath), "hooks");
@@ -1449,14 +1442,13 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
     existing.hooks[hook.event] = existing.hooks[hook.event] ?? [];
     const eventArr = existing.hooks[hook.event];
     const isGuardians = (h) => guardianHookCommand(h?.command)?.file === hook.file;
-    // Claude Code runs only the copies with the type "command"; the others
-    // count only when none ran.
+    // Claude Code runs only the entries with the type "command".
     const runs = (h) => isGuardians(h) && h.type === "command";
     const holds = (b, which) => Array.isArray(b?.hooks) && b.hooks.some(which);
-    const all = eventArr.flatMap((b) => (Array.isArray(b?.hooks) ? b.hooks.filter(isGuardians) : []));
-    const copies = all.some(runs) ? all.filter(runs) : all;
+    const copies = eventArr.flatMap((b) => (Array.isArray(b?.hooks) ? b.hooks.filter(isGuardians) : []));
+    const ran = copies.filter(runs);
     // A "continue" the user chose is kept wherever its entry stood; check warns of it.
-    const onFailures = copies.map((h) => h.onFailure);
+    const onFailures = ran.map((h) => h.onFailure);
     const onFailureAfter = onFailures.includes("continue") && !onFailures.includes("block") ? "continue" : blocks ? "block" : undefined;
 
     // Where Guardian's entry belongs: a block that already holds it, best
@@ -1492,30 +1484,20 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
     block.hooks = block.hooks ?? [];
 
     // Guardian's entry in any spelling (relative, or anchored through
-    // CLAUDE_PROJECT_DIR) is kept once, in the current anchored form, with
-    // any other fields the user set on it (BUG-028, BUG-037).
-    const own = block.hooks.filter(isGuardians);
-    const mine = own.find(runs) ?? own[0];
-    const duplicates = own.filter((h) => h !== mine);
-    if (!mine) {
-      const entry = hookEntry(hook);
-      strengthenEntry(entry, copies);
-      if (hook.blocksOnFailure) {
-        delete entry.onFailure;
-        if (onFailureAfter) entry.onFailure = onFailureAfter;
-      }
-      block.hooks.push(entry);
-      if (hook.blocksOnFailure) sayOlderHook(hook, blocks, false);
-      added++;
+    // CLAUDE_PROJECT_DIR) stands once, in the current anchored form. One
+    // that runs and is the only one stays as the user set it (BUG-028,
+    // BUG-037).
+    const [mine] = copies;
+    if (copies.length !== 1 || !runs(mine) || !block.hooks.includes(mine)) {
+      const at = block.hooks.findIndex(isGuardians);
+      const others = block.hooks.filter((h) => !isGuardians(h));
+      others.splice(at < 0 ? others.length : at, 0, freshEntry(hook, ran, onFailureAfter));
+      block.hooks = others;
+      if (hook.blocksOnFailure) sayOlderHook(hook, blocks, onFailures.includes("block") && onFailureAfter === undefined);
+      if (at < 0) added++;
+      else rewritten++;
       continue;
     }
-    // Without its type Claude Code never runs the entry, and on PreToolUse
-    // it loads nothing from the file.
-    if (mine.type !== "command") {
-      mine.type = "command";
-      typed++;
-    }
-    if (strengthenEntry(mine, copies)) strengthened++;
     // A timeout shorter than Guardian's would cut its hook off mid-check;
     // a longer one the user chose is kept.
     if (hook.timeout && !(mine.timeout >= hook.timeout)) {
@@ -1531,16 +1513,15 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
       }
       sayOlderHook(hook, blocks, had === "block" && onFailureAfter === undefined);
     }
-    if (mine.command === hook.command && duplicates.length === 0) {
+    if (mine.command === hook.command) {
       already++;
       continue;
     }
     mine.command = hook.command;
-    block.hooks = block.hooks.filter((h) => !duplicates.includes(h));
     anchored++;
   }
 
-  if (added === 0 && moved === 0 && anchored === 0 && typed === 0 && strengthened === 0 && timed === 0 && blocking === 0) {
+  if (added === 0 && moved === 0 && anchored === 0 && rewritten === 0 && timed === 0 && blocking === 0) {
     ok(`.claude/settings.json - all ${already} Guardian hook(s) already registered`);
     return;
   }
@@ -1549,8 +1530,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } 
   const notes = [
     moved > 0 ? `${moved} taken off a narrower or duplicate matcher block` : "",
     anchored > 0 ? `${anchored} command(s) anchored to the project root` : "",
-    typed > 0 ? `${typed} missing or wrong "type" put back` : "",
-    strengthened > 0 ? `${strengthened} given the strongest settings of its copies` : "",
+    rewritten > 0 ? `${rewritten} written new, in place of several copies or one that never ran` : "",
     timed > 0 ? `${timed} timeout(s) raised so the hook can finish its check` : "",
     blocking > 0 ? "\"onFailure\" of the PreToolUse entry changed" : "",
   ].filter(Boolean);
