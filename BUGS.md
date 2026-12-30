@@ -160,6 +160,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
 | BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
 | BUG-148 | OPEN | HIGH: a settings file that starts with a byte order mark has no settings protection: the PreToolUse hook is silent when a Write takes Guardian's hook out of it (not BUG-137, the ConfigChange hook forgetting a refused plugin; not BUG-099 item 11, where the ConfigChange hook refuses every change to such a file; not BUG-126, a BOM in a plugin's session marker; not BUG-073, a value of the wrong type, for which Claude Code loads nothing, where here it loads the file; not BUG-074, a command added to settings, where here Guardian's own is taken out; not BUG-144, what happens when the hook fails, where here it runs and finds nothing) |
+| BUG-149 | OPEN | HIGH: an edit that takes `type` off Guardian's own PreToolUse entry makes Claude Code load nothing from the settings file, every hook in it included, and the PreToolUse hook is silent, live and staged (not BUG-148, a file Claude Code loads and Guardian cannot read, where here it is the other way round; not BUG-073, a known key with a value of the wrong JSON type, where here the key is missing; not BUG-144, what happens when the hook fails, whose reader change covers `onFailure` only; not BUG-074, a command added to settings, which asks; not BUG-045, Guardian's entry losing coverage by its matcher or command; not BUG-137, a refusal that is forgotten; not BUG-063, a scanner that does not load) |
 
 <!-- INDEX END -->
 
@@ -3682,7 +3683,7 @@ Limits, the same on the live hook or by design:
 
 - Of two copies of the entry, one with `"block"` and one with `"continue"`, `init` and `update` can keep `"block"`.
 - For a wrong value in `settings.local.json`, `check` fails rightly but names `guardian update`, which does not edit that file. An `update` to a package with an older hook does not mention a `"block"` there; the next `check` does.
-- Claude Code 2.1.352 also drops the file for a hook entry with no `type` or an unknown one. The settings reader loads both.
+- Under the same three events Claude Code 2.1.352 also drops the file for a hook entry with no `type` or an unknown one. The settings reader loads both (BUG-149).
 
 - With Guardian's command registered twice, Claude Code 2.1.352 runs the last copy (user, project, then local settings; file order within one). Guardian counts the weakest copy, so taking the last `"block"` away beside an earlier weaker copy is silent.
 - Taking `"onFailure"` off another Guardian hook's entry is silent. That matters once ConfigChange has it.
@@ -3755,7 +3756,7 @@ One crash does not separate the scripts: at equal rates it would fall on the sta
 
 **Why it matters.** A hook that dies without a verdict lets the call through: tried in a real session, the command ran (BUG-144). `"onFailure": "block"` on the hook entry stops it.
 
-**Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. If the live hook crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
+**Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. It does not block the apply: one crash in 30,000 runs does not show that the staged hook is worse than the live one, and with `"onFailure": "block"` a crash refuses the call instead of letting it through.
 
 ### BUG-148: A settings file with a byte order mark is not protected
 
@@ -3773,6 +3774,34 @@ Found by the independent review of `d9e16c1`. Claude Code 2.1.352 loads a settin
 The review saw the same for a copy of the entry with `"async": true` added in `settings.local.json`. It also saw the hook ask when a Write keeps the mark and changes nothing. Windows PowerShell 5.1 writes the mark with `Set-Content -Encoding utf8`, so such a file needs no bad intent.
 
 Design: read the text without one leading mark in `parseSettings()` and in `loadSettingsText()`, which `guardian check` and AGT-003 use; the same change ends BUG-099 item 11 in the ConfigChange hook.
+
+Not started.
+
+### BUG-149: A hook entry without a valid type switches off the settings file unseen
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-073 is a known key with a value of the wrong JSON type, where here `type` is missing or an unknown word; BUG-144 is what happens when the hook fails, and its reader change covers `onFailure` only; BUG-148 is a file Claude Code loads and Guardian does not read, where here it is the other way round; BUG-074 is a command added to settings; BUG-045 is Guardian's entry losing coverage, which the hook does see for an unknown `type`.
+
+With such an entry under some events, Claude Code 2.1.352 loads nothing from the file, so every hook in it is off, Guardian's included. Tried in real sessions (`-p`, bypass mode, a throwaway config folder, a mock API), each entry beside a hook that denies the call:
+
+| Event of the entry | No `type` | `"type": "comand"` |
+|---|---|---|
+| PreToolUse, PermissionRequest, PreSkillShellCommand | file dropped, the command ran | file dropped, the command ran |
+| PostToolUse, Stop, SessionStart, UserPromptSubmit, ConfigChange | file loaded | file loaded |
+
+What the PreToolUse hook does with a Write to `.claude/settings.json` that makes such an entry, run through the hook test suite in default mode, where a weakening asks:
+
+| Change | Live | Staged |
+|---|---|---|
+| Guardian's own PreToolUse entry loses its `type` | silent | silent |
+| Guardian's own PreToolUse entry gets `"comand"` | ask | ask |
+| another PreToolUse hook added with no `type` | ask | ask |
+| another PreToolUse hook added with `"comand"` | ask | ask |
+
+So one edit switches every hook in the file off without a question. The three asks are for the lost coverage or the added command; none says that the file is dropped. The settings reader takes a missing `type` for a command and does not judge the word, so `guardian check` and AGT-003 count such a file as loaded.
+
+Design: `settingsTypeProblems()` reports a missing or unknown `type` under the three events that drop the file (`ON_FAILURE_EVENTS`), and `missingRegistrations()` and `hookCoverage()` stop counting an entry without one there.
 
 Not started.
 
