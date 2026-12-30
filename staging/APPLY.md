@@ -8,18 +8,20 @@ Read `staging/README.md` for why the staged copies exist.
 **Pending: BUG-148 and BUG-149 (with BUG-099 item 11), not cleared yet.** It
 waits for an independent review and a full staged suite. Three files, copied in
 this order, because the hook refuses every call when the settings reader
-beside it has no `settingsText()`:
+beside it lacks `settingsText()` or `dropsSettings()`:
 
 | Staged file | Live file | Change |
 |---|---|---|
 | `staging/security/claude-settings.js` | `security/claude-settings.js` | `settingsText()` decodes a settings file as Claude Code does; a missing or unknown hook `type` is reported under the three events that drop the file, and counts as no registration under every event |
 | `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` | `settingsEntries()` reads through `settingsText()` |
-| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads every settings file through `settingsText()`; coverage counts typed entries, and the other settings file only when Claude Code loads it |
+| `staging/hooks/injection-guard-hook.mjs` | `.claude/hooks/injection-guard-hook.mjs` | reads every settings file through `settingsText()`; only typed entries count as Guardian's coverage; a change is judged without the other settings file as well when Claude Code drops that one |
 
 `.claude/settings.json` does not change. Cleanup after it: `bin/guardian.js`
 and `security/03-audit.js` import `settingsText()` in place of their own
-copies, and the `stagedOnly()` tests become `test()`. Rollback: the hook back
-first, then the other two.
+copies, and the `stagedOnly()` tests become `test()`. Rollback in the reverse
+order: the hook, then `plugin-clearance.js`, then `claude-settings.js`. With
+the settings reader back before `plugin-clearance.js`, ConfigChange refuses
+every change and SessionStart checks nothing until both are back.
 
 **Applied on 2026-11-12, commit `1f7e068`. Nothing is pending.** Lex ran steps 1 to 3
 from `f52438d`, and step 3 matched: injection-guard 175 passed and 1 failed (the

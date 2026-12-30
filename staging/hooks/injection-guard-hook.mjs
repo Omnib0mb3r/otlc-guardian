@@ -170,16 +170,18 @@ const settingsModulePath = path.join(path.dirname(guardModulePath), "claude-sett
 
 let settingsText = null;
 let settingsTypeProblems = null;
+let dropsSettings = null;
 let matcherCovers = null;
 let EXACT_MATCHER = null;
 
 await loadModule("settings reader", settingsModulePath, (mod) => {
   settingsText         = typeof mod.settingsText === "function" ? mod.settingsText : null;
   settingsTypeProblems = typeof mod.settingsTypeProblems === "function" ? mod.settingsTypeProblems : null;
+  dropsSettings        = typeof mod.dropsSettings === "function" ? mod.dropsSettings : null;
   matcherCovers        = typeof mod.matcherCovers === "function" ? mod.matcherCovers : null;
   EXACT_MATCHER        = mod.EXACT_MATCHER instanceof RegExp ? mod.EXACT_MATCHER : null;
-  return Boolean(settingsText && settingsTypeProblems && matcherCovers && EXACT_MATCHER);
-}, "settingsText(), settingsTypeProblems(), matcherCovers() and EXACT_MATCHER");
+  return Boolean(settingsText && settingsTypeProblems && dropsSettings && matcherCovers && EXACT_MATCHER);
+}, "settingsText(), settingsTypeProblems(), dropsSettings(), matcherCovers() and EXACT_MATCHER");
 
 // ---------------------------------------------------------------------------
 // DEFAULT WATCH LIST
@@ -7151,9 +7153,8 @@ function hookIdentity(command, root) {
 }
 
 /**
- * @param {boolean} [everyEntry] - count entries Claude Code does not run
- *   for want of a type, too. For the file as it was: taking such an entry
- *   out still asks, and putting its type back does not.
+ * @param {boolean} [runs] - false for the entries that are not command
+ *   hooks: ones with no type or an unknown one, which Claude Code never runs
  * @returns {Map<string, { timeout: number, onFailure: number, anchored: boolean, extras: Set<string> }>}
  *   "event \0 tool \0 hook" -> the lowest timeout, the weakest onFailure
  *   (failureRank()) and the extra fields (hookExtras()) of all its registrations. Claude Code runs one copy of
@@ -7164,14 +7165,14 @@ function hookIdentity(command, root) {
 const MATCHERLESS_EVENTS = new Set(["UserPromptSubmit"]);
 const ANY_TOOL = "";
 
-function hookCoverage(settings, root, tools, everyEntry = false) {
+function hookCoverage(settings, root, tools, runs = true) {
   const coverage = new Map();
   const hooks = settings?.hooks && typeof settings.hooks === "object" ? settings.hooks : {};
   for (const [event, blocks] of Object.entries(hooks)) {
     if (!Array.isArray(blocks)) continue;
     for (const block of blocks) {
       for (const h of Array.isArray(block?.hooks) ? block.hooks : []) {
-        if (typeof h?.command !== "string" || (h.type !== "command" && !everyEntry)) continue;
+        if (typeof h?.command !== "string" || (h.type === "command") !== runs) continue;
         const timeout = typeof h.timeout === "number" ? h.timeout : DEFAULT_HOOK_TIMEOUT_S;
         const { id, anchored } = hookIdentity(h.command, root);
         const extras = hookExtras(event, h);
@@ -7281,19 +7282,16 @@ function pluginPosture(...layers) {
 
 /**
  * Guardian's standing across settings.json and settings.local.json together.
- * @param {"project" | "local"} edited - the file being changed. The other
- *   one's hooks count only when Claude Code loads that file.
- * @param {boolean} everyEntry - see hookCoverage(), for the edited file
+ * @param {string} [brokenIn] - the text of the file as it was, whose entry
+ *   without a valid type stands in where no entry runs: taking it out then
+ *   still asks, and putting its type back does not. Beside one that runs
+ *   it must not count, or its weak fields would become the baseline.
  */
-function guardianPosture(projectText, localText, root, tools, edited, everyEntry) {
+function guardianPosture(projectText, localText, root, tools, brokenIn = "") {
   const project = parseSettings(projectText);
   const local = parseSettings(localText);
-  const coverageOf = (settings, isEdited) => {
-    if (isEdited) return hookCoverage(settings, root, tools, everyEntry);
-    return hookCoverage(settings && settingsTypeProblems(settings).length === 0 ? settings : null, root, tools);
-  };
-  const coverage = coverageOf(project, edited === "project");
-  for (const [key, entry] of coverageOf(local, edited === "local")) {
+  const coverage = hookCoverage(project, root, tools);
+  for (const [key, entry] of hookCoverage(local, root, tools)) {
     const seen = coverage.get(key);
     coverage.set(key, {
       timeout: Math.min(seen?.timeout ?? Infinity, entry.timeout),
@@ -7301,6 +7299,9 @@ function guardianPosture(projectText, localText, root, tools, edited, everyEntry
       anchored: Boolean(seen?.anchored) || entry.anchored,
       extras: new Set([...(seen?.extras ?? []), ...entry.extras]),
     });
+  }
+  for (const [key, entry] of hookCoverage(parseSettings(brokenIn), root, tools, false)) {
+    if (!coverage.has(key)) coverage.set(key, entry);
   }
   // The hook reads its own config from settings.json only (loadSettings).
   const cfg = project?.otlcGuardian && typeof project.otlcGuardian === "object" ? project.otlcGuardian : {};
@@ -7362,11 +7363,11 @@ function settingsWeakening(absPath, after) {
   // of either file is tested against the same tools.
   const root = path.dirname(path.dirname(absPath));
   const tools = [...new Set([...GUARDIAN_TOOLS, ...[current, other, after ?? ""].flatMap((t) => listedTools(parseSettings(t)))])];
-  const pair = (text, everyEntry) => (isLocal
-    ? guardianPosture(other, text, root, tools, "local", everyEntry)
-    : guardianPosture(text, other, root, tools, "project", everyEntry));
-  const was = pair(current, true);
-  const guarded = [...was.coverage.keys()].filter((k) => GUARDIAN_HOOK_FILES.some((f) => k.split("\u0000")[2].includes(f)));
+  const pair = (text, beside, brokenIn) => (isLocal
+    ? guardianPosture(beside, text, root, tools, brokenIn)
+    : guardianPosture(text, beside, root, tools, brokenIn));
+  const was = pair(current, other, current);
+  const guarded = guardedKeys(was);
   const hasConfig = was.ignorePaths.length > 0 || was.watchPaths.length > 0 || !was.extendDefaults;
 
   if (after === null) {
@@ -7385,9 +7386,23 @@ function settingsWeakening(absPath, after) {
     return ["result would not be a valid JSON object, so Claude Code loads nothing from the file, hooks and permission rules included"];
   }
 
-  const now = pair(after, false);
   const reasons = settingsTypeProblems(parsedAfter)
     .map((p) => `${p}, so Claude Code loads nothing from the file, hooks and permission rules included`);
+  reasons.push(...postureWeakening(was, pair(after, other)));
+  // The other file, when Claude Code loads nothing from it, keeps no hook
+  // running and has switched nothing off yet, so the change is judged
+  // without it as well.
+  const parsedOther = parseSettings(other);
+  if (parsedOther !== null && dropsSettings(parsedOther)) {
+    reasons.push(...postureWeakening(pair(current, "", current), pair(after, "")));
+  }
+  return [...new Set(reasons)];
+}
+
+/** The ways one standing (guardianPosture()) is weaker than the one before it. */
+function postureWeakening(was, now) {
+  const reasons = [];
+  const guarded = guardedKeys(was);
   if (now.disableAllHooks && !was.disableAllHooks) reasons.push("disableAllHooks is turned on");
   for (const [key, what] of now.commands) {
     if (!was.commands.has(key)) reasons.push(`${safeEcho(what, 60)} is added or changed: a command Claude Code runs, which Guardian cannot judge (it can delete Guardian's files or rewrite tool input)`);
@@ -7441,7 +7456,12 @@ function settingsWeakening(absPath, after) {
   if (addedIgnores.length > 0) reasons.push(`otlcGuardian.ignorePaths gains ${addedIgnores.length} entr${addedIgnores.length === 1 ? "y" : "ies"}`);
   const removedWatches = was.watchPaths.filter((p) => !now.watchPaths.includes(p));
   if (removedWatches.length > 0) reasons.push(`otlcGuardian.watchPaths loses ${removedWatches.length} entr${removedWatches.length === 1 ? "y" : "ies"}`);
-  return [...new Set(reasons)];
+  return reasons;
+}
+
+/** The keys of a standing's coverage that run one of Guardian's hook files. */
+function guardedKeys(posture) {
+  return [...posture.coverage.keys()].filter((k) => GUARDIAN_HOOK_FILES.some((f) => k.split("\u0000")[2].includes(f)));
 }
 
 /** The text a Write/Edit/MultiEdit leaves in a settings file, or null when it cannot be computed. */

@@ -1913,6 +1913,52 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
       rmSync(base, { recursive: true, force: true });
     }
   };
+  // A settings reader from before the functions the hooks load from it.
+  const olderReader = (dir) => {
+    const file = path.join(dir, "security", "claude-settings.js");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll("settingsText", "olderText").replaceAll("dropsSettings", "olderDrops"));
+  };
+  // The staged package lacks files check requires, so its exit code says nothing here.
+  const hookWorks = ({ stdout, stderr }) => {
+    assert.match(stdout + stderr, /PreToolUse hook fires on a known-bad payload/);
+    assert.match(stdout + stderr, /Every installed Guardian hook is registered/);
+    assert.doesNotMatch(stdout + stderr, /older than the hooks/);
+  };
+  const gitLikeClone = (dir) => rmSync(path.join(dir, ".claude"), { recursive: true });
+  for (const [name, prepare] of [
+    ["a clone with security/ and no .claude/", gitLikeClone],
+    ["an install without the plugin hooks", (dir) => {
+      for (const f of ["config-change-guard", "session-start-guard", "prompt-notice"]) rmSync(path.join(dir, ".claude", "hooks", `${f}.mjs`));
+      rmSync(path.join(dir, "security", "plugin-clearance.js"));
+    }],
+  ]) {
+    stagedOnly(`init in ${name} beside an older settings reader writes nothing and names update, which repairs it (BUG-148)`, () => inPackage(({ dir, run }) => {
+      assert.equal(run("init").status, 0);
+      olderReader(dir);
+      prepare(dir);
+      const before = readdirSync(dir, { recursive: true }).sort();
+      const r = run("init");
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /guardian update/);
+      assert.deepEqual(readdirSync(dir, { recursive: true }).sort(), before);
+      assert.equal(run("update").status, 0);
+      hookWorks(run("check"));
+    }));
+  }
+  stagedOnly("check fails on a settings reader older than the hooks beside it (BUG-148)", () => inPackage(({ dir, run }) => {
+    assert.equal(run("init").status, 0);
+    olderReader(dir);
+    const r = run("check");
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /claude-settings\.js is older than the hooks/);
+  }));
+  test("init beside a current settings reader works on a clone with security/ and no .claude/", () => inPackage(({ dir, run }) => {
+    assert.equal(run("init").status, 0);
+    gitLikeClone(dir);
+    assert.equal(run("init").status, 0);
+    hookWorks(run("check"));
+  }));
+
   // A folder where the hook file belongs stops the copy.
   const blockCopy = (dir) => {
     rmSync(path.join(dir, PRE_REL), { recursive: true, force: true });

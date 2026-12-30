@@ -227,6 +227,17 @@ export function settingsTypeProblems(settings) {
 }
 
 /**
+ * Whether Claude Code loads nothing from a file with these settings. A
+ * wrong value in a hook entry drops the file only under STRICT_EVENTS;
+ * settingsTypeProblems() reports it under every event.
+ */
+export function dropsSettings(settings) {
+  if (!jsonTypeIs(settings.hooks, "object")) return settingsTypeProblems(settings).length > 0;
+  const hooks = Object.fromEntries(Object.entries(settings.hooks).filter(([event]) => STRICT_EVENTS.has(event)));
+  return settingsTypeProblems({ ...settings, hooks }).length > 0;
+}
+
+/**
  * One settings file as Claude Code loads it: the object, or null with the
  * reasons it loads nothing (not JSON, not an object, a value of the wrong
  * type; Claude Code then drops the whole file, hooks included).

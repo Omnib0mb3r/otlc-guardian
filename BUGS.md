@@ -3842,13 +3842,25 @@ So one edit switches every hook in the file off without a question. The three as
 
 - `settingsTypeProblems()` reports a missing or unknown `type` under the three events (`STRICT_EVENTS`, `HOOK_TYPES`), so the hook, `check` and AGT-003 say that the file is dropped. A type Claude Code adds later is reported until it is added to the list.
 - `missingRegistrations()` counts an entry only with `"type": "command"`, under every event.
-- `hookCoverage()` does the same for the file as it will be. For the file as it is, it counts Guardian's entry with any type, so a Write of `{}` over a broken file still asks, and putting the type back is silent.
-- The other settings file's hooks count only when Claude Code loads that file. Before, a copy in a dropped `settings.local.json` hid that the hook was taken out of `settings.json`; so did one in a file dropped for a value of the wrong type (BUG-073).
+- `hookCoverage()` does the same. In the file as it is, Guardian's entry without a valid type stands in only where no entry runs, so a Write of `{}` over a broken file still asks, and putting the type back is silent.
+- When Claude Code drops the other settings file (`dropsSettings()`), a change is judged twice, with that file and without it, and either answer asks. Before, a copy in a dropped `settings.local.json` hid that the hook was taken out of `settings.json`, and a `disableAllHooks` or a command in it hid the same one added to the file that loads; the live hook has this gap for a value of the wrong type (BUG-073) too.
 - `init` and `update` put a missing or wrong type back on Guardian's own entries, never on another hook.
 
 While Guardian's entry has no valid type, every other edit of that file asks too, until the type is back.
 
 Tests: "(BUG-149)" in `tests/hook.test.js` and `tests/plugin-hooks.test.js`.
+
+**Second round (independent review of `ea867e5`, 2026-12-30).** Two findings blocked, both silent where the live hook asks:
+
+- An entry that never runs, put beside Guardian's own with `"timeout": 0.001` or `"async": true`, was silent and became part of the baseline, so the same fields on the real entry were silent next. An entry of type `http` or `prompt` with Guardian's command did it too. It counts now only where no entry runs.
+- Any wrong value in the other settings file made Guardian leave that file out. Under Stop, a wrong `timeout`, `async`, `matcher` or missing `hooks` array does not make Claude Code drop the file (real sessions), so a weak copy added to `settings.local.json` was silent and won. Hence `dropsSettings()` and judging both ways.
+
+Fixed with them: `init` keeps an older `security/claude-settings.js`, and the hooks it adds beside it could not load it and refused every call. `init` stops before writing there and names `guardian update`, and `check` fails on it (`readerTooOld()`).
+
+Limits, the same on the live hook:
+
+- `check`, AGT-003 and the hook still say that Claude Code loads nothing from a file with a wrong value in a hook under an event such as Stop. It does load it (`settingsTypeProblems()`).
+- `init` and `update` rewrite the JSON, so a number past what JavaScript holds changes (`12345678901234567890`, `1e400`) and of two equal keys the last is kept.
 
 ### BUG-150: The installed guardian command does nothing
 

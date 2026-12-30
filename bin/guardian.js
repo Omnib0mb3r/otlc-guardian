@@ -989,6 +989,12 @@ function runCheck() {
     }
   }
 
+  if (readerTooOld(CWD)) {
+    err("security/claude-settings.js is older than the hooks that load it, so they refuse every change");
+    log(`     ${c.dim}Run ${c.reset}${c.cyan}guardian update${c.dim} to replace it.${c.reset}`);
+    failed++;
+  }
+
   // ── Behavior-file gate ──────────────────────────────────────────────
   // CLAUDE.md, AGENTS.md, and GEMINI.md are individually optional, but at
   // least one MUST be present - without any of them, Guardian has no
@@ -1848,6 +1854,24 @@ function initPreflightProblems(root) {
   return problems;
 }
 
+const READER_FUNCTIONS = ["settingsText", "dropsSettings"];
+
+/**
+ * Whether a project's settings reader lacks a function that a file loading
+ * it calls. init keeps files that are there and adds those that are not, so
+ * `adding` judges a missing one by the copy init would add.
+ */
+function readerTooOld(root, { adding = false } = {}) {
+  const read = (rel) => {
+    const file = path.join(root, rel);
+    return readFile(existsSync(file) || !adding ? file : path.join(ROOT, rel));
+  };
+  const reader = read("security/claude-settings.js");
+  if (reader === "") return false; // reported as missing
+  const users = [read(".claude/hooks/injection-guard-hook.mjs"), read("security/plugin-clearance.js")];
+  return READER_FUNCTIONS.some((name) => !reader.includes(`function ${name}(`) && users.some((text) => text.includes(`${name}(`)));
+}
+
 /**
  * runInit for the CLI. A failure after the preflight (a locked file, a
  * permission error) stops the run with the reason and what to do, not a
@@ -1874,6 +1898,12 @@ function runInit({ refresh = false } = {}) {
   if (blockers.length > 0) {
     for (const b of blockers) err(b);
     err(`Nothing was written. Fix the file by hand, then re-run guardian ${refresh ? "update" : "init"}.`);
+    process.exit(1);
+  }
+
+  if (!refresh && readerTooOld(CWD, { adding: true })) {
+    err("security/ holds files of an older Guardian, which init keeps, and the hooks it would add cannot load them.");
+    err("Nothing was written. Run guardian update, which replaces them.");
     process.exit(1);
   }
 
