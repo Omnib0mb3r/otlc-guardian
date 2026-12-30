@@ -682,17 +682,19 @@ function missingMoveSource(ctx, dir, src) {
  * Whether a copy or a move onto `dest` lands inside it: it is a folder. An
  * earlier call read again finds the folder it made itself (mv kit tools),
  * so there the source must be inside it by name, unless `dest` holds the
- * project, or the source has a file's extension and `dest` was made before
- * the source was fetched. A folder can have an extension too (next.js),
- * and a rename keeps the time it was made.
+ * project or was made before the source was fetched: a rename keeps the
+ * time a folder was made. That time says nothing of a folder that was
+ * there before an archive was unpacked into it, or before a clone, which
+ * brings its .git.
  */
 function landsInside(ctx, dir, to, src = "") {
   const dest = ctx.abs(dir, to);
   const folder = statSync(dest, { throwIfNoEntry: false });
   if (!folder?.isDirectory()) return false;
   const root = foldPath((ctx.root ?? "").replace(/\\/g, "/"));
+  const from = ctx.abs(dir, src);
   return !ctx.history || root === foldPath(dest) || root.startsWith(`${foldPath(dest).replace(/\/$/, "")}/`) ||
-    (/\.[A-Za-z]\w{0,9}$/.test(src) && folder.birthtimeMs < ctx.fetchedAt(ctx.abs(dir, src))) ||
+    (folder.birthtimeMs < ctx.fetchedAt(from) && !ctx.unpacked.has(foldPath(from)) && !existsSync(`${dest}/.git`)) ||
     existsSync(`${dest}/${path.posix.basename(src.replace(/\\/g, "/"))}`);
 }
 
@@ -2647,6 +2649,7 @@ const SPECIAL_BUILTINS = new Set([":", ".", "source", "break", "continue", "eval
 // those is complete. These are the names known to carry nothing a
 // program runs; a command that sets any other is not plain (H6).
 const HARMLESS_ENVIRONMENT = new Set(["NODE_ENV", "CI", "FORCE_COLOR", "NO_COLOR", "TERM", "TZ", "LANG", "LC_ALL", "DEBUG", "PORT"]);
+const MAX_READER_STAGES = 200;
 // The names that change which program a known reader is, or what it runs.
 const READER_ENVIRONMENT = /^(?:PATH|IFS|ENV|HOME|PAGER|MANPAGER|EDITOR|VISUAL|SHELLOPTS|BASHOPTS|CDPATH|(?:BASH|LD|DYLD|GIT|LESS|RIPGREP|MSYS)\w*)$/i;
 // A program spelled with a relative path is the one its name says only
@@ -3895,8 +3898,11 @@ function guardedNameIn(texts, dialect, cwd, root, watches = () => false) {
     // reads is given (npm test | grep ".*"), or a commit message, is not
     // a path (BUG-087).
     // So a pattern is no path after a variable is set either: F=a.js; grep
-    // -n 'x *=' $F (BUG-099). Blanking keeps every place in the text.
-    const read = dialect === "bash" ? bareWordText(text, dialect, plainSink, outside, hooksFolder, matched, true).text : left;
+    // -n 'x *=' $F (BUG-099). Blanking keeps every place in the text. The
+    // time this takes grows with the cube of the stages, so a longer command
+    // goes without it.
+    const short = lexShell(text, dialect).tokens.filter((tok) => CONTROL_OPERATORS.has(tok.op)).length <= MAX_READER_STAGES;
+    const read = dialect === "bash" && short && /[*?[]/.test(left) ? bareWordText(text, dialect, plainSink, outside, hooksFolder, matched, true).text : left;
     const globbed = left.replace(/[\s\S]/g, (ch, at) => (read[at] === " " ? " " : ch));
     for (const view of nameViews(dialect === "powershell" ? withoutProducts(globbed) : globbed, PATH_RUN_CHAR, dialect)) {
       for (const run of view.split(/[\s;|&<>()=,]+/)) {
@@ -5154,6 +5160,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
   // by the step that wrote it, and the last step that printed fetched
   // content. `origin` is the step being read.
   found.fetchOf ??= new Map();
+  found.unpacked ??= new Set();
   found.stdoutFetch ??= null;
   found.origin ??= null;
   // Git Bash spells a drive as a folder (/c/Users); PowerShell and cmd do
@@ -5190,6 +5197,11 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // out (Lex, 2026-11-12, with P1): where the content lands is not
     // known, so it can be the project root or a watched path.
     if (sources.some(fetched) && UNSPELLED[dialect].test(p)) found.carried.push({ command: p, to: null, own: true });
+  };
+  /** An archive fills a folder, which may have been there before. */
+  const unpack = (dir, folder) => {
+    add(dir, folder, [DOWNLOADED]);
+    found.unpacked.add(fold(abs(dir, folder)));
   };
   /** Whether a source is what a download, a clone or an archive brings, also behind a line filter. */
   const fetched = (source) => source === DOWNLOADED ||
@@ -5263,7 +5275,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     const files = out.filter((s) => path.isAbsolute(s));
     if (files.length > 0) found.fileVars.set(name, files);
   };
-  const ctx = { assign, add, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
+  const ctx = { assign, add, unpack, unpacked: found.unpacked, abs, recurse, present, under, within, unread, marked, fetchedBy, holds, holding, inbound, carry, fetchedIn, dialect, decoded: found.decoded,
     quiet: [], filter, root: found.root, plugins: found.plugins, ownerClears: found.ownerClears, runs: found.runs, localRuns: found.localRuns, fetchedVars: found.fetchedVars, fileVars: found.fileVars, history: Boolean(found.history), fetchedAt: found.fetchedAt, launches: found.launches, switches: found.switches, substituted: [] };
 
   const { tokens, subs, subsAt, heredocs, uncertain } = lexShell(command, dialect);
@@ -5334,7 +5346,7 @@ function shellWriteTargets(command, cwd, depth = 0, dialect = "bash", found = { 
     // [IO.Compression.ZipFile]::ExtractToDirectory('a.zip', 'dir') unpacks into dir (re-probe 4, E7).
     for (const m of command.matchAll(DOTNET_ZIP_EXTRACT)) {
       const literal = /^(['"])(.*)\1$/.exec(callArguments(command, m.index + m[0].length)?.[1] ?? "");
-      add(cwd, literal ? literal[2] || "." : ".", [DOWNLOADED]);
+      unpack(cwd, literal ? literal[2] || "." : ".");
     }
     // [Environment]::SetEnvironmentVariable('CLAUDE_CODE_SAFE_MODE', '1', 'User')
     // turns hooks off for the sessions started after it (BUG-093).
@@ -6158,7 +6170,7 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     for (const p of pathLikeWords(code)) {
       if (!ROOT_WORD.test(p) && (writes || namesGuardFile(abs(dir, p)))) add(dir, p);
     }
-    for (const dest of archiveDestinations(args, code)) add(dir, dest, [DOWNLOADED]);
+    for (const dest of archiveDestinations(args, code)) ctx.unpack(dir, dest);
   } else if (COPY_COMMANDS.has(name)) {
     const valued = new Set(COPY_VALUE_OPTIONS[name] ?? []);
     // A valued long option may be cut short (install --own root; H9).
@@ -6187,8 +6199,10 @@ function commandWrites(allWords, dir, ctx, input = { pipeIn: [], reads: [] }) {
     const dest = target ?? paths[paths.length - 1];
     const sources = paths.filter((p) => p !== dest);
     // Into a directory each source keeps its name; onto a file the sources replace it.
-    const intoDir = target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
-      || Boolean(dest && landsInside(ctx, dir, dest, sources[0]));
+    // -T takes the destination as the copy itself, a folder or not.
+    const exact = cut && args.some((a) => /^-[A-RU-Za-fh-ln-np-su-z]*T/.test(a) || longOption(a, "--no-target-directory"));
+    const intoDir = !exact && (target !== undefined || sources.length > 1 || /[\\/]$/.test(dest ?? "")
+      || Boolean(dest && landsInside(ctx, dir, dest, sources[0])));
     const recursive = name === "mv" || args.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive" || a === "--archive" ||
       (cut && (longOption(a, "--recursive") || longOption(a, "--archive"))));
     // A symbolic link keeps its source as spelled, and a relative one is
@@ -6510,7 +6524,7 @@ function tarWrites(args, dir, ctx) {
     }
   }
   if (!extract) return;
-  if (members.length === 0) ctx.add(dir, into, [DOWNLOADED]);
+  if (members.length === 0) ctx.unpack(dir, into);
   for (const m of members) ctx.add(dir, `${into}/${m}`, [DOWNLOADED]);
 }
 
@@ -6538,7 +6552,7 @@ function unzipWrites(args, dir, ctx) {
     else if (!excluding) members.push(a);
   }
   if (archive === null) return;
-  if (members.length === 0) ctx.add(dir, into, [DOWNLOADED]);
+  if (members.length === 0) ctx.unpack(dir, into);
   for (const m of members) ctx.add(dir, `${into}/${m}`, [DOWNLOADED]);
 }
 
@@ -6563,7 +6577,7 @@ function sevenZipWrites(args, dir, ctx) {
     if (m[1]) into.push(archiveFolder(m[1]));
     else into.push(".", archiveFolder(args[k + 1] ?? "."));
   }
-  for (const folder of into.length ? into : ["."]) ctx.add(dir, folder, [DOWNLOADED]);
+  for (const folder of into.length ? into : ["."]) ctx.unpack(dir, folder);
 }
 
 // ---------------------------------------------------------------------------
@@ -6817,7 +6831,7 @@ function powershellWrites(name, args, dir, ctx, stdin, piped = null) {
   } else if (name === "expand-archive") {
     // What the archive holds lands in -DestinationPath, the working
     // folder by default, as with unzip (re-probe 4, E7), unread (L1).
-    add(dir, archiveFolder(psPaths(args, name, ["destinationpath"], 1)[0] ?? "."), [DOWNLOADED]);
+    ctx.unpack(dir, archiveFolder(psPaths(args, name, ["destinationpath"], 1)[0] ?? "."));
   } else if (PS_RENAMERS.has(name)) {
     const [target] = psPaths(args, name, ["path", "literalpath"], 0);
     const [newName] = psPaths(args, name, ["newname"], 1);
@@ -7681,7 +7695,7 @@ function firstFetchedInto(marks, file) {
  * install.sh). A target keeps the step that fetched its source.
  * @param {Map<string, { sources: Set<string> }>} targets - from shellWriteTargets()
  * @param {Array} filters - the found.filters its "filter:N" sources name
- * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number> }} marks
+ * @param {{ inbound: Set<string>, fetchOf: Map<string, string>, times: Map<string, Array>, own: Map<string, number>, unpacked: Set<string> }} marks
  * @param {number} call - the command's number; Infinity for the one being
  *   judged, whose targets are not on disk as it leaves them
  */
@@ -7697,6 +7711,7 @@ function carryMarks(targets, filters, marks, call = Infinity) {
   const carried = [];
   for (const [target, entry] of targets) {
     const from = [...entry.sources].map(markedSource).find(Boolean);
+    if (from && marks.unpacked.has(foldPath(from))) marks.unpacked.add(foldPath(target));
     if (from) carried.push([foldPath(target), fetchStepOf(marks.fetchOf, from), call === Infinity ? NaN : fetchedInto(marks, from)]);
   }
   for (const [key, step, since] of carried) {
@@ -7711,7 +7726,7 @@ function carryMarks(targets, filters, marks, call = Infinity) {
  * wrote out in full, by the number of the last call that did.
  */
 function earlierFetches(calls, root) {
-  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map() };
+  const marks = { inbound: new Set(), fetchOf: new Map(), times: new Map(), own: new Map(), unpacked: new Set() };
   for (const [k, { command, dialect, file, cwd, at, failed }] of calls.entries()) {
     if (file) {
       marks.own.set(foldPath(path.resolve(cwd, file).replace(/\\/g, "/")), k);
@@ -7719,7 +7734,7 @@ function earlierFetches(calls, root) {
     }
     // A source this same call fetches has no mark yet.
     const fetchedAt = (source) => Math.min(firstFetchedInto(marks, source), Date.parse(at));
-    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf };
+    const found = { decoded: [], filters: [], quiet: [], root, history: true, fetchedAt, inbound: marks.inbound, fetchOf: marks.fetchOf, unpacked: marks.unpacked };
     const targets = shellWriteTargets(command, cwd, 0, dialect, found);
     if (!failed) for (const key of found.spelled) marks.own.set(key, k);
     for (const [target, entry] of targets) if (entry.sources.has(DOWNLOADED)) mark(marks, foldPath(target), k, Date.parse(at));

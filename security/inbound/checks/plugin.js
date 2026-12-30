@@ -178,45 +178,106 @@ export function checkPluginConfig(ctx, listed) {
 const INLINE_COMMAND = /(?<=^|\s)!`([^`]+)`/;
 const COMMAND_BLOCK = /```!\s*([^\n]*)/;
 
-// In the patterns below each repeat ends where the next can begin, so a
-// match takes linear time on any input.
-const YAML_TAG = String.raw`!(?:<[^<>\s]*>|(?!<)[^\s,{}[\]&]*)`;
-// A `hooks` key in YAML: at the start of a line or in a flow collection,
-// after a list dash, an explicit key's `?`, its value's `:`, a tag or an
-// anchor, quoted or not, with comments allowed before its colon.
-const HOOKS_KEY = new RegExp(
-  String.raw`(?:^|[{,[])[ \t]*(?:(?:[-?:]|&[^\s,{}[\]&]*|${YAML_TAG})[ \t]+)*["']?hooks["']?(?:\s*#[^\n]*\n)*\s*:`, "m");
-// An anchor, where a YAML value can begin. An alias makes its text a key
-// anywhere, so the anchor counts whatever it names. An alias alone is not
-// valid YAML, and a bare glob (*.md) looks like one.
-const YAML_ANCHOR = new RegExp(String.raw`(?:^|[-?:][ \t])[ \t]*(?:${YAML_TAG}[ \t]+)*&[^\s,{}[\]&]`, "m");
-const FLOW_ANCHOR = new RegExp(String.raw`(?:[{,[]|["']:)[ \t]*(?:${YAML_TAG}[ \t]+)*&[^\s,{}[\]&]`);
-const FLOW_COLLECTION = /(?:^|[-?:][ \t])[ \t]*[{[]/m;
-const YAML_ESCAPE = /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8}))/g;
+// How YAML can spell a `hooks` key. Whatever the form, the word itself
+// stands in the text once a quoted string's escapes are read, so the check
+// looks for the word and then for what can make it a key: a colon after it,
+// an explicit key's `?`, or an anchor and an alias. Every step takes linear
+// time on any input.
+const YAML_ESCAPE = /\\(?:x([\dA-Fa-f]{2})|u([\dA-Fa-f]{4})|U([\dA-Fa-f]{8}))/g;
+const YAML_SPACE = /[\s\u0085]/;
+const HOOKS_WORD = /(?<![\w-])hooks(?![\w-])/;
+const EXPLICIT_KEY = /(?:^|[\s\u0085,{[])\?(?:[\s\u0085"'&!*|>]|$)/;
+const ANCHOR = /(?:^|[\s\u0085,:{}[\]"'])&[^ \t\n]/;
+const ALIAS = /(?:^|[\s\u0085,:?{}[\]"'])\*[^ \t\n]/;
 
-/** The YAML that opens a Markdown file, its character escapes read; "" when there is none. */
+/** The YAML that opens a Markdown file; "" when there is none. It can end later than where Claude Code ends it, never earlier. */
 function frontmatter(text) {
   const lines = text.replace(/^\ufeff/, "").split(/\r\n|\r|\n/);
   if (!lines[0].startsWith("---")) return "";
-  const end = lines.findIndex((line, i) => i > 0 && line.startsWith("---"));
-  return lines.slice(1, end === -1 ? undefined : end).join("\n").replace(YAML_ESCAPE, (all, x, u, U) => {
+  const rest = lines.slice(1);
+  if (!rest.some((line) => line.includes("---"))) return "";
+  const end = rest.findIndex((line) => line.startsWith("---"));
+  return rest.slice(0, end === -1 ? undefined : end).join("\n");
+}
+
+/** YAML as it stands, with the lines a backslash carries on joined, and each with its character escapes read. */
+function yamlReadings(yaml) {
+  const decoded = (text) => text.replace(YAML_ESCAPE, (all, x, u, U) => {
     const code = parseInt(x ?? u ?? U, 16);
     return code <= 0x10ffff ? String.fromCodePoint(code) : all;
   });
+  const joined = yaml.replace(/\\\n[ \t]*/g, "");
+  return [...new Set([yaml, joined, decoded(yaml), decoded(joined)])];
+}
+
+/** Whether a mapping's key can begin at a place in YAML: at the start of a line or in a flow collection, behind indicators, tags and anchors. */
+function startsKey(yaml, at) {
+  let i = at - 1;
+  if (yaml[i] === '"' || yaml[i] === "'") i--;
+  for (;;) {
+    const end = i;
+    while (i >= 0 && yaml[i] !== "\n" && YAML_SPACE.test(yaml[i])) i--;
+    if (i < 0 || yaml[i] === "\n" || ",{[}]".includes(yaml[i])) return true;
+    if (i === end) return false;
+    let start = i;
+    while (start > 0 && !" \t\n".includes(yaml[start - 1])) start--;
+    const word = yaml.slice(start, i + 1);
+    if (/(?:^\ufeff?|[,{[}\]])[&!]/.test(word) || /[,{[}\]][-?:]$/.test(word)) return true;
+    if (!/^\ufeff?[-?:]$/.test(word)) return false;
+    i = start - 1;
+  }
+}
+
+/** Whether YAML can give a mapping a `hooks` key. */
+function namesHooks(yaml) {
+  if (!HOOKS_WORD.test(yaml)) return false;
+  if (EXPLICIT_KEY.test(yaml) || (ANCHOR.test(yaml) && ALIAS.test(yaml))) return true;
+  const flow = /[{[]/.test(yaml);
+  // The next colon and line end after a place, each found once.
+  const nextOf = (ch) => {
+    let last = -1;
+    return (from) => {
+      if (last < from) last = yaml.indexOf(ch, from);
+      if (last < 0) last = yaml.length;
+      return last;
+    };
+  };
+  const colonAfter = nextOf(":");
+  const lineEndAfter = nextOf("\n");
+  for (let at = yaml.indexOf("hooks"); at >= 0; at = yaml.indexOf("hooks", at + 1)) {
+    let next = at + "hooks".length;
+    const quoted = yaml[next] === '"' || yaml[next] === "'";
+    if (quoted) next++;
+    // Some parsers pass over other text between a quoted key and its colon.
+    const loose = quoted && colonAfter(next) < lineEndAfter(next);
+    while (next < yaml.length && YAML_SPACE.test(yaml[next])) next++;
+    if (quoted && yaml[next] === ":" && yaml[at - 1] === yaml[at + "hooks".length]) return true;
+    // In a flow collection a comment can stand before the colon.
+    const key = yaml[next] === ":" || (flow && yaml[next] === "#") || (loose && !",]}".includes(yaml[next]));
+    if (key && startsKey(yaml, at)) return true;
+  }
+  return false;
+}
+
+/** Where the body begins as Claude Code cuts it: right after the first "---" that follows the opening line, wherever that stands; 0 with no frontmatter. */
+function bodyStart(text) {
+  const opening = /^\ufeff?---\s*\n/.exec(text);
+  const close = opening ? text.indexOf("---", opening[0].length) : -1;
+  return close < 0 ? 0 : close + 3;
 }
 
 /** What Claude Code runs when it loads this file as a skill, a command or an agent, one entry for each form. */
 function markdownCommands(text, rel, found) {
-  const yaml = frontmatter(text);
-  // A backslash at the end of a line carries a quoted string on.
-  if (HOOKS_KEY.test(yaml) || HOOKS_KEY.test(yaml.replace(/\\\n[ \t]*/g, ""))) {
+  if (yamlReadings(frontmatter(text)).some(namesHooks)) {
     found.push({ rel, what: "hooks", where: "frontmatter", does: "run when it is loaded" });
-  } else if (YAML_ANCHOR.test(yaml) || (FLOW_COLLECTION.test(yaml) && FLOW_ANCHOR.test(yaml))) {
-    found.push({ rel, what: "a YAML anchor", where: "frontmatter", does: "can make a hooks key out of any text" });
   }
+  const start = bodyStart(text);
   for (const [form, what] of [[INLINE_COMMAND, "an inline command"], [COMMAND_BLOCK, "a command block"]]) {
-    const m = form.exec(text);
-    if (m) found.push({ rel, what, where: `line ${text.slice(0, m.index).split("\n").length}`, does: `runs ${shown(m[1].trim())}` });
+    const whole = form.exec(text);
+    const m = whole ?? form.exec(text.slice(start));
+    if (!m) continue;
+    const at = m.index + (whole ? 0 : start);
+    found.push({ rel, what, where: `line ${text.slice(0, at).split("\n").length}`, does: `runs ${shown(m[1].trim())}` });
   }
 }
 
