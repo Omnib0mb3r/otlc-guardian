@@ -798,24 +798,17 @@
       "source": {
        "properties": {
         "source": {
-         "anyOf": [
-          {
-           "enum": [
-            "url",
-            "hostPattern",
-            "github",
-            "git",
-            "npm",
-            "file",
-            "directory",
-            "settings",
-            "pathPattern",
-            "skills-dir"
-           ]
-          },
-          {
-           "type": "number"
-          }
+         "enum": [
+          "url",
+          "hostPattern",
+          "github",
+          "git",
+          "npm",
+          "file",
+          "directory",
+          "settings",
+          "pathPattern",
+          "skills-dir"
          ]
         },
         "plugins": {
@@ -824,18 +817,11 @@
            "source": {
             "properties": {
              "source": {
-              "anyOf": [
-               {
-                "enum": [
-                 "github",
-                 "url",
-                 "git-subdir",
-                 "npm"
-                ]
-               },
-               {
-                "type": "number"
-               }
+              "enum": [
+               "github",
+               "url",
+               "git-subdir",
+               "npm"
               ]
              }
             }

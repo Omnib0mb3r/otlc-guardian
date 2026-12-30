@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { checkSettings, loadSettingsRules } from "../staging/security/settings-rules.js";
-import { SETTINGS_SHAPES } from "./settings-shapes.js";
+import { SETTINGS_SHAPES, TRIED_WITH } from "./settings-shapes.js";
 
 let passed = 0;
 const failures = [];
@@ -84,6 +84,20 @@ test("every correction rests on shapes that were tried", () => {
     assert.ok(shapes.length > 0, place);
     for (const name of shapes) assert.ok(SETTINGS_SHAPES.has(name), `${place}: ${name}`);
   }
+});
+
+test("a setting that takes any value was tried with every JSON type", () => {
+  const tried = new Set([...SETTINGS_SHAPES.values()].map(({ settings: { hooks, ...rest } }) => JSON.stringify(rest)));
+  const free = Object.entries(rules.schema.properties).filter(([, rule]) => Object.keys(rule).length === 0).map(([name]) => name);
+  assert.ok(free.length > 0);
+  for (const name of free) {
+    for (const value of [null, true, false, 5, "x", [], [5], {}, { zzz: 5 }]) {
+      assert.ok(tried.has(JSON.stringify({ [name]: value })), `${name} = ${JSON.stringify(value)}`);
+    }
+  }
+});
+test("the sessions were run on the schema the rules come from", () => {
+  assert.equal(TRIED_WITH.schema, rules.about.commit);
 });
 
 console.log(`\n🔍 [OTLC GUARDIAN] settings-rules.test.js RESULTS\n   Passed : ${passed}\n   Failed : ${failures.length}\n`);

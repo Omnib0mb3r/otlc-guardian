@@ -8,7 +8,12 @@
  *
  * It keeps what decides whether a value is accepted, drops the prose, and
  * applies CORRECTIONS: the places where real sessions showed Claude Code to
- * differ from the schema. Then run node tests/settings-rules.test.js.
+ * differ from the schema.
+ *
+ * After a refresh, run node scripts/settings-sessions.mjs, which tries every
+ * rule on the installed Claude Code and writes tests/settings-shapes.js,
+ * then node tests/settings-rules.test.js. Where that fails, CORRECTIONS
+ * need a change.
  */
 
 import { writeFileSync } from "node:fs";
@@ -31,10 +36,8 @@ const TEXT = { type: "string" };
 const YES_NO = { type: "boolean" };
 const HOOK = "$defs.hookCommand.anyOf";
 const KINDS = ["command", "prompt", "agent", "http", "mcp_tool"];
-/** One of a few words, which Claude Code checks, or a number, which it lets pass. */
-const word = (words) => ({ anyOf: [{ enum: words }, { type: "number" }] });
 
-// Settings that load with a value of the wrong type.
+// Settings that load with a value of any type.
 const UNCHECKED = ["askUserQuestionTimeout", "autoConnectIde", "autoInstallIdeExtension", "browserExternalPageTools", "deniedMcpServers",
   "diffTool", "disableBrowserExternalNavigation", "disableMobileSimulatorTools", "externalEditorContext", "footerLinksRegexes",
   "forceLoginGatewayUrl", "managedMcpServers", "permissionExplainerEnabled", "policyHelper", "preferredNotifChannel",
@@ -131,8 +134,8 @@ async function main(wanted) {
   const known = source.properties.extraKnownMarketplaces.additionalProperties.properties.source;
   const listed = known.anyOf.find((form) => form.properties.source.const === "settings").properties.plugins.items.properties.source;
   const marketplace = { additionalProperties: { properties: { source: { properties: {
-    source: word(words(known, source.properties.strictKnownMarketplaces.items, source.properties.blockedMarketplaces.items)),
-    plugins: { items: { properties: { source: { properties: { source: word(words(listed)) } } } } },
+    source: { enum: words(known, source.properties.strictKnownMarketplaces.items, source.properties.blockedMarketplaces.items) },
+    plugins: { items: { properties: { source: { properties: { source: { enum: words(listed) } } } } } },
   } } } } };
 
   const schema = reduce(source);

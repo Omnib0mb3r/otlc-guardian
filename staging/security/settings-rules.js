@@ -16,7 +16,11 @@
 
 import { readFileSync } from "node:fs";
 
-/** What a rule may hold. "additionalProperties": false means other names are unknown, not wrong. */
+/**
+ * What a rule may hold, as in JSON Schema but for two: with
+ * "additionalProperties": false other names are unknown, not wrong, and
+ * "enum" judges text only; a "type" beside it judges the rest.
+ */
 export const RULE_KEYWORDS = ["type", "const", "enum", "minimum", "maximum", "exclusiveMinimum", "minLength", "minItems", "maxItems",
   "pattern", "format", "items", "properties", "required", "additionalProperties", "propertyNames", "anyOf", "$ref"];
 
@@ -60,7 +64,7 @@ function judge(rule, value, at, rules) {
     return { rejected, unknown };
   }
   if ("const" in rule && value !== rule.const) reject(JSON.stringify(rule.const), { kind: true });
-  if (rule.enum && !rule.enum.includes(value)) reject(rule.enum.map((w) => JSON.stringify(w)).join(" or "));
+  if (rule.enum && typeof value === "string" && !rule.enum.includes(value)) reject(rule.enum.map((w) => JSON.stringify(w)).join(" or "));
   if (typeof value === "number") {
     if (value < rule.minimum) reject(`at least ${rule.minimum}`);
     if (value > rule.maximum) reject(`at most ${rule.maximum}`);
