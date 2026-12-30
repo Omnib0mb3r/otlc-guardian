@@ -3656,7 +3656,7 @@ A native stack overflow in Node gave the same two results as the crash (with `-p
 
 - `init` and `update` put `"onFailure": "block"` on the PreToolUse entry, and keep a `"continue"` the user set. The setting refuses exit 1, which the hook used for a repair it lets through, so with the setting alone `git checkout -- security/01-injection-guard.js` was refused while the hook said it was let through. A repair now exits 0 with a warning and no decision (`letRepairThrough()`), and the setting is written only for a hook file that has that function. Until the staged hook is applied, `init` and `update` write no `onFailure`.
 - `guardian check` warns when the setting is missing or `"continue"`, when it stands beside an older hook file, and when Claude Code is older than 2.1.295.
-- With `"onFailure": "blok"` on a command or http hook under PreToolUse, Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"` there. Under PostToolUse, UserPromptSubmit and Stop, and on prompt, agent and mcp_tool hooks, the rest of the file loads.
+- With `"onFailure": "blok"` on a command or http hook under PreToolUse, PermissionRequest or PreSkillShellCommand, Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"` there. Under every other event tried, and on prompt, agent and mcp_tool hooks, the file loads.
 - The hook asked when an agent added the setting and was silent when one removed it; now the other way round.
 
 Claude Code 2.1.294, the last release without the setting, accepts the field and runs the hook; a crash still lets the call through there. Older ones were not tried.
@@ -3673,7 +3673,16 @@ User's path, tried in real sessions from a package with the staged files, bypass
 
 With them: a value Claude Code rejects is replaced, `check` names the settings file, and a folder in the hook file's place no longer crashes it. The settings reader reported a wrong `onFailure` on every hook, which asked for no reason; it reads the field only where Claude Code drops the file. Both FAQ repairs were typed with `!` in an open session with the hook file missing: the file came back and the next call ran.
 
+**Third round (independent review of `4ecfa02`, 2026-12-30; the fix is not reviewed yet).** Two findings blocked:
+
+- The second round had narrowed the settings reader to PreToolUse. Under PermissionRequest and PreSkillShellCommand Claude Code drops the file too, so `check` called an install fine in which no hook ran. The reader judges the three events now (`ON_FAILURE_EVENTS`).
+- For an entry in `settings.local.json` beside an older hook file, `check` said to set `"block"` by hand, which refuses repairs. It says to run `guardian update` first now.
+
 Limits, the same on the live hook or by design:
+
+- Of two copies of the entry, one with `"block"` and one with `"continue"`, `init` and `update` can keep `"block"`.
+- For a wrong value in `settings.local.json`, `check` fails rightly but names `guardian update`, which does not edit that file. An `update` to a package with an older hook does not mention a `"block"` there; the next `check` does.
+- Claude Code 2.1.352 also drops the file for a hook entry with no `type` or an unknown one. The settings reader loads both.
 
 - With Guardian's command registered twice, Claude Code 2.1.352 runs the last copy (user, project, then local settings; file order within one). Guardian counts the weakest copy, so taking the last `"block"` away beside an earlier weaker copy is silent.
 - Taking `"onFailure"` off another Guardian hook's entry is silent. That matters once ConfigChange has it.

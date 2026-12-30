@@ -688,7 +688,8 @@ function hookFailureNotes(root) {
       }
     }
     if (values.has(undefined) && (passes || repairsPassWithBlock(shippedHook(hook)))) {
-      notes.push(`${entry} has no "onFailure": "block", ${runsUnread}. ${shared ? "Run guardian update" : "Set it by hand"}`);
+      notes.push(`${entry} has no "onFailure": "block", ${runsUnread}. ` +
+        (shared ? "Run guardian update" : passes ? "Set it by hand" : "Run guardian update for a newer hook file, then set it by hand"));
     }
     if (values.has("continue")) notes.push(`${entry} has "onFailure": "continue", ${runsUnread}. Set it to "block" unless you chose this`);
   }

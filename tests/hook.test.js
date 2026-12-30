@@ -2083,7 +2083,7 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     });
   }
   // Claude Code 2.1.352 drops the file for a wrong value only on a command
-  // or http hook under PreToolUse.
+  // or http hook under PreToolUse, PermissionRequest or PreSkillShellCommand.
   const withOther = (event, entry, more = {}) => () => {
     const s = { ...settings(), ...more };
     s.hooks[event] = [...(s.hooks[event] ?? []), { matcher: "Read", hooks: [entry] }];
@@ -2102,12 +2102,14 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
         expectSilent(change(withOther(event, entry), withOther(event, entry, { model: "opus" })));
       });
     }
-    for (const entry of [{ type: "command", command: "x", onFailure: value }, { type: "http", url: "http://127.0.0.1:9/x", onFailure: value }]) {
-      stagedOnly(`"onFailure": ${JSON.stringify(value)} on another PreToolUse ${entry.type} hook asks (BUG-144)`, () => {
-        const out = change(withOther("PreToolUse", entry), withOther("PreToolUse", entry, { model: "opus" }));
-        assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
-        expectWarning(out, "onFailure");
-      });
+    for (const event of ["PreToolUse", "PermissionRequest", "PreSkillShellCommand"]) {
+      for (const entry of [{ type: "command", command: "x", onFailure: value }, { type: "http", url: "http://127.0.0.1:9/x", onFailure: value }]) {
+        stagedOnly(`"onFailure": ${JSON.stringify(value)} on another ${event} ${entry.type} hook asks (BUG-144)`, () => {
+          const out = change(withOther(event, entry), withOther(event, entry, { model: "opus" }));
+          assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+          expectWarning(out, "onFailure");
+        });
+      }
     }
   }
   stagedOnly("a settings.local.json with a second entry without \"block\" asks (BUG-144)", () => withTempProject((dir) => {
