@@ -3674,10 +3674,12 @@ User's path, tried in real sessions from a package with the staged files, bypass
 
 With them: a value Claude Code rejects is replaced, `check` names the settings file, and a folder in the hook file's place no longer crashes it. The settings reader reported a wrong `onFailure` on every hook, which asked for no reason; it reads the field only where Claude Code drops the file. Both FAQ repairs were typed with `!` in an open session with the hook file missing: the file came back and the next call ran.
 
-**Third round (independent review of `4ecfa02`, 2026-12-30; the fix is not reviewed yet).** Two findings blocked:
+**Third round (independent review of `4ecfa02`, 2026-12-30).** Two findings blocked:
 
 - The second round had narrowed the settings reader to PreToolUse. Under PermissionRequest and PreSkillShellCommand Claude Code drops the file too, so `check` called an install fine in which no hook ran. The reader judges the three events now (`ON_FAILURE_EVENTS`).
 - For an entry in `settings.local.json` beside an older hook file, `check` said to set `"block"` by hand, which refuses repairs. It says to run `guardian update` first now.
+
+**Fourth round (independent review of `6d90ab6`, 2026-12-30; the fix is not reviewed yet).** One finding blocked, in the same function: for a `"continue"` beside an older hook file, `check` said to set `"block"`. It says to run `guardian update` first now, and says nothing where the package has no newer hook, as for a missing setting. The review confirmed the three events in 36 event names on Claude Code 2.1.352, and the same split on 2.1.332 and 2.1.345 for those three and Stop. Claude Code 2.1.294 loads a file with a wrong value under them, so there the reader is stricter than it needs to be.
 
 Limits, the same on the live hook or by design:
 

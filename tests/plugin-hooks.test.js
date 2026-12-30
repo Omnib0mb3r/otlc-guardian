@@ -1935,6 +1935,28 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
     assert.deepEqual(notes(), []);
   }));
 
+  for (const name of ["settings.json", "settings.local.json"]) {
+    test(`beside an older hook file, check never says to set "continue" in ${name} to "block" before guardian update`, () => {
+      for (const olderShipped of [false, true]) {
+        inPackage(({ dir, run }) => {
+          assert.equal(run("init").status, 0);
+          makeOlder(dir);
+          writeJson(path.join(dir, ".claude", name), preSettings({ onFailure: "continue" }));
+          const notes = () => { const r = run("check"); return (r.stdout + r.stderr).split("\n").filter((l) => l.includes("Hook failure: ") && l.includes(`.claude/${name}`)); };
+          if (olderShipped) {
+            assert.deepEqual(notes(), [], "no hook to update to");
+            return;
+          }
+          assert.equal(notes().length, 1);
+          assert.match(notes()[0], /guardian update.*then set it to "block"/);
+          assert.equal(run("update").status, 0);
+          assert.match(notes()[0], /Set it to "block"/);
+          assert.doesNotMatch(notes()[0], /guardian update/);
+        }, { olderShipped });
+      }
+    });
+  }
+
   for (const event of ["PermissionRequest", "PreSkillShellCommand"]) {
     test(`check fails on a wrong "onFailure" on a ${event} hook, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
       const s = readJson(file);
