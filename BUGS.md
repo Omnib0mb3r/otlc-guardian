@@ -158,6 +158,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-144 | OPEN | HIGH: a padded command keeps the PreToolUse hook busy past its timeout, and Claude Code then runs the command unjudged (not BUG-143 or BUG-139, the plugin folder check in the ConfigChange hook, which has its own limit; not BUG-142, what that check misses; not BUG-137, a plugin refusal that is forgotten; not BUG-023, a scanner pattern on a comment flood; not BUG-063, a scanner that does not load; not BUG-096, whose limits list other slow inputs but is about code fetched in an earlier call) |
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
 | BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
+| BUG-147 | OPEN | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
 
 <!-- INDEX END -->
 
@@ -2981,6 +2982,16 @@ Found by the independent re-probe at `c134eec`, 2026-12-29, in the staged hooks:
     - `git ls-files | while read -r f; do grep 'x *y' "$f"; done`.
     - `for f in *; do grep x "$f"; done`, where `*` itself matches `.claude`.
 15. Also denied by both hooks, open (independent review of `dfa0481`, 2026-12-29). Bash: `echo $((A * B))` after an assignment, `X=1; awk '{ s += $1 * 2 }' a.txt`, `sed -n '1,20p' $FILE; grep -nE '^\s*(async )?function .*\(' $FILE`, `X=1; git commit -m 'fix: a * b'`, `export MSYS_NO_PATHCONV=1; grep -n 'x *y' src/a.js`. PowerShell: `$total = $a.Count * $b.Count`, `return $a * $b`, `$x = [int]$y * 60`.
+16. Also denied by both hooks, open (2026-12-30): a `.*` in a regular expression inside inline code is read as a glob that matches `.claude`. Seen in a bypass-mode session on this repo, "This command names .claude". The part that was denied, run in a scratch folder outside the project:
+
+    ```bash
+    node -e '
+    const fs=require("fs");let s=fs.readFileSync("crash.mjs","utf8");
+    s=s.replace(/const command = .*;/,()=>"const command = "+JSON.stringify("git clone https://example.test/r \"$DIR\"")+";").replace("tool_name: \"PowerShell\"","tool_name: \"Bash\"");
+    fs.writeFileSync("crash-clone.mjs",s)'
+    ```
+
+    The smallest form is `node -e 's=s.replace(/const command = .*;/,"x")'`. The same script with `s.replace("a","b")` is silent.
 
 The exemption of item 13 takes time that grows with the cube of the commands in the text: 2,000 repeats of `echo "$S" | cat` after `S=1` ran past 90 s where the live hook takes 0.3 s (independent review of `dfa0481`). It is left out past 200 commands (`MAX_READER_STAGES`) and when the text holds no glob; such a command is judged as the live hook judges it.
 
@@ -3650,5 +3661,26 @@ The hook reads the copy as landing in `./kitx/`, because the target is a folder 
 A fix cannot simply take `-T` for the option: it can be another option's value (`cp -fS -T notes/CLAUDE.md docs`, BUG-096), and then the file written is hidden. Judging both readings, file by file, would cover each. `cp -rT docs/manual .` must stay silent.
 
 Not started.
+
+### BUG-147: The PreToolUse hook's Node process dies with an access violation
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-144 is a hook that runs past its timeout; BUG-077 is the test harness stopping a slow hook, reported as status null, or as its own message since the fix; BUG-063 is a scanner that cannot be loaded, where the hook exits by itself and says so.
+
+Seen twice, both on the staged hook, in full runs of the staged hook suite on Windows 11 with Node 24.22.1:
+
+| Commit | Suite result | Test |
+|---|---|---|
+| `dfa0481` | 3898 passed, 1 failed | `asks (PowerShell): cd src; $env:USERPROFILE = '..'; cd ~; Remove-Item -Recurse security` |
+| `8ec3fd8` | 3925 passed, 1 failed | `asks: git clone https://example.test/r "$DIR"` |
+
+Both failed with `Hook exited with non-zero status 3221225477:` and an empty stderr. That is 0xC0000005, an access violation in the process itself; an error in the hook's JavaScript would give another exit code and a message. Whether the verdict was written before the process died is not known: the suite does not keep the output of a failed run. Another full run at `dfa0481`, by a reviewer, passed 3899 of 3899.
+
+The second input was run 200 times more through the staged hook, the live hook and an empty script: no crash. At one crash in several thousand runs that says little.
+
+**Why it matters.** Claude Code does not take a hook that fails for a deny, so the call may go through unjudged. `"onFailure": "block"` on the hook entry would cover it (BUG-144, not tried in a session).
+
+**Cause unknown.** Next: the crash rate of the staged hook, the live hook and an empty script, run interleaved on 50 inputs from the suite, at least 15,000 runs each. If the live hook or the empty script crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
 
 <!-- DETAILS END -->
