@@ -165,6 +165,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-151 | SMOKE-TESTING | MEDIUM: `guardian init` stops halfway when Guardian was installed from an npm tarball, because npm leaves `.gitignore` out of a package (not BUG-061, a stop on the project's own invalid settings; not BUG-060, files of Guardian's own that `init` copied and should not; not BUG-025, an `update` that overwrote nothing; not BUG-094, a Node warning; not BUG-001, an audit rule; not BUG-150, where the command does nothing at all; not BUG-063, a package file `init` did copy) |
 | BUG-152 | OPEN | LOW: the PreToolUse hook takes 60 s for Claude Code's default hook timeout, and Claude Code's reference says 600 s (not BUG-045, how matchers and commands are compared; not BUG-073, a timeout of the wrong type; not BUG-094, a Node warning; not BUG-025, an `update` that overwrote nothing; not BUG-001, an audit rule; not BUG-144, what happens when the time runs out; not BUG-077, the test harness's own limit; not BUG-139 or BUG-143, the limits the plugin hooks set themselves) |
 | BUG-153 | SMOKE-TESTING | LOW: `npm pack` puts untracked local files in the package, a session's lock file and Python's compiled files (not BUG-151, a file npm leaves out of the package; not BUG-150, an installed command that does nothing; not BUG-148, how a settings file is decoded; not BUG-152, the hook's default timeout; not BUG-060, tracked files of Guardian's own that `init` copied into projects) |
+| BUG-154 | OPEN | HIGH: a plugin from a folder marketplace runs from the marketplace's own folder, and Guardian checks and digests the copy in the plugin cache, so a hook added to the source after the clearance runs unjudged (not BUG-098, a marketplace that is never judged on ConfigChange, where here the plugin is judged at the wrong folder; not BUG-100, a clearance under older rules; not BUG-101, records lost when two sessions write at once; not BUG-138, a marketplace whose source changed under the same name, where here it is the same; not BUG-145, what the marketplace's entry defines, fixed in the same change; not BUG-137, a refusal that is forgotten; not BUG-141, an owner's clearance lost to another version; not BUG-089, an install that reaches no check; not BUG-144, a hook that runs out of time; not BUG-148, how a settings file is decoded) |
 
 <!-- INDEX END -->
 
@@ -3722,6 +3723,68 @@ Nearest rows, ruled out: BUG-142 is commands in the plugin's own Markdown; BUG-0
 
 An entry in `marketplace.json` can define a plugin's hooks and servers itself. The plugin's folder is what is judged, and the marketplace's folder is read without `pluginFolder`, so neither shows them. Chapter 04 states it as a limit. The independent review of `dfa0481` confirmed it in Claude Code 2.1.352: an entry with `"strict": false` and a plain `hooks` block installed, the plugin and the marketplace were both recorded as clean, and its SessionStart hook ran.
 
+**What Claude Code loads from an entry (2026-12-30).** Real installs and `-p` sessions, 2.1.352 on Windows, from a folder marketplace, 126 mixes of field, `strict` and the plugin's own `.claude-plugin/plugin.json`:
+
+| Entry field | No `plugin.json` | `plugin.json`, `strict` true or absent | `plugin.json`, `strict` false |
+|---|---|---|---|
+| `hooks`, inline object | runs | runs, and replaces the plugin's own hooks for that event | the plugin fails to load ("conflicting manifests") |
+| `hooks`, a path | not loaded ("not yet supported in a marketplace entry"); the plugin's own hooks still run | the same | the plugin fails to load |
+| `hooks`, a list | the install is refused | the same | the same |
+| `mcpServers`, inline or a path | runs | not loaded | not loaded |
+| `lspServers`, inline or a path | loaded | not loaded | not loaded |
+| `commands`, `skills`, `agents` by path | loaded | loaded | the plugin fails to load |
+
+Without a `plugin.json`, `strict` made no difference. The documentation (the marketplace reference, read 2026-12-30) says the same and that the default is true. A path in an entry resolves against the plugin's folder, so `"mcpServers": "./extra/m.json"` names a file `checkPluginConfig()` does not read today.
+
+Open points:
+
+- Monitors, as `monitors` or `experimental.monitors`: recorded at install, never seen to start, in `-p` or in a terminal session. The plugin's own `monitors/monitors.json` did not start either (`-p`), so this says nothing about entries.
+- `commands` as an object with `content`: recorded, no command loaded.
+- `settings`: recorded, no effect seen; a status line would not show with `-p`.
+- `headersHelper`, a command string by the documentation: not tried.
+
+**Which copy counts.**
+
+| Marketplace | Entry in force | Seen |
+|---|---|---|
+| Git, cloned to `plugins/marketplaces/<name>` | `entryDeclarations` in the plugin's record in `installed_plugins.json`, written at install | an edited record ran; an edited clone did not, nor hooks added to it; `claude plugin marketplace update` alone changed nothing. With `entryDeclarations` taken out, the hook still ran, so the clone's catalog is the fallback |
+| Folder | the live `marketplace.json` in that folder | an edit ran at the next session, also where the entry had no hooks at install; an edited record did not |
+| Inline, `"source": "settings"` in `extraKnownMarketplaces` | none | entry `hooks` and `mcpServers` were not kept and did not run |
+
+Not tried: a marketplace from a URL or a `file` source, and one from GitHub, taken to be as git.
+
+A record holds more than the entry's fields: `strict` is always there, with `relativeSource` or `sourceIsExternal`, and a monitor gains `"when": "always"`. A record made by an older Claude Code has no `entryDeclarations`.
+
+**Decided (2026-12-30).**
+
+1. The entry is judged with the plugin, not with the marketplace. The official catalog has 12 entries with `lspServers`; judging the marketplace would hold all of it.
+2. Any command or server in the entry in force holds as `plugin-runs-command`, whatever `strict` or a `plugin.json` says, and `headersHelper` counts as a command. This can hold what Claude Code ignores today.
+3. The clearance digest takes in the entry in force: every field except `name`, `description`, `version`, `author`, `category`, `tags`, `keywords`, `homepage`, `repository`, `license` and `source`, so a field that is new to Guardian counts. An entry with none of the counted fields must leave the digest as it is today. For that, `strict` counts only beside another counted field, and `relativeSource` and `sourceIsExternal` never do.
+4. BUG-154, the folder a plugin runs from, is fixed in the same change: the entry's paths resolve against that folder.
+5. `security/inbound/checks/plugin.js` goes through `staging/` with the clearance module. `tests/staging.mjs` can overlay it: it copies its `LAYOUT` first and `security/inbound` after, so the order has to change, or the live file overwrites the staged one. Only if that fails is the live file edited, doing nothing new until the apply, with a test that `inbound-check` gives the same verdicts.
+
+**Design.** In `security/plugin-clearance.js`, one function gives the entry in force for `<p>@<m>` from the two tables above; one that should be there and cannot be read holds. `foldersDigest()`, for a plugin, adds a digest of the counted fields (`canonical()`), outside the per-folder cache of `openDigestCache()`. `checkFolders()` hands the entry to `checkInboundTree()` as an option, and `checkPluginConfig()` reads it with the loop it has for `plugin.json` (`MANIFEST_FIELDS`, `collect()`, `pluginPath()`), naming the marketplace entry as the place. The plugin's own files are judged as now.
+
+**Blast radius.**
+
+- `foldersDigest()`, `judge()`, `sessionState()`, `ownerClear()` and the digest cache are used by the ConfigChange hook, the SessionStart hook, `guardian plugin clear`, `tests/plugin-hooks.test.js` and `tests/fuzz/clearfuzz.mjs`.
+- `checkPluginConfig()` runs only with `pluginFolder`. `inbound-check`, which another project's mailbox calls, never sets it, so its verdicts must not change, and `tests/inbound.test.js` stays green.
+- `rulesOf()` hashes every file under `security/inbound`, so the change makes every clearance Guardian gave stale (BUG-100): the next session start checks those plugins again and says nothing of one that is still clean. An owner's clearance stands at its digest.
+- What a person sees: a cleared plugin whose entry has counted fields is listed as "changed since it was cleared"; any other stays cleared.
+- BUG-138's source check and the `.in_use` markers (BUG-112) share this code. BUG-098 is not touched.
+
+**Tests to write first,** in `tests/plugin-hooks.test.js`, from a plugin installed and enabled as a user does it:
+
+- Enabling a plugin whose entry has inline `hooks`, or an MCP or LSP server inline or by path, is refused by name on ConfigChange and listed at a session start, with `strict` true, false and absent, with and without a `plugin.json`.
+- The same for `headersHelper`.
+- After `guardian plugin clear`, an edited command, a new unknown field and an edited monitor are listed again; an edited description or version is not.
+- With a git marketplace the record counts and an edited clone does not; without `entryDeclarations` the catalog counts. With a folder marketplace the catalog counts.
+- A plugin cleared before the change, whose entry has no counted field, stays cleared.
+- A catalog that cannot be read holds.
+- BUG-154's tests, in its block.
+
+**How it was tried.** A Node script made, for each case, a folder marketplace with one plugin `p`, a throwaway `CLAUDE_CONFIG_DIR` with the project trusted, and a local HTTP server standing in for the API (`ANTHROPIC_BASE_URL`, a made-up key; it answers with one tool call, then text). It ran `claude plugin marketplace add <folder>` and `claude plugin install p@mk`, then `claude -p "Go." --dangerously-skip-permissions --debug-file <file>`. Do not add `--strict-mcp-config`: it leaves plugin servers out. Each hook, server or monitor command was a small script that appended a label and `CLAUDE_PLUGIN_ROOT` to a file, so the file says what ran and from where. A command, skill or agent counted as loaded when its description stood in the request the server got, and an LSP server by "Loaded 1 LSP server(s) from plugin: p" in the debug log. For git, the marketplace was a local repository named in `extraKnownMarketplaces` as `{"source": "git", "url": "file:///..."}`, since `marketplace add` refuses a `file://` URL; one `-p` session with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` fetches it before the install. For "which copy counts", one copy was edited after the install and a new session started.
+
 Not started.
 
 ### BUG-146: A folder copied over the project root with -T is not judged
@@ -3914,5 +3977,36 @@ Nearest rows, ruled out: BUG-151 is a file npm leaves out; BUG-060 is tracked fi
 **Fix (2026-12-30).** `files` lists `.claude/hooks/` and `.claude/settings.json`, and leaves out every `__pycache__`: 66 files, where it was 70. The test "the package holds no local files" in `tests/init.test.js` puts such files in a copy of the listed folders and packs it.
 
 Limit: another untracked file under `.claude/hooks/` or `security/` is still packed.
+
+### BUG-154: A plugin from a folder marketplace is judged at a copy that does not run
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-098 is a marketplace recorded only in `known_marketplaces.json` and never judged on ConfigChange; BUG-100 is a clearance under older rules; BUG-101 is records lost when two sessions write at once; BUG-138 is a marketplace whose source changes under the same name; BUG-145 is what the marketplace's entry defines, where this is the plugin's own files.
+
+For a marketplace added from a local folder, with a plugin whose `source` is a path in it, Claude Code 2.1.352 records `installPath` as `plugins/cache/<m>/<p>/<version>` and puts a copy there, but runs the plugin from the marketplace's folder: `CLAUDE_PLUGIN_ROOT` was `<folder>/plugins/p`. `pluginFolders()` returns `installPath`. Tried in real sessions after the install:
+
+| Change | Its hook at the next session |
+|---|---|
+| `hooks/hooks.json` added in the marketplace's folder | ran |
+| `hooks/hooks.json` added in the cache copy | did not run |
+
+So a plugin cleared once can gain hooks and scripts that Guardian does not read. By the code, not run: the next session start lists the marketplace as "changed since it was cleared", because its folder is digested too, but says nothing of the plugin, and a check of the marketplace does not read the folder as a plugin, so it does not name the hook.
+
+A plugin from a git marketplace runs from the cache copy, as Guardian assumes. So does a plugin with an external source by the documentation; not tried.
+
+**Decided (2026-12-30):** fixed in the same change as BUG-145, whose block has the design, the blast radius and how the sessions were run. For a folder marketplace and a relative `source`, `pluginFolders()` returns the folder the plugin runs from: the marketplace's `installLocation` with the entry's `source`, or a bare name under `metadata.pluginRoot`. A source that leads out of the marketplace holds.
+
+What a person sees after the fix: a plugin cleared at the cache copy keeps its clearance when the source holds the same files, and is listed as "changed since it was cleared" when it does not.
+
+Tests to write first, in `tests/plugin-hooks.test.js`:
+
+- A hook, and a script, added to the source of a cleared plugin from a folder marketplace is listed at the next session start under the plugin's name, and refused when a change enables the plugin.
+- The same file added to the cache copy only changes nothing.
+- An unchanged plugin stays cleared.
+- A plugin from a git marketplace is judged at `installPath`.
+- `guardian plugin clear` shows and clears the folder that runs.
+
+Not started.
 
 <!-- DETAILS END -->

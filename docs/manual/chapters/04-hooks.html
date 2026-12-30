@@ -368,6 +368,7 @@
 <li><b>A typed <code>/plugin install</code></b> fires no hook (above).</li>
 <li><b>A plugin enabled with no install record</b> is refused as not installed; there is nothing on disk to check.</li>
 <li><b>Config a marketplace carries for a plugin.</b> A <code>marketplace.json</code> entry can define a plugin's hooks and servers itself; the plugin's folder is what is judged, and the marketplace folder is not read with <code>pluginFolder</code>. Confirmed in Claude Code 2.1.352: such a plugin is cleared and its hook runs (BUG-145).</li>
+<li><b>A plugin from a folder marketplace.</b> Claude Code runs it from the marketplace's folder, and the check reads the copy in the plugin cache (<code>installPath</code>). A hook added to the source after the clearance runs without a new check of the plugin (BUG-154).</li>
 <li><b>Off Windows</b> no antivirus engine runs, so every folder holds until its owner clears it.</li>
 <li><b><code>guardian plugin clear</code></b> clears any hold or block except an antivirus detection.</li>
 </ul></div>
