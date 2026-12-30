@@ -3651,7 +3651,20 @@ Found by the independent review of `dfa0481`, timed again on the live hook, each
 
 A native stack overflow in Node gave the same two results as the crash (with `-p` only). Not tried: default mode, macOS and Linux, a Claude Code older than 2.1.295.
 
-No hook entry is changed yet.
+**Fix, the `onFailure` half (2026-12-30).** Staged, not applied: `staging/hooks/injection-guard-hook.mjs` and `staging/security/claude-settings.js`. Live: `bin/guardian.js`.
+
+- `init` and `update` put `"onFailure": "block"` on the PreToolUse entry, and keep a `"continue"` the user set. The setting refuses exit 1, which the hook used for a repair it lets through, so with the setting alone `git checkout -- security/01-injection-guard.js` was refused while the hook said it was let through. A repair now exits 0 with a warning and no decision (`letRepairThrough()`), and the setting is written only for a hook file that has that function. Until the staged hook is applied, `init` and `update` write no `onFailure`.
+- `guardian check` warns when the setting is missing or `"continue"`, when it stands beside an older hook file, and when Claude Code is older than 2.1.295.
+- With `"onFailure": "blok"` Claude Code 2.1.352 loads nothing from the settings file, so no hook runs. The settings reader reports any value but `"block"` and `"continue"`.
+- The hook asked when an agent added the setting and was silent when one removed it; now the other way round.
+
+Claude Code 2.1.294, the last release without the setting, accepts the field and runs the hook; a crash still lets the call through there. Older ones were not tried.
+
+Lockout, tried in open sessions: with the hook file or `node` missing every matched call is refused. The user's own `!` command runs, and taking the setting off by hand counts from the next call. Both are in the FAQ and chapter 04.
+
+User's path, tried in real sessions from a package with the staged files, bypass mode: `guardian init` in a new project, then the hook file replaced by one that dies, or removed: the command did not run. With the scanner removed, `git checkout -- security/01-injection-guard.js` restored it; in default mode Claude Code asked for approval first. Tests: "... (BUG-144)" in `tests/hook.test.js`, `tests/plugin-hooks.test.js` and `tests/init.test.js`.
+
+Open: the slow inputs in the table above. Next after the apply: the same setting on the ConfigChange entry, once tried in a session. A killed ConfigChange hook lets the change in today (BUG-143, limits).
 
 ### BUG-145: Hooks defined in a marketplace entry pass the folder check and run
 
@@ -3712,8 +3725,10 @@ The one crash was on `git clone https://example.test/r "$DIR"` in default mode, 
 
 One crash does not separate the scripts: at equal rates it would fall on the staged hook one time in three.
 
+**That input alone (2026-12-30).** 5,000 runs each on the staged and the live hook, two processes, 10 minutes: no crash, and all of them asked. So the input is not what sets it off.
+
 **Why it matters.** A hook that dies without a verdict lets the call through: tried in a real session, the command ran (BUG-144). `"onFailure": "block"` on the hook entry stops it.
 
-**Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. If the live hook crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply. Next: that one input, 5,000 runs each on the staged and the live hook, then a dump pass if only the staged one crashes.
+**Cause unknown.** Windows keeps no record of such a crash (a forced one left nothing in the Application log), so a dump has to be taken with ProcDump. If the live hook crashes at a similar rate, it is Node or the machine; if only the staged hook does, it is worse than the live one and blocks the apply.
 
 <!-- DETAILS END -->

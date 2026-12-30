@@ -705,11 +705,14 @@ deleted:
 Open `.claude/settings.json` in your editor and remove only the two hook
 entries Guardian added. Leave every other hook alone.
 
+Do this before Step 3. An entry with `"onFailure": "block"` whose hook file
+is gone makes Claude Code refuse every Write, Edit and shell call.
+
 If Guardian created `.claude/settings.json` from scratch, it also holds an
 `otlcGuardian` block (watch list and ignore list for the PreToolUse hook);
 remove it too.
 
-Remove from `hooks.PreToolUse`:
+Remove from `hooks.PreToolUse` (the entry can also have `"onFailure": "block"`):
 
 ```json
 {

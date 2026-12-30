@@ -2047,6 +2047,50 @@ describe("PreToolUse hook - settings protection reads matchers and hook commands
     expectSilent(writeLocal({ hooks: { PreToolUse: [guardianCopy({ timeout: 1 })] } }, {}));
   });
 
+  // BUG-144: "onFailure": "block" makes Claude Code refuse the call when
+  // the hook crashes or times out. Unset, only some shells refuse it;
+  // "continue" never does.
+  const BLOCKS = { onFailure: "block" };
+  const CONTINUES = { onFailure: "continue" };
+  const onPost = (fields) => () => {
+    const s = settings();
+    Object.assign(s.hooks.PostToolUse[0].hooks[0], fields);
+    return s;
+  };
+  for (const [name, from, to] of [
+    ["adding \"onFailure\": \"block\"", () => settings(), () => withFields(BLOCKS)],
+    ["changing \"continue\" to \"block\"", () => withFields(CONTINUES), () => withFields(BLOCKS)],
+    ["keeping \"block\" beside a longer timeout", () => withFields(BLOCKS), () => withFields({ ...BLOCKS, timeout: 120 })],
+    ["removing \"continue\"", () => withFields(CONTINUES), () => settings()],
+  ]) stagedOnly(`${name} on the PreToolUse entry is silent (BUG-144)`, () => expectSilent(change(from, to)));
+  for (const [name, from, to] of [
+    ["removing \"onFailure\": \"block\"", () => withFields(BLOCKS), () => settings()],
+    ["changing \"block\" to \"continue\"", () => withFields(BLOCKS), () => withFields(CONTINUES)],
+    ["adding \"onFailure\": \"continue\"", () => settings(), () => withFields(CONTINUES)],
+    ["a second entry without it", () => withFields(BLOCKS), () => {
+      const s = withFields(BLOCKS);
+      s.hooks.PreToolUse.push(guardianCopy({}));
+      return s;
+    }],
+    ["\"onFailure\": \"blok\"", () => settings(), () => withFields({ onFailure: "blok" })],
+    ["\"onFailure\": true", () => settings(), () => withFields({ onFailure: true })],
+    ["adding \"block\" to another Guardian hook", () => settings(), onPost(BLOCKS)],
+  ]) {
+    stagedOnly(`${name} asks (BUG-144)`, () => {
+      const out = change(from, to);
+      assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+      expectWarning(out, "onFailure");
+    });
+  }
+  stagedOnly("a settings.local.json with a second entry without \"block\" asks (BUG-144)", () => withTempProject((dir) => {
+    mkdirSync(path.join(dir, ".claude"), { recursive: true });
+    writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify(withFields(BLOCKS), null, 2));
+    const file = path.join(dir, ".claude", "settings.local.json");
+    const out = runHook(PRE_HOOK, { tool_name: "Write", cwd: dir,
+      tool_input: { file_path: file, content: JSON.stringify({ hooks: { PreToolUse: [guardianCopy({})] } }) } });
+    assert.equal(decisionOf(out), "ask", out.slice(0, 300) || "(silent)");
+  }));
+
   // Re-probe 3, D3 (T16): a command Claude Code runs from settings can
   // delete Guardian before the first tool call, and a second PreToolUse
   // hook can rewrite the tool input. Guardian cannot judge a command, so
@@ -5609,6 +5653,27 @@ const noScanner = (install) => rmSync(path.join(install, SCANNER));
 /** The payload of a shell tool call. */
 const shellCall = (command, tool = "Bash") => () => ({ tool_name: tool, tool_input: { command } });
 
+// With "onFailure": "block" on the hook's entry, exit 1 refuses the call
+// (BUG-144), so a repair gets through with exit 0 and a warning. A hook
+// from before that exits 1.
+const REPAIRS_EXIT_0 = readFileSync(PRE_HOOK, "utf8").includes("letRepairThrough(");
+function assertRepairLetThrough(result, command) {
+  if (!REPAIRS_EXIT_0) {
+    assert.equal(result.status, 1, `${command} -> exit ${result.status} ${result.stderr.slice(0, 200)}`);
+    assert.match(result.stderr, /let through/);
+    assert.equal(result.stdout, "");
+    return;
+  }
+  assert.equal(result.status, 0, `${command} -> exit ${result.status} ${result.stderr.slice(0, 200)}`);
+  const out = JSON.parse(result.stdout);
+  assert.match(out.systemMessage, /let through/);
+  assert.match(out.systemMessage, /NOT scanned/);
+  // No decision: Claude Code's own permission flow still applies.
+  assert.equal(out.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(out.decision, undefined);
+  assert.doesNotMatch(result.stdout, /"(?:allow|approve)"/);
+}
+
 describe("PreToolUse hook - without its scanner the hook blocks, and a repair gets through (re-probe 7, H10)", () => {
   const bash = shellCall;
   const write = (install) => ({ tool_name: "Write", tool_input: { file_path: path.join(install, "src", "a.js"), content: "x" } });
@@ -5674,12 +5739,20 @@ describe("PreToolUse hook - without its scanner the hook blocks, and a repair ge
     ["git checkout -- security\\01-injection-guard.js", "PowerShell"],
   ]) {
     test(`lets the repair through${tool ? ` (${tool})` : ""}: ${command}`, () => {
-      const result = runBroken(noScanner, bash(command, tool));
-      assert.equal(result.status, 1, `${command} -> exit ${result.status} ${result.stderr.slice(0, 200)}`);
-      assert.match(result.stderr, /let through/);
-      assert.equal(result.stdout, "");
+      assertRepairLetThrough(runBroken(noScanner, bash(command, tool)), command);
     });
   }
+
+  stagedOnly("the setting that blocks on failure refuses no repair: none exits other than 0", () => {
+    assert.ok(REPAIRS_EXIT_0, "a repair exits 1, which \"onFailure\": \"block\" refuses");
+  });
+
+  stagedOnly("an error in the hook says the call is refused or runs unread, by the setting", () => {
+    const result = spawnSync("node", [PRE_HOOK], { input: "not JSON", encoding: "utf8", timeout: HOOK_SPAWN_TIMEOUT_MS, cwd: EMPTY_PROJECT, env: HOOK_ENV });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /NOT scanned/);
+    assert.match(result.stderr, /"onFailure": "block"/);
+  });
 
   test("a tool the hook does not judge is not blocked", () => {
     const result = runBroken(noScanner, () => ({ tool_name: "Read", tool_input: { file_path: "README.md" } }));
@@ -6949,10 +7022,7 @@ describe("PreToolUse hook - a repair restores from the index or HEAD only (re-pr
     ["git restore -- security\\01-injection-guard.js", "PowerShell"],
   ]) {
     test(`lets the repair through${tool ? ` (${tool})` : ""}: ${command}`, () => {
-      const result = runBroken(noScanner, shellCall(command, tool));
-      assert.equal(result.status, 1, `${command} -> exit ${result.status} ${result.stderr.slice(0, 200)}`);
-      assert.match(result.stderr, /let through/);
-      assert.equal(result.stdout, "");
+      assertRepairLetThrough(runBroken(noScanner, shellCall(command, tool)), command);
     });
   }
 });
@@ -6993,9 +7063,7 @@ describe("PreToolUse hook - a scanner that does not answer blocks, and the hook 
     assert.equal(runBroken(throwing, shellCall("ls")).status, 2);
   });
   test("lets guardian update through when the scanner throws", () => {
-    const result = runBroken(throwing, shellCall("guardian update"));
-    assert.equal(result.status, 1, result.stderr.slice(0, 200));
-    assert.match(result.stderr, /let through/);
+    assertRepairLetThrough(runBroken(throwing, shellCall("guardian update")), "guardian update");
   });
   test("with a scanner that answers, the same Write is denied by the scan", () => {
     const result = runBroken(() => {}, payloadWrite);
@@ -7011,9 +7079,7 @@ describe("PreToolUse hook - a scanner that does not answer blocks, and the hook 
     "git restore -- security/01-injection-guard.js .claude/hooks/injection-guard-hook.mjs",
   ]) {
     test(`lets the repair through: ${command}`, () => {
-      const result = runBroken(noScanner, shellCall(command));
-      assert.equal(result.status, 1, `${command} -> exit ${result.status} ${result.stderr.slice(0, 200)}`);
-      assert.match(result.stderr, /let through/);
+      assertRepairLetThrough(runBroken(noScanner, shellCall(command)), command);
     });
   }
   for (const command of [

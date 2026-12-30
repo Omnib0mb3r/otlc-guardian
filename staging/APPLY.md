@@ -26,13 +26,13 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
-**Pending: every fix staged since `e9aa65d`, 31 bugs, none of them live.**
+**Pending: every fix staged since `e9aa65d`, 32 bugs, none of them live.**
 
 - The PreToolUse hook, the three plugin hooks, the settings reader and the
   clearance module: BUG-089, BUG-090 (its hook half), BUG-091, BUG-093,
   BUG-096, BUG-100, BUG-101, BUG-104 to BUG-111, BUG-117, BUG-119 to
-  BUG-125, BUG-131, BUG-132 and BUG-137 to BUG-141. Steps: "Pending
-  apply: the plugin hooks".
+  BUG-125, BUG-131, BUG-132, BUG-137 to BUG-141 and BUG-144 (its
+  `onFailure` half). Steps: "Pending apply: the plugin hooks".
 - The scanner: BUG-029 (its Node half). Steps: "Pending apply: the scanner".
 
 **Not clear to apply yet.** The re-probe at `c134eec` (2026-12-29) found
@@ -693,7 +693,7 @@ Behavior a user will notice after the apply:
 | `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` | new |
 | `staging/hooks/prompt-notice.mjs` | `.claude/hooks/prompt-notice.mjs` | new |
 | `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` | new |
-| (edit) | `.claude/settings.json` (this repo only) | registers the three new hooks |
+| (edit) | `.claude/settings.json` (this repo only) | registers the three new hooks; `"onFailure": "block"` on the PreToolUse entry |
 
 | Bug | Commit | File | Change |
 |---|---|---|---|
@@ -749,9 +749,11 @@ Behavior a user will notice after the apply:
 | BUG-142 | see `git log --grep "review of 0b18ce2"` | not protected, live | several one-line lists in a value (`argument-hint: [filename] [format]`) are a safe shape |
 | BUG-142, BUG-143 | see `git log --grep "review of 28bdcd5"` | not protected, live | frontmatter that says `hooks` is clean only when every line is one of a few safe shapes |
 | BUG-137, BUG-138, BUG-142, BUG-143 | see `git log --grep "review of bb585b6"` | clearance, ConfigChange hook, SessionStart hook; the folder check (not protected, live) | what a session start finds new is still judged for two minutes in a session already open; the change is judged in a worker thread and refused at 75 s; commands written in the manifest hold |
+| BUG-144 | see `git log --grep BUG-144` | hook, settings reader; `bin/guardian.js` (not protected, live) | a repair of Guardian is let through with exit 0, a warning and no decision; `"onFailure": "block"` on the PreToolUse entry is silent to add and asks to weaken; a value other than `"block"` or `"continue"` is reported; `init`, `update` and `check` know the setting, and write it only with a hook that has `letRepairThrough()` |
 
 Order: the two `security/` files first, then the hooks, so no hook
-loads a module that is not there yet:
+loads a module that is not there yet. The settings come last: with
+`"onFailure": "block"` beside the old hook, a repair of Guardian is refused.
 
 ```bash
 cp staging/security/claude-settings.js security/claude-settings.js
@@ -762,8 +764,22 @@ cp staging/hooks/prompt-notice.mjs .claude/hooks/prompt-notice.mjs
 cp staging/hooks/injection-guard-hook.mjs .claude/hooks/injection-guard-hook.mjs
 ```
 
-Then add to the `hooks` object of this repo's `.claude/settings.json`,
-leaving the PreToolUse and PostToolUse entries as they are. This is what
+Then edit this repo's `.claude/settings.json`. The PreToolUse entry gets
+`onFailure` (spelled exactly so: with another value Claude Code loads
+nothing from the file), and the PostToolUse entry stays as it is:
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+    "hooks": [
+      { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs\"", "onFailure": "block" }
+    ]
+  }
+]
+```
+
+Add these to the same `hooks` object. Together this is what
 `guardian init` writes once the hook files are present:
 
 ```json
@@ -802,10 +818,13 @@ line reads "Every installed Guardian hook is registered").
 ### Rollback of the pending apply
 
 From the repo root, before the apply is committed. It undoes the plugin
-hooks and the scanner together, from any step:
+hooks and the scanner together, from any step. The settings go first, the
+reverse of the apply, so no entry with `"onFailure": "block"` is left beside
+the old hook or a missing file:
 
 ```bash
-git checkout HEAD -- .claude/hooks/injection-guard-hook.mjs .claude/hooks/web-content-guard.mjs security/01-injection-guard.js security/claude-settings.js .claude/settings.json
+git checkout HEAD -- .claude/settings.json
+git checkout HEAD -- .claude/hooks/injection-guard-hook.mjs .claude/hooks/web-content-guard.mjs security/01-injection-guard.js security/claude-settings.js
 rm -f .claude/hooks/config-change-guard.mjs .claude/hooks/session-start-guard.mjs .claude/hooks/prompt-notice.mjs security/plugin-clearance.js
 git status --short          # prints nothing
 node bin/guardian.js check  # 0 failed
@@ -820,7 +839,8 @@ files and the settings entries applied: the five live files came back with
 the hashes they had before, the four new files were gone, `git status` was
 empty and `guardian check` gave 19 passed, 0 failed. In the same clone the
 earlier form of this rollback, with the new files on the `git checkout`
-line, exited 1 and restored nothing.
+line, exited 1 and restored nothing. The settings had a line of their own
+only after that run.
 
 What a user notices after the apply, in this repo and in each project
 after `guardian update`:
@@ -846,6 +866,9 @@ after `guardian update`:
   then `bash install.sh`), naming the earlier call; reading the script
   in between does not change that. A fetch made before `/clear` is not
   seen.
+- When the PreToolUse hook crashes, times out or cannot start, Claude Code
+  refuses the call instead of running it. The FAQ says how to get out when
+  every call is refused.
 - An agent starting a second Claude Code session with `--bare`,
   `--safe-mode`, `--restricted`, a `--settings` that turns hooks off, a
   `--setting-sources` list without Guardian's source, or `--plugin-dir`,

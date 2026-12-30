@@ -1230,6 +1230,27 @@ describe("BUG-089: guardian check reads the Claude Code version", () => {
     });
   });
 
+  test("an entry with \"onFailure\": \"block\" on a version before 2.1.295: a warning that it has no effect (BUG-144)", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      editSettings(dir, (s) => { s.hooks.PreToolUse[0].hooks[0].onFailure = "block"; });
+      const older = runCheckWithClaude(dir, "2.1.294");
+      assert.equal(older.status, 0, (older.stdout + older.stderr).slice(-400));
+      assert.match(older.stderr, /Claude Code 2\.1\.294 .*"onFailure".*2\.1\.295/);
+      const newer = runCheckWithClaude(dir, "2.1.295");
+      assert.doesNotMatch(newer.stdout + newer.stderr, /older than 2\.1\.295/);
+    });
+  });
+
+  test("init sets \"onFailure\": \"block\" only with a hook whose repairs it does not refuse (BUG-144)", () => {
+    withTempDir((dir) => {
+      runCli(dir, "init");
+      const hook = readFileSync(path.join(dir, ".claude", "hooks", "injection-guard-hook.mjs"), "utf8");
+      const entry = JSON.parse(readFileSync(path.join(dir, ".claude", "settings.json"), "utf8")).hooks.PreToolUse[0].hooks[0];
+      assert.equal(entry.onFailure, hook.includes("letRepairThrough(") ? "block" : undefined);
+    });
+  });
+
   test("no claude on PATH: said plainly, and not counted as a pass", () => {
     withTempDir((dir) => {
       runCli(dir, "init");

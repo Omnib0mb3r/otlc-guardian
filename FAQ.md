@@ -153,11 +153,20 @@ Yes - that is the primary use case. Run `guardian init` in your project root. It
 **Manually and deliberately** - there is no `guardian uninstall` command, by design. An automated command that touches user content has too wide a blast radius for a security-forward template. The authoritative procedure lives in [`SETUP.md` § Uninstalling](SETUP.md#uninstalling) and walks you through:
 
 - **Merged files** - `CLAUDE.md`, `STANDARDS.md`, `.gitignore`, `.env.example`: open each one in your editor and remove only the block between `<!-- OTLC-GUARDIAN-START -->` and `<!-- OTLC-GUARDIAN-END -->` (or the `# OTLC-GUARDIAN-START` / `# OTLC-GUARDIAN-END` equivalent for `.gitignore` and `.env.example`). **Never blanket-delete a merged file** - it would destroy every line you wrote above the marker.
-- **`.claude/settings.json`** - open in your editor and remove only Guardian's two hook entries (the ones that run `.claude/hooks/injection-guard-hook.mjs` and `.claude/hooks/web-content-guard.mjs`, written `node "${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs"` since 1.5.0 and `node .claude/hooks/...` before). Leave every other hook alone.
+- **`.claude/settings.json`** - open in your editor and remove only Guardian's two hook entries (the ones that run `.claude/hooks/injection-guard-hook.mjs` and `.claude/hooks/web-content-guard.mjs`, written `node "${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs"` since 1.5.0 and `node .claude/hooks/...` before). Leave every other hook alone. **Do this before you delete the hook files.** An entry whose hook file is gone makes Claude Code refuse every Write, Edit and shell call when it has `"onFailure": "block"`, and run them unjudged when it does not.
 - **Pure-Guardian files** - `security/01-injection-guard.js`, `security/02-code-security.js`, `security/03-audit.js`, `security/04-sql-guard.js`, `security/injection_guard.py`, the `.claude/hooks/` scripts, `.github/workflows/security-audit.yml`: safe to `rm` individually by name if you haven't customized them.
 - **Your own files** - anything Guardian did not create is not in any uninstall list. A custom `security/my-rules.js` you added after install is yours, untouched.
 
 If you also want to remove the global CLI, run `npm uninstall -g otlc-guardian` after.
+
+---
+
+**Claude Code refuses every command with `failed; blocking because onFailure is "block"`. How do I get out?**
+
+Guardian's PreToolUse hook did not run to its end, and its entry tells Claude Code to refuse the call then. Once is a crash or a timeout: run the command again. Every time means the hook cannot start, because its file is missing or `node` is not on your PATH. Claude is given the cause, so ask it. Two ways out:
+
+1. **Repair it yourself.** Type `! guardian update` in the session, or `! git checkout -- .claude/hooks/injection-guard-hook.mjs`. Hooks do not judge a command you type with `!`. A terminal of your own works too.
+2. **Take the setting off.** Open `.claude/settings.json` in your editor and remove `"onFailure": "block"` from the entry that runs `injection-guard-hook.mjs`. It counts from the next call, with no restart. A call then runs unjudged whenever the hook fails, so put it back with `guardian update` once the hook works.
 
 ---
 

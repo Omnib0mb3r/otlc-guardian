@@ -1747,6 +1747,112 @@ await describe("guardian init registers the plugin hooks (BUG-089)", () => {
     hooks: [{ type: "command", command: CONFIG_COMMAND, timeout: 300 }] }] } } }));
 });
 
+// BUG-144: a hook that crashes or times out lets the call through, unless
+// its entry has "onFailure": "block". A hook from before letRepairThrough()
+// exits 1 for a repair, which that setting refuses, so it is not set there.
+const PRE_COMMAND = "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/injection-guard-hook.mjs\"";
+const PRE_MATCHER = "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell";
+const PRE_REL = path.join(".claude", "hooks", "injection-guard-hook.mjs");
+const preSettings = (fields = {}, matcher = PRE_MATCHER) =>
+  ({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command: PRE_COMMAND, ...fields }] }] } });
+const preEntries = (file) => readJson(file).hooks.PreToolUse.flatMap((b) => b.hooks).filter((h) => h.command === PRE_COMMAND);
+const editEntry = (file, change) => {
+  const s = readJson(file);
+  change(blockOf(s, "PreToolUse", PRE_COMMAND).hooks.find((h) => h.command === PRE_COMMAND));
+  writeJson(file, s);
+};
+const makeOlder = (dir) => {
+  const hook = path.join(dir, PRE_REL);
+  writeFileSync(hook, readFileSync(hook, "utf8").replaceAll("letRepairThrough(", "olderRepair("));
+};
+/** Merges Guardian's hooks into `settings` as init (or update, with refresh) does, and returns what it printed. */
+const mergeInto = (file, settings, options) => {
+  writeJson(file, settings);
+  const said = [];
+  const real = { log: console.log, warn: console.warn, error: console.error };
+  for (const k of Object.keys(real)) console[k] = (m) => said.push(String(m));
+  try {
+    guardianCli.mergeClaudeSettings(file, file, options);
+  } finally {
+    Object.assign(console, real);
+  }
+  return said.join("\n");
+};
+
+await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () => {
+  test("a new registration has \"onFailure\": \"block\", on the PreToolUse hook only", () => guardedProject((dir, file) => {
+    assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["block"]);
+    const others = Object.entries(readJson(file).hooks).filter(([event]) => event !== "PreToolUse").flatMap(([, blocks]) => blocks.flatMap((b) => b.hooks));
+    assert.ok(others.length > 0);
+    assert.deepEqual(others.filter((h) => "onFailure" in h), []);
+  }));
+
+  for (const [name, options] of [["init", {}], ["update", { refresh: true }]]) {
+    test(`${name} adds it to an entry without it, and keeps the user's other fields and matcher`, () => guardedProject((dir, file) => {
+      mergeInto(file, preSettings({ timeout: 30, statusMessage: "checking" }, "*"), options);
+      assert.deepEqual(readJson(file).hooks.PreToolUse, [{ matcher: "*",
+        hooks: [{ type: "command", command: PRE_COMMAND, timeout: 30, statusMessage: "checking", onFailure: "block" }] }]);
+    }));
+    test(`${name} keeps "onFailure": "continue"`, () => guardedProject((dir, file) => {
+      mergeInto(file, preSettings({ onFailure: "continue" }), options);
+      assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["continue"]);
+    }));
+  }
+
+  test("init beside an older hook file leaves the entry as it is and names guardian update", () => guardedProject((dir, file) => {
+    makeOlder(dir);
+    const said = mergeInto(file, preSettings());
+    assert.deepEqual(preEntries(file), [{ type: "command", command: PRE_COMMAND }]);
+    assert.match(said, /guardian update/);
+    assert.match(said, /onFailure/);
+  }));
+
+  test("init beside an older hook file and no registration writes one without it", () => guardedProject((dir, file) => {
+    makeOlder(dir);
+    mergeInto(file, {});
+    assert.deepEqual(preEntries(file), [{ type: "command", command: PRE_COMMAND }]);
+  }));
+
+  test("update, which replaces the older hook file, adds it", () => guardedProject((dir, file) => {
+    makeOlder(dir);
+    mergeInto(file, preSettings(), { refresh: true });
+    assert.deepEqual(preEntries(file).map((h) => h.onFailure), ["block"]);
+  }));
+
+  test("check says nothing of it when it is set", () => guardedProject((dir) => {
+    assert.doesNotMatch(check(dir).out, /Hook failure: /);
+  }));
+
+  for (const [name, change, says] of [
+    ["is missing", (h) => { delete h.onFailure; }, /Hook failure: .*no "onFailure": "block"/],
+    ["is \"continue\"", (h) => { h.onFailure = "continue"; }, /Hook failure: .*"onFailure": "continue"/],
+  ]) {
+    test(`check warns, and does not fail for it, when it ${name}`, () => guardedProject((dir, file) => {
+      const before = check(dir);
+      editEntry(file, change);
+      const after = check(dir);
+      assert.match(after.out, says);
+      const failed = (out) => /(\d+) failed/.exec(out)[1];
+      assert.equal(failed(after.out), failed(before.out));
+    }));
+  }
+
+  test("check warns of the setting beside a hook file whose repairs it would refuse", () => guardedProject((dir) => {
+    makeOlder(dir);
+    assert.match(check(dir).out, /Hook failure: .*repair.*refused[\s\S]*guardian update/);
+  }));
+
+  for (const value of ["blok", "Block", ""]) {
+    test(`check and the audit report "onFailure": ${JSON.stringify(value)}, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
+      editEntry(file, (h) => { h.onFailure = value; });
+      const { status, out } = check(dir);
+      assert.equal(status, 1, out);
+      assert.match(out, /"hooks\.PreToolUse\[0\]\.hooks\[0\]\.onFailure" is .* where Claude Code expects "continue" or "block"/);
+      assert.ok(agt003(dir).some((h) => /onFailure/.test(h)));
+    }));
+  }
+});
+
 await describe("guardian check reads the plugin hooks (BUG-089)", () => {
   test("every installed hook registered passes, the plugin hook files listed", () => guardedProject((dir) => {
     const { out } = check(dir);

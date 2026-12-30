@@ -79,10 +79,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const TAG = "[OTLC GUARDIAN]";
 
-/** Report a hook failure visibly without blocking the tool call. */
-function failOpenLoudly(reason) {
-  process.stderr.write(`${TAG} injection-guard-hook did not run: ${reason}. This tool call was NOT scanned.\n`);
+/** Report a hook failure. Exit 1 refuses the call only when the hook's entry has "onFailure": "block". */
+function failLoudly(reason) {
+  process.stderr.write(`${TAG} injection-guard-hook did not run: ${reason}. This tool call was NOT scanned: ` +
+    `it is refused if the hook is registered with "onFailure": "block", and runs unread if not.\n`);
   process.exit(1);
+}
+
+/**
+ * Lets a command that repairs Guardian through unread, with a warning and
+ * no decision. Exit 0, because "onFailure": "block" refuses any other.
+ * bin/guardian.js looks for this function's name in an installed hook
+ * before it sets that field.
+ */
+function letRepairThrough(reason) {
+  const text = `${TAG} injection-guard-hook did not run: ${reason}. This command repairs Guardian's files, so it is let through. It was NOT scanned.`;
+  process.stdout.write(JSON.stringify({ systemMessage: text, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }));
+  process.exit(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -7065,9 +7078,17 @@ const DEFAULT_HOOK_TIMEOUT_S = 60; // Claude Code's default for command hooks
 // on Guardian's entry is a weakening (re-probe 2, S2).
 const JUDGED_HOOK_FIELDS = new Set(["type", "command", "timeout"]);
 
+// What Claude Code does with the call when the hook crashes or times out,
+// weakest first. Unset, it refuses the call only on Windows without Git
+// Bash. Judged on PreToolUse alone: "block" on another event can stop more
+// than Guardian means it to (every prompt, on UserPromptSubmit), so there
+// it is a field like any other (BUG-144).
+const ON_FAILURE = ["continue", undefined, "block"];
+const failureRank = (event, h) => (event === "PreToolUse" ? ON_FAILURE.indexOf(h.onFailure) : 0);
+
 /** The entry's other fields, as one comparable string ("" when none). */
-function hookExtras(h) {
-  const extra = Object.keys(h).filter((k) => !JUDGED_HOOK_FIELDS.has(k)).sort();
+function hookExtras(event, h) {
+  const extra = Object.keys(h).filter((k) => !JUDGED_HOOK_FIELDS.has(k) && !(k === "onFailure" && event === "PreToolUse")).sort();
   return extra.length === 0 ? "" : JSON.stringify(extra.map((k) => [k, h[k]]));
 }
 
@@ -7125,9 +7146,9 @@ function hookIdentity(command, root) {
 }
 
 /**
- * @returns {Map<string, { timeout: number, anchored: boolean, extras: Set<string> }>}
- *   "event \0 tool \0 hook" -> the lowest timeout and the extra fields
- *   (hookExtras()) of all its registrations. Claude Code runs one copy of
+ * @returns {Map<string, { timeout: number, onFailure: number, anchored: boolean, extras: Set<string> }>}
+ *   "event \0 tool \0 hook" -> the lowest timeout, the weakest onFailure
+ *   (failureRank()) and the extra fields (hookExtras()) of all its registrations. Claude Code runs one copy of
  *   an identical command, and it may be either one, so the weakest
  *   registration is what counts (re-probe 3, D4).
  */
@@ -7145,7 +7166,7 @@ function hookCoverage(settings, root, tools) {
         if (typeof h?.command !== "string" || (h.type !== undefined && h.type !== "command")) continue;
         const timeout = typeof h.timeout === "number" ? h.timeout : DEFAULT_HOOK_TIMEOUT_S;
         const { id, anchored } = hookIdentity(h.command, root);
-        const extras = hookExtras(h);
+        const extras = hookExtras(event, h);
         const matchless = MATCHERLESS_EVENTS.has(event);
         for (const tool of matchless ? [ANY_TOOL] : tools) {
           if (!matchless && !matcherCovers(block.matcher, tool)) continue;
@@ -7153,6 +7174,7 @@ function hookCoverage(settings, root, tools) {
           const seen = coverage.get(key);
           coverage.set(key, {
             timeout: Math.min(seen?.timeout ?? Infinity, timeout),
+            onFailure: Math.min(seen?.onFailure ?? Infinity, failureRank(event, h)),
             anchored: Boolean(seen?.anchored) || anchored,
             extras: new Set([...(seen?.extras ?? []), extras]),
           });
@@ -7258,6 +7280,7 @@ function guardianPosture(projectText, localText, root, tools) {
     const seen = coverage.get(key);
     coverage.set(key, {
       timeout: Math.min(seen?.timeout ?? Infinity, entry.timeout),
+      onFailure: Math.min(seen?.onFailure ?? Infinity, entry.onFailure),
       anchored: Boolean(seen?.anchored) || entry.anchored,
       extras: new Set([...(seen?.extras ?? []), ...entry.extras]),
     });
@@ -7378,6 +7401,9 @@ function settingsWeakening(absPath, after) {
     const kept = now.coverage.get(key);
     if (!kept) reasons.push(`Guardian hook no longer runs on ${on} (removed, or its matcher or command changed)`);
     else if (kept.timeout < need.timeout) reasons.push(`Guardian hook timeout on ${on} lowered from ${need.timeout} s to ${kept.timeout} s`);
+    else if (kept.onFailure < need.onFailure) {
+      reasons.push(`Guardian hook entry on ${event} has a weaker "onFailure" than before ("block" is the strongest), so a call can run unread when the hook crashes or times out`);
+    }
     else if (need.anchored && !kept.anchored) {
       reasons.push(`Guardian hook command on ${event} now depends on the session's directory (a relative path stops working after a cd)`);
     } else {
@@ -7817,7 +7843,7 @@ function isFileOnDisk(file) {
 // ---------------------------------------------------------------------------
 
 let input = "";
-const stdinTimeout = setTimeout(() => failOpenLoudly("no input on stdin after 5 s"), 5000);
+const stdinTimeout = setTimeout(() => failLoudly("no input on stdin after 5 s"), 5000);
 
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
@@ -7853,7 +7879,7 @@ process.stdin.on("end", () => {
     if (cannotJudge) {
       const repair = write.kind === "bash" &&
         repairsGuardian(write.content, write.dialect, (typeof data.cwd === "string" && data.cwd) || projectRoot, projectRoot);
-      if (repair) failOpenLoudly(`${cannotJudge}. This command repairs Guardian's files, so it is let through`);
+      if (repair) letRepairThrough(cannotJudge);
       process.stderr.write(`${TAG} injection-guard-hook cannot run: ${cannotJudge}. Guardian cannot scan this tool call, ` +
         `so it is blocked. Repair Guardian first: run "guardian update" (or "guardian init") in the project, or restore the ` +
         `file from git with "git checkout -- <file>" or "git restore -- <file>". Those commands are let through. Everything ` +
@@ -8440,6 +8466,6 @@ process.stdin.on("end", () => {
       process.stderr.write(`${TAG} unexpected error after ${findings.length} finding(s) (${err?.message ?? "unknown"}); reporting what was found.\n`);
       emitVerdict(findings);
     }
-    failOpenLoudly(`unexpected error (${err?.message ?? "unknown"})`);
+    failLoudly(`unexpected error (${err?.message ?? "unknown"})`);
   }
 });

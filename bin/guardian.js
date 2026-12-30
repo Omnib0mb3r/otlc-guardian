@@ -615,7 +615,7 @@ function smokeTestHook(hookPath, projectRoot = CWD) {
   // lower severities still warn ("WARNING"). Either proves the hook ran.
   const fired = combined.includes("PROMPT INJECTION BLOCKED") || combined.includes("PROMPT INJECTION WARNING");
   if (fired) return { ok: true };
-  // Exit 1 is the hook's own fail-open report (scanner missing or broken).
+  // Exit 1 and 2 are the hook's own reports that it cannot judge.
   const firstLine = (result.stderr ?? "").split("\n").find((l) => l.trim()) ?? "";
   return result.status !== 0
     ? { ok: false, reason: `hook exited ${result.status}: ${firstLine.trim().slice(0, 200)}` }
@@ -659,6 +659,31 @@ function relativeHookCommands(root) {
     }
   }
   return notes;
+}
+
+/**
+ * What a crash or a timeout of the PreToolUse hook does, by its entries
+ * (BUG-144). Warnings: the hook still judges every call it finishes.
+ * @returns {{ notes: string[], blocks: boolean }} blocks: some entry has "onFailure": "block"
+ */
+function hookFailureNotes(root) {
+  const hook = GUARDIAN_HOOKS.find((h) => h.blocksOnFailure);
+  const values = new Set(settingsLayers(root).layers
+    .flatMap((s) => (Array.isArray(s.hooks?.[hook.event]) ? s.hooks[hook.event] : []))
+    .flatMap((b) => (Array.isArray(b?.hooks) ? b.hooks : []))
+    .filter((h) => guardianHookCommand(h?.command)?.file === hook.file)
+    .map((h) => h.onFailure));
+  const passes = repairsPassWithBlock(path.join(root, ".claude", "hooks", hook.file));
+  const notes = [];
+  const runsUnread = "so a call runs unread when the hook crashes or times out";
+  if (values.has("block") && !passes) {
+    notes.push(`${hook.file} is an older one, and its entry has "onFailure": "block": a repair of Guardian is refused when the scanner is missing. Run guardian update`);
+  }
+  if (values.has(undefined) && (passes || repairsPassWithBlock(shippedHook(hook)))) {
+    notes.push(`the ${hook.file} entry has no "onFailure": "block", ${runsUnread}. Run guardian update`);
+  }
+  if (values.has("continue")) notes.push(`the ${hook.file} entry has "onFailure": "continue", ${runsUnread}. Set it to "block" unless you chose this`);
+  return { notes, blocks: values.has("block") };
 }
 
 /** The two settings layers Claude Code merges, parsed, and why any could not be read. */
@@ -994,6 +1019,9 @@ function runCheck() {
       log(`     ${c.dim}Run ${c.reset}${c.cyan}guardian update${c.dim} to anchor them to the project root.${c.reset}`);
       warnings += relative.length;
     }
+    const failure = hookFailureNotes(CWD);
+    for (const note of failure.notes) warn(`Hook failure: ${note}`);
+    warnings += failure.notes.length;
 
     log(`\n${c.bold}Claude Code version${c.reset}`);
     const version = claudeCodeVersion();
@@ -1009,6 +1037,11 @@ function runCheck() {
     } else {
       ok(`Claude Code ${version} has the ConfigChange hook event (${source})`);
       passed++;
+    }
+    if (version && failure.blocks && compareVersions(version, ON_FAILURE_FIRST_VERSION) < 0) {
+      warn(`Claude Code ${version} does not act on "onFailure": "block"; it is older than ${ON_FAILURE_FIRST_VERSION}. ` +
+        "A call runs unread when the hook crashes or times out. Update Claude Code.");
+      warnings++;
     }
   }
 
@@ -1047,6 +1080,9 @@ function runCheck() {
 // ConfigChange hook event (hook-event list, input schema, matcher on
 // `source`); 2.1.47 does not. Read from the shipped code, not from a run.
 const CONFIG_CHANGE_FIRST_VERSION = "2.1.48";
+// From Claude Code's changelog. 2.1.294 accepts the field, runs the hook
+// and lets the call through when the hook crashes.
+const ON_FAILURE_FIRST_VERSION = "2.1.295";
 
 /**
  * The installed Claude Code version from `claude --version`: "x.y.z",
@@ -1205,8 +1241,10 @@ const PRE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerS
 const SETTINGS_SOURCES = ["user_settings", "project_settings", "local_settings"];
 const SESSION_STARTS = ["startup", "resume", "clear", "compact"];
 const PLUGIN_HOOK_FILES = ["config-change-guard.mjs", "session-start-guard.mjs"];
+// `blocksOnFailure`: the entry gets "onFailure": "block", so Claude Code
+// refuses the call when the hook crashes or times out (BUG-144).
 const GUARDIAN_HOOKS = [
-  { event: "PreToolUse",  matcher: PRE_TOOLS.join("|"), tools: PRE_TOOLS, file: "injection-guard-hook.mjs" },
+  { event: "PreToolUse",  matcher: PRE_TOOLS.join("|"), tools: PRE_TOOLS, file: "injection-guard-hook.mjs", blocksOnFailure: true },
   { event: "PostToolUse", matcher: WEB_GUARD_MATCHER,
     tools: ["WebFetch", "WebSearch", ...WEB_SERVERS.map((s) => `mcp__${s}__`)], file: "web-content-guard.mjs" },
   { event: "ConfigChange", matcher: SETTINGS_SOURCES.join("|"), tools: SETTINGS_SOURCES,
@@ -1233,14 +1271,37 @@ function guardianHookCommand(command) {
   return m ? { file: m[2], anchored: Boolean(m[1]) } : null;
 }
 
-const hookEntry = (h) => ({ type: "command", command: h.command, ...(h.timeout ? { timeout: h.timeout } : {}) });
+const hookEntry = (h, blocks) => ({ type: "command", command: h.command, ...(h.timeout ? { timeout: h.timeout } : {}),
+  ...(blocks ? { onFailure: "block" } : {}) });
 const matcherField = (h) => (h.matcher === undefined ? {} : { matcher: h.matcher });
 
+/**
+ * Whether a hook file still lets a repair of Guardian through when its
+ * entry has "onFailure": "block". One from before letRepairThrough() exits
+ * 1 for a repair, and that setting refuses exit 1.
+ */
+function repairsPassWithBlock(hookFile) {
+  return existsSync(hookFile) && readFileSync(hookFile, "utf8").includes("letRepairThrough(");
+}
+
+const shippedHook = (h) => path.join(ROOT, ".claude", "hooks", h.file);
+
+/**
+ * Whether init or update sets "onFailure": "block" on a hook's entry: only
+ * for the hook file the project will have afterwards. update replaces it;
+ * init keeps one that is there.
+ */
+function setsBlock(h, hooksDir, refresh) {
+  if (!h.blocksOnFailure) return false;
+  const installed = path.join(hooksDir, h.file);
+  return repairsPassWithBlock(refresh || !existsSync(installed) ? shippedHook(h) : installed);
+}
+
 /** The .claude/settings.json init writes when a project has none. */
-function newClaudeSettings() {
+function newClaudeSettings(hooksDir, refresh) {
   const hooks = {};
   for (const h of GUARDIAN_HOOKS) {
-    (hooks[h.event] ??= []).push({ ...matcherField(h), hooks: [hookEntry(h)] });
+    (hooks[h.event] ??= []).push({ ...matcherField(h), hooks: [hookEntry(h, setsBlock(h, hooksDir, refresh))] });
   }
   return { hooks, otlcGuardian: { extendDefaults: true, watchPaths: [], ignorePaths: [] } };
 }
@@ -1285,8 +1346,10 @@ function findMatcherBlock(arr, targetMatcher) {
  *   - Matcher comparison is set-based (Write|Edit == Edit|Write), so users
  *     who already have one of those don't end up with two parallel blocks.
  *   - Idempotent - running a second time is a no-op.
+ *
+ * `refresh` (update) says the hook files are replaced after the merge.
  */
-function mergeClaudeSettings(existingPath, guardianSrcPath) {
+function mergeClaudeSettings(existingPath, guardianSrcPath, { refresh = false } = {}) {
   // Parse the user's settings - refuse to touch the file if we can't.
   const problem = settingsFileProblem(existingPath);
   if (problem) {
@@ -1304,8 +1367,14 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
   let moved = 0;
   let anchored = 0;
   let timed = 0;
+  let blocking = 0;
+  const hooksDir = path.join(path.dirname(existingPath), "hooks");
 
   for (const hook of GUARDIAN_HOOKS) {
+    const blocks = setsBlock(hook, hooksDir, refresh);
+    if (!blocks && hook.blocksOnFailure && repairsPassWithBlock(shippedHook(hook))) {
+      warn(`.claude/hooks/${hook.file} is an older one, so its entry gets no "onFailure": "block" and a call runs unread when the hook crashes. Run guardian update.`);
+    }
     existing.hooks[hook.event] = existing.hooks[hook.event] ?? [];
     const eventArr = existing.hooks[hook.event];
     const isGuardians = (h) => guardianHookCommand(h?.command)?.file === hook.file;
@@ -1347,7 +1416,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     // any other fields the user set on it (BUG-028, BUG-037).
     const [mine, ...duplicates] = block.hooks.filter(isGuardians);
     if (!mine) {
-      block.hooks.push(hookEntry(hook));
+      block.hooks.push(hookEntry(hook, blocks));
       added++;
       continue;
     }
@@ -1356,6 +1425,11 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     if (hook.timeout && !(mine.timeout >= hook.timeout)) {
       mine.timeout = hook.timeout;
       timed++;
+    }
+    // A "continue" the user chose is kept; check warns of it.
+    if (blocks && mine.onFailure === undefined) {
+      mine.onFailure = "block";
+      blocking++;
     }
     if (mine.command === hook.command && duplicates.length === 0) {
       already++;
@@ -1366,7 +1440,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     anchored++;
   }
 
-  if (added === 0 && moved === 0 && anchored === 0 && timed === 0) {
+  if (added === 0 && moved === 0 && anchored === 0 && timed === 0 && blocking === 0) {
     ok(`.claude/settings.json - all ${already} Guardian hook(s) already registered`);
     return;
   }
@@ -1376,6 +1450,7 @@ function mergeClaudeSettings(existingPath, guardianSrcPath) {
     moved > 0 ? `${moved} taken off a narrower or duplicate matcher block` : "",
     anchored > 0 ? `${anchored} command(s) anchored to the project root` : "",
     timed > 0 ? `${timed} timeout(s) raised so the hook can finish its check` : "",
+    blocking > 0 ? `${blocking} set to block the call when the hook crashes or times out` : "",
   ].filter(Boolean);
   ok(`.claude/settings.json - merged ${added} Guardian hook(s) into existing config` +
      (notes.length > 0 ? ` (${notes.join(", ")})` : ""));
@@ -1853,11 +1928,11 @@ function runInit({ refresh = false } = {}) {
   mkdirSync(path.join(CWD, ".claude", "hooks"), { recursive: true });
 
   if (existsSync(claudeSettingsDest)) {
-    mergeClaudeSettings(claudeSettingsDest, claudeSettingsSrc);
+    mergeClaudeSettings(claudeSettingsDest, claudeSettingsSrc, { refresh });
   } else {
     // Written from GUARDIAN_HOOKS, not copied from Guardian's own repo,
     // whose settings are its development setup.
-    writeFile(claudeSettingsDest, JSON.stringify(newClaudeSettings(), null, 2) + "\n");
+    writeFile(claudeSettingsDest, JSON.stringify(newClaudeSettings(path.join(CWD, ".claude", "hooks"), refresh), null, 2) + "\n");
     ok(".claude/settings.json - created with Guardian's hooks (new file)");
   }
 

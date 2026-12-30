@@ -12,6 +12,13 @@ project (each project picks it up when `guardian update` is run there).
 
 ### Security
 
+- **A PreToolUse hook that crashes or times out blocks the call (BUG-144).**
+  Claude Code runs the call when a hook gives no verdict. `guardian init` and
+  `guardian update` put `"onFailure": "block"` on the entry (Claude Code
+  2.1.295 or later acts on it), and `guardian check` warns when it is missing.
+  A repair of Guardian is let through with exit 0 and a warning, because the
+  setting refuses exit 1. The hook half is staged; until it is applied, `init`
+  and `update` do not write the setting.
 - **The PreToolUse hook can now block (BUG-022).** It was advisory only.
   A CRITICAL injection pattern that a write adds to a watched path is
   denied. A Bash command that carries one and writes to a watched path asks
