@@ -26,16 +26,31 @@ exit 0, `guardian check` clean. Step 4 is done: no test is `stagedOnly()`,
 and the three staged files are identical to the live ones. Its row is the
 last in the table below.
 
-**Pending: every fix staged since `e9aa65d`, 32 bugs, none of them live.**
+**Applied on 2026-12-30, commit `561c33d`: every fix staged since
+`e9aa65d`, 32 bugs. Nothing is pending.** Lex copied the files of `9d0af6d`
+and added the settings entries at 03:25 EST. The copies were identical, and
+`guardian check` gave 23 passed, 0 warnings, 0 failed. On the live files:
+hook 3,474 passed with 490 `stagedOnly()` skipped, plugin-hooks 169,
+injection-guard 296 with 15 skipped, audit 608, inbound 525, sql-guard 40,
+agents-md 14, the staged suites and the audit clean. One test in the init
+suite expected the entry without `onFailure`; it was corrected in
+`c39f42d`, which was pushed together with the apply. Real sessions on that
+commit then passed: a hook that crashes or times out, a plugin that is not
+cleared, a script fetched and then run, a plugin added from another
+terminal, and ordinary work (blocks of BUG-089, BUG-096 and BUG-144 in
+`BUGS.md`). The cleanup of step 4 is done: no test is `stagedOnly()`, and
+the eight staged files are identical to the live ones. The next staged fix
+starts from these files.
 
 - The PreToolUse hook, the three plugin hooks, the settings reader and the
   clearance module: BUG-089, BUG-090 (its hook half), BUG-091, BUG-093,
   BUG-096, BUG-100, BUG-101, BUG-104 to BUG-111, BUG-117, BUG-119 to
   BUG-125, BUG-131, BUG-132, BUG-137 to BUG-141 and BUG-144 (its
-  `onFailure` half). Steps: "Pending apply: the plugin hooks".
-- The scanner: BUG-029 (its Node half). Steps: "Pending apply: the scanner".
+  `onFailure` half). Steps: "Apply of 2026-12-30: the plugin hooks".
+- The scanner: BUG-029 (its Node half). Steps: "Apply of 2026-12-30: the
+  scanner".
 
-**Clear to apply at `9d0af6d` (2026-12-30).** The last code commit is
+**It was cleared at `9d0af6d` (2026-12-30).** The last code commit is
 `70cdb96`; what came after it is documentation. The re-probe at `c134eec`
 (2026-12-29) found the scanner clean, and it has not changed since. The
 PreToolUse hook, the plugin hooks and the folder check went through further
@@ -43,14 +58,13 @@ rounds of fixes, each reviewed independently: clear at `bc9056a`, and the
 `onFailure` change after it (BUG-144) clear at `70cdb96`. The full staged
 hook suite ran on Windows on `9d0af6d`: 3,964 passed, 0 failed. What the
 reviews left open is in `BUGS.md` (BUG-144 to BUG-149) and in chapter 04 of
-the manual. No macOS or Linux session has been tried, and the rollback has
-not been run since the settings got a line of their own.
+the manual. No macOS or Linux session has been tried.
 
-They are applied only after an independent re-probe of the commit being
-applied is clear. BUG-112, BUG-113, BUG-126, BUG-142, BUG-143 and the
+Staged files are applied only after an independent re-probe of the commit
+being applied is clear. BUG-112, BUG-113, BUG-126, BUG-142, BUG-143 and the
 folder check's half of BUG-139 have rows below because they belong to the
 same work, but their files are not protected and are live.
-"Rollback of the pending apply" undoes both. The older steps further down
+"Rollback of the apply of 2026-12-30" undoes both. The older steps further down
 are the record of the 1.5.0 apply.
 
 What that means for the control: in Guardian's own repo the "a person
@@ -687,7 +701,7 @@ Behavior a user will notice after the apply:
   chrome-devtools, car-browser, context7, firecrawl and exa tools
   (BUG-036).
 
-## Pending apply: the plugin hooks (BUG-089)
+## Apply of 2026-12-30: the plugin hooks (BUG-089)
 
 | Staged file | Live file | Change |
 |---|---|---|
@@ -819,7 +833,12 @@ files are in place), `npm run test:staging` with
 --fail-on-error` and `node bin/guardian.js check` (the hook registration
 line reads "Every installed Guardian hook is registered").
 
-### Rollback of the pending apply
+### Rollback of the apply of 2026-12-30
+
+The apply is committed, so the way back is `git revert 561c33d`. The tests
+changed after it (`c39f42d` and the cleanup of step 4) then fail until they
+are reverted too. The commands below are for an apply that is not committed
+yet; that order, settings first, was not run.
 
 From the repo root, before the apply is committed. It undoes the plugin
 hooks and the scanner together, from any step. The settings go first, the
@@ -880,7 +899,7 @@ after `guardian update`:
   about, saying the session runs without Guardian, and denied in bypass
   mode. A plain `claude -p` is not asked about.
 
-## Pending apply: the scanner (BUG-029)
+## Apply of 2026-12-30: the scanner (BUG-029)
 
 | Bug | Commit | File | Change |
 |---|---|---|---|
@@ -911,8 +930,8 @@ npm test                    # exit 0
 npm run test:staging        # exit 0
 ```
 
-This is the way back for the 1.5.0 apply. For the pending one use
-"Rollback of the pending apply" above:
+This is the way back for the 1.5.0 apply. For the last one use
+"Rollback of the apply of 2026-12-30" above:
 
 ```bash
 git checkout -- .claude/hooks/injection-guard-hook.mjs .claude/hooks/web-content-guard.mjs security/01-injection-guard.js .claude/settings.json

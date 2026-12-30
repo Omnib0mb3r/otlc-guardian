@@ -17,9 +17,7 @@ project (each project picks it up when `guardian update` is run there).
   `guardian update` put `"onFailure": "block"` on the entry (Claude Code
   2.1.295 or later acts on it), and `guardian check` warns when it is missing.
   A repair of Guardian is let through with exit 0 and a warning, because the
-  setting refuses exit 1. The hook half is staged; until it is applied, `init`
-  and `update` do not write the setting.
-- **The PreToolUse hook can now block (BUG-022).** It was advisory only.
+  setting refuses exit 1.- **The PreToolUse hook can now block (BUG-022).** It was advisory only.
   A CRITICAL injection pattern that a write adds to a watched path is
   denied. A Bash command that carries one and writes to a watched path asks
   for confirmation. HIGH and MEDIUM findings stay advisory.
@@ -299,9 +297,8 @@ project (each project picks it up when `guardian update` is run there).
   `claude.cmd` is found) and warns below 2.1.48, the first published
   release with the ConfigChange hook event. No `claude` on PATH, or no
   version in its answer, is reported as information and not counted.
-- **Plugin hooks, staged (BUG-089, in progress).** Three new hooks in
-  `staging/hooks/`, with `staging/security/plugin-clearance.js`, wait for
-  the apply:
+- **Plugin hooks (BUG-089).** Three new hooks, with
+  `security/plugin-clearance.js`:
   - `config-change-guard.mjs` (ConfigChange, on the user, project and
     local settings sources) judges a plugin enabled or a marketplace
     added since the file was last judged, with the folder check on what
@@ -329,7 +326,7 @@ project (each project picks it up when `guardian update` is run there).
     digit-named files is left out; any other shape counts in full and
     holds as `plugin-in-use-unexpected`. Marketplace folders and
     `guardian inbound-check` are unchanged.
-  - The staged PreToolUse hook asks on `claude plugin install` and
+  - The PreToolUse hook asks on `claude plugin install` and
     `claude plugin marketplace add` (deny in bypass mode), denies an agent
     running `guardian plugin clear` and denies writes to Guardian's
     `cleared.json` and `digests.json`; a write or delete under
@@ -342,7 +339,7 @@ project (each project picks it up when `guardian update` is run there).
   `extraKnownMarketplaces` entry with a `source` as HIGH, which fails
   `--fail-on-error`. Both keys count in a `settings.local.json` the audit
   reads even when git keeps it out; AGT-003's other checks still skip
-  that file. The staged PreToolUse hook asks (deny in bypass mode) on a
+  that file. The PreToolUse hook asks (deny in bypass mode) on a
   Write, Edit or MultiEdit that turns a plugin on or adds or changes a
   marketplace, and on `claude plugin enable`, every `--scope` form
   included.

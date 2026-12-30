@@ -8,16 +8,16 @@ The files here are the next versions of the files the live PreToolUse hook prote
 | `staging/hooks/web-content-guard.mjs` | `.claude/hooks/web-content-guard.mjs` |
 | `staging/security/01-injection-guard.js` | `security/01-injection-guard.js` |
 | `staging/security/claude-settings.js` | `security/claude-settings.js` |
-| `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` (new) |
-| `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` (new) |
-| `staging/hooks/prompt-notice.mjs` | `.claude/hooks/prompt-notice.mjs` (new) |
-| `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` (new) |
+| `staging/hooks/config-change-guard.mjs` | `.claude/hooks/config-change-guard.mjs` |
+| `staging/hooks/session-start-guard.mjs` | `.claude/hooks/session-start-guard.mjs` |
+| `staging/hooks/prompt-notice.mjs` | `.claude/hooks/prompt-notice.mjs` |
+| `staging/security/plugin-clearance.js` | `security/plugin-clearance.js` |
 
 The first three started as exact copies of the live files at commit e2200bf. Hook and scanner fixes land here first, with their tests, so the live files stay untouched until they are applied. `staging/APPLY.md` lists what is pending.
 
 **Lex applies them, from her own session outside this project, and only after an independent re-probe of the staged files comes back clean** (the owner's decision, 2026-11-10; before that the owner applied them by hand at a permission prompt). The worker agent in this repo never copies these over the live files. `staging/APPLY.md` is the runbook: the copy commands, the checks with their one predicted failure, the rollback, and the smoke tests Lex runs afterwards.
 
-`security/claude-settings.js`, which the hooks import, is guarded, so its next version (the plugin hook registrations) is staged here too.
+`security/claude-settings.js` and `security/plugin-clearance.js`, which the hooks import, are guarded, so their next versions are staged here too. Since the apply of 2026-12-30 (`561c33d`) all eight are the same as the live files.
 
 ## Why the folder is flat
 
@@ -25,7 +25,7 @@ The live hook watches every path containing `.claude/`, so `staging/.claude/hook
 
 ## Tests
 
-- `npm test` tests the live files, as before; `tests/plugin-hooks.test.js` is in it and reports itself skipped until the plugin hooks are applied.
+- `npm test` tests the live files, as before.
 - `npm run test:staging` runs `tests/injection-guard.test.js`, `tests/hook.test.js` and `tests/plugin-hooks.test.js` against the staged files, through the `GUARDIAN_ENFORCEMENT_ROOT` environment variable. Name suites after `--` to run only those (`npm run test:staging -- tests/injection-guard.test.js`); a name outside the three is refused. The install it builds also holds the live `bin/guardian.js`, `security/03-audit.js` and `security/inbound/`.
 
 A test for a fix that exists only in staging fails under `npm test` until the fix is applied live, so such tests are marked with `stagedOnly()` and skipped against the live files; see `tests/hook.test.js`.

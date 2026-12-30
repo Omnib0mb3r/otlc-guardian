@@ -187,8 +187,8 @@ before you install:
 | **Gemini CLI**                              | ✅ `GEMINI.md` | ✅            | ✅        | - |
 
 **Why the split:** the runtime guard, the audit CLI, and the behavior files are portable
-because they work anywhere Node or Python runs. The two Claude Code hooks live inside
-Claude's PreToolUse / PostToolUse tool-call lifecycle, which has no direct equivalent in
+because they work anywhere Node or Python runs. The Claude Code hooks live inside
+Claude Code's own hook events, which have no direct equivalent in
 other agents. When you run `guardian check` it reports which tier you're in and what's
 active per agent.
 
@@ -369,7 +369,7 @@ These features piggy-back on Claude Code's `PreToolUse` / `PostToolUse` tool-cal
 lifecycle, which no other agent exposes today. They're installed automatically by
 `guardian init` and do nothing if you're not running inside Claude Code.
 
-**Two hooks. The first one can block; the second one warns:**
+**Five hooks. The first can block, the second warns, and three watch plugins:**
 - **PreToolUse** denies a write that adds a CRITICAL injection pattern to a watched
   file, asks for confirmation on a Bash command that carries one and writes to a
   watched file (a command that only reads or names it gets an advisory),
@@ -385,6 +385,10 @@ lifecycle, which no other agent exposes today. They're installed automatically b
 - **PostToolUse** scans every `WebFetch` and `WebSearch` response **before** Claude
   reasons about the content - catches indirect prompt injection at the entry point, the
   highest-leverage place to defend.
+- **SessionStart** lists the enabled plugins and marketplaces Guardian has not cleared,
+  **ConfigChange** keeps one added from another terminal out of an open session unless
+  its folder check is clean or you cleared it, and **UserPromptSubmit** tells you at your
+  next prompt.
 - Configurable per project via `otlcGuardian.watchPaths` / `ignorePaths` in
   `.claude/settings.json`. `ignorePaths` is the only exemption; the `otlc-guardian:doc`
   marker has no effect on the hook.

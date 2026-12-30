@@ -269,26 +269,30 @@ async def chat(body: ChatRequest, request: Request):
 
 ---
 
-## Step 6 - Understand the Two Hooks (Claude Code only)
+## Step 6 - Understand the Hooks (Claude Code only)
 
-> **Skip this step if you're not using Claude Code.** The two hooks below
-> are Claude-specific integrations that rely on Claude Code's `PreToolUse`
-> and `PostToolUse` tool-call lifecycle - there is no equivalent in Codex
+> **Skip this step if you're not using Claude Code.** The hooks below
+> are Claude-specific integrations that rely on Claude Code's hook
+> events - there is no equivalent in Codex
 > CLI, Cursor, Aider, Continue, or Windsurf today. If you're on one of
 > those agents, you still get the full runtime guard and the audit CLI
 > (Tier 1 in the README). Jump to Step 7.
 
-Guardian installs two Claude Code hooks. The PreToolUse hook denies a
+Guardian installs five Claude Code hooks. The PreToolUse hook denies a
 write that adds a CRITICAL injection pattern to a watched file and warns
 on lower severities. It compares the write with the file on disk, so
 patterns a file already quotes (Guardian's own CLAUDE.md section does)
 do not block a rewrite; a new copy of one does. The PostToolUse hook runs after the fetch, so
-it can only warn. If a hook itself fails, the tool call is not blocked,
-but the failure is printed and reported as a hook error. One failure does
-block (re-probe 7, H10): without its scanner (`security/01-injection-guard.js`) or its
-settings reader (`security/claude-settings.js`) the PreToolUse hook blocks file
-writes and shell commands until `guardian update` has put the file back. Both are wired up
-automatically by `guardian init` and registered in `.claude/settings.json`.
+it can only warn. The other three watch the plugins a session loads.
+
+When the PreToolUse hook crashes, times out or cannot start, Claude Code
+2.1.295 or later refuses the call, because its entry has
+`"onFailure": "block"`; older versions run it. Without its scanner
+(`security/01-injection-guard.js`) or its settings reader
+(`security/claude-settings.js`) the hook itself blocks file writes and shell
+commands until `guardian update` has put the file back. The FAQ says how to
+get out when every call is refused. All five are wired up automatically by
+`guardian init` and registered in `.claude/settings.json`.
 
 ### Hook 1: `injection-guard-hook.mjs` (PreToolUse on Write, Edit, MultiEdit, NotebookEdit, Bash, PowerShell)
 
@@ -322,6 +326,23 @@ file.
 
 The warning includes the source URL so you can decide whether to trust
 the fetched content.
+
+### Hooks 3 to 5: plugins
+
+A plugin brings skills, commands, hooks and MCP servers that run with your
+rights.
+
+- `session-start-guard.mjs` (SessionStart) lists every enabled plugin and
+  known marketplace that Guardian has not cleared at its current files.
+- `config-change-guard.mjs` (ConfigChange) checks a plugin or marketplace
+  added from another terminal while a session is open, and keeps it out of
+  that session unless its folder check is clean or you cleared it.
+- `prompt-notice.mjs` (UserPromptSubmit) shows such a refusal at your next
+  prompt.
+
+To clear one you trust, run `guardian plugin clear <name>` in your own
+terminal. It shows the full report first. A `/plugin install` typed in a
+session reaches no hook; the next session start lists it.
 
 ### Customizing the watch list
 
@@ -708,8 +729,9 @@ deleted:
 
 ### Step 2 - Clean `.claude/settings.json` (manual)
 
-Open `.claude/settings.json` in your editor and remove only the two hook
-entries Guardian added. Leave every other hook alone.
+Open `.claude/settings.json` in your editor and remove only the five hook
+entries Guardian added. Leave every other hook alone. Take any copy of them
+out of `.claude/settings.local.json` too.
 
 Do this before Step 3. An entry with `"onFailure": "block"` whose hook file
 is gone makes Claude Code refuse every Write, Edit and shell call.
@@ -740,6 +762,10 @@ Remove from `hooks.PostToolUse`:
 }
 ```
 
+Remove from `hooks.ConfigChange`, `hooks.SessionStart` and
+`hooks.UserPromptSubmit` the entries that run `config-change-guard.mjs`,
+`session-start-guard.mjs` and `prompt-notice.mjs` in `.claude/hooks/`.
+
 A project installed before 1.5.0 has the relative form of the same
 commands (`node .claude/hooks/injection-guard-hook.mjs`); remove those the
 same way. If the matcher block had other hooks
@@ -757,11 +783,17 @@ rm -f security/01-injection-guard.js
 rm -f security/02-code-security.js
 rm -f security/03-audit.js
 rm -f security/04-sql-guard.js
+rm -f security/claude-settings.js
+rm -f security/plugin-clearance.js
+rm -rf security/inbound           # Guardian's own folder
 rm -f security/package.json
 rm -f security/injection_guard.py
 rm -f security/.audit-allowlist   # only if you never added entries of your own
 rm -f .claude/hooks/injection-guard-hook.mjs
 rm -f .claude/hooks/web-content-guard.mjs
+rm -f .claude/hooks/config-change-guard.mjs
+rm -f .claude/hooks/session-start-guard.mjs
+rm -f .claude/hooks/prompt-notice.mjs
 ```
 
 **Do NOT use `rm -rf security/` or `rm -rf .claude/hooks/`** - those commands

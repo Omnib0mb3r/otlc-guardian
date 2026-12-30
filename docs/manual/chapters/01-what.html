@@ -62,10 +62,10 @@
 
 <h3 id="wh-state">Version and release state</h3>
 <div class="tbl dense"><table>
-<thead><tr><th>Item</th><th>State on 2026-11-18</th></tr></thead>
+<thead><tr><th>Item</th><th>State on 2026-12-30</th></tr></thead>
 <tbody>
 <tr><td>Version in <code>package.json</code></td><td>1.5.0, unreleased. No tag.</td></tr>
-<tr><td>Last pushed</td><td><code>origin/main</code> has carried the 1.5.0 apply (<code>1f7e068</code>) since 2026-11-12, and the BUG-087 fix since 2026-11-18 (staged through <code>f4a06f1</code>, applied to the live hook by Lex in <code>e9aa65d</code>). The staged files are identical to the live ones; nothing is pending (<code>staging/APPLY.md</code>). Nothing is tagged.</td></tr>
+<tr><td>Last pushed</td><td><code>origin/main</code> has carried the 1.5.0 apply (<code>1f7e068</code>) since 2026-11-12, and the BUG-087 fix since 2026-11-18 (staged through <code>f4a06f1</code>, applied to the live hook by Lex in <code>e9aa65d</code>). The plugin hooks, the PreToolUse hook and the scanner staged since then went live on 2026-12-30 (<code>561c33d</code>). The staged files are identical to the live ones; nothing is pending (<code>staging/APPLY.md</code>). Nothing is tagged.</td></tr>
 <tr><td>Installed in other projects</td><td>No other project on the owner's machine has the hook files installed. Projects use Guardian through the skill and by running the audit from this repo.</td></tr>
 <tr><td>Tests</td><td><code>npm test</code> runs seven suites: injection-guard 288, init 93, hook 3,251, agents-md 14, audit 407, sql-guard 40, inbound 345 (2026-11-18; <code>npm run test:staging</code> runs the staged injection-guard and hook suites too: 288 and 3,251). The audit suite ends with a check that every rule has a firing test and a silent test. Known-bug tests fail the suite once their bug is fixed; none are open as of 2026-11-10 (BUG-039, BUG-040, BUG-082 and BUG-083 were, until their fixes).</td></tr>
 <tr><td>CI</td><td><code>.github/workflows/security-audit.yml</code> runs on pushes to <code>main</code>, <code>master</code> and <code>develop</code> on Node 22: <code>npm test</code>, then <code>node bin/guardian.js check</code>, then <code>node security/03-audit.js . --fail-on-error</code>, then an exemption visibility step. <code>.github/</code> also holds <code>CODEOWNERS</code>, issue and PR templates and <code>secret_scanning.yml</code>.</td></tr>
@@ -77,7 +77,7 @@
 <thead><tr><th>Path</th><th>What it holds</th></tr></thead>
 <tbody>
 <tr><td><code>security/</code></td><td>The four JS modules and the Python port; <code>security/inbound/</code> (the inbound-file check, chapter 08); <code>security/.audit-allowlist</code> (this repo's own audit exemptions, chapter 06)</td></tr>
-<tr><td><code>.claude/hooks/</code>, <code>.claude/settings.json</code></td><td>The two hooks and this repo's own registration of them; the hooks guard this repo too</td></tr>
+<tr><td><code>.claude/hooks/</code>, <code>.claude/settings.json</code></td><td>The five hooks and this repo's own registration of them; the hooks guard this repo too</td></tr>
 <tr><td><code>bin/guardian.js</code></td><td>The CLI</td></tr>
 <tr><td><code>skill/</code>, <code>guides/</code></td><td>The skill and the field guides</td></tr>
 <tr><td><code>tests/</code></td><td>Seven test files, plain Node, no framework; <code>tests/fixtures/inbound/</code> holds the inbound check's Guardian-made fixtures</td></tr>
