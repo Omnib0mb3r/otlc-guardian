@@ -157,6 +157,7 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-143 | SMOKE-TESTING | HIGH: a shell name followed by about 40 `--option` words in a plugin's text hangs the folder check, so the ConfigChange hook is killed and the plugin let in (not BUG-139, where the time goes on reading many files; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-085, the shell reader dropping text; not BUG-113, what this pattern is for) |
 | BUG-144 | OPEN | HIGH: a padded command keeps the PreToolUse hook busy past its timeout, and Claude Code then runs the command unjudged (not BUG-143 or BUG-139, the plugin folder check in the ConfigChange hook, which has its own limit; not BUG-142, what that check misses; not BUG-137, a plugin refusal that is forgotten; not BUG-023, a scanner pattern on a comment flood; not BUG-063, a scanner that does not load; not BUG-096, whose limits list other slow inputs but is about code fetched in an earlier call) |
 | BUG-145 | OPEN | HIGH: hooks that a marketplace's `marketplace.json` entry defines for a plugin pass the folder check clean and run (not BUG-142, commands in the plugin's own Markdown; not BUG-143, a check that hangs; not BUG-137, a refusal that is forgotten, where here there is none; not BUG-092, the plugin's own config files; not BUG-089, BUG-098 or BUG-138, a plugin or marketplace that is never judged) |
+| BUG-146 | OPEN | MEDIUM: `cp -rT kitx .` puts a payload `CLAUDE.md` or a new `.mcp.json` in the project root and the PreToolUse hook is silent (not BUG-066, folder copies whose target is read right; not BUG-096, whose `-T` limit is about running fetched code; not BUG-144, where the hook runs out of time, here it answers at once; not BUG-084, a wrong project root, here the root is right and the copy's target is not; not BUG-078, a payload deny replaced by an ask, here there is neither; not BUG-108, a fetched file moved and then run) |
 
 <!-- INDEX END -->
 
@@ -2905,7 +2906,8 @@ Tests: "BUG-096, ... re-probe: ..." in the same group, red before.
 - a fetched file or folder put into a folder made after the fetch, an unpacked folder put into any folder, or a clone put into one with a `.git` of its own, and then moved out or removed again, marks that folder;
 - an archive's members unpacked by name do not mark the folder they land in, so renaming that folder loses the mark (`unzip kit.zip 'lib/*' -d dl`, then `mv dl src`);
 - on a disk that reports no creation time for a folder, no folder counts as older than the fetch, so a downloaded file put into one and renamed there marks the whole folder;
-- `-T` is not read in the command being judged: after an earlier clone, `cp -rT kit vendor && bash vendor/x.sh` in one command is silent when `vendor` was there, as on the live hook. In two calls it is denied;
+- `-T` is not read in the command being judged: after an earlier clone, `cp -rT kit vendor && bash vendor/x.sh` in one command is silent when `vendor` was there, as on the live hook, and so is `cp -rT kit . && bash run.sh`, since the root is always there. In two calls it is denied. What such a copy can write unjudged is BUG-146;
+- in an earlier call, a backup suffix that is literally `-T` behind a cluster (`cp -fS -T dl.sh scripts`, after a download of `dl.sh`) is read as the option and marks all of `scripts`, so a script there that changed since the download is denied;
 - copies out of a clone in the same command are silent, on the live hook too: `git clone URL/kit && cp kit/install.sh scripts/ && bash scripts/install.sh`, `cp -r kit/* scripts/`, `robocopy kit vendor /E`, `rsync -a kit/ vendor/`; so is `rsync -a kit/ .` in a later call.
 
 **Seventh round (independent review of `28bdcd5`, 2026-12-30; fixed in staging, not applied).** The `.git` rule of the sixth round caught every worktree and nested repository: a downloaded `logo.svg`, copied into one and renamed there, had its scripts denied. What fetched the source decides now (`filled`): a single file never renames a folder, an archive always may, and a clone may when the target holds a `.git`. And `cp -S -T one.txt out`, where `-T` is the backup suffix, was read as the option `-T`, which hid the file written.
@@ -3564,7 +3566,7 @@ Limit: Guardian's own clean verdicts are still one per plugin, so two projects o
 
 **Fourth round (independent review of `dfa0481`, 2026-12-30; live, not protected).** The key still passed in some ten spellings, each run in Claude Code 2.1.352: upper-case hex (`"h\x6Foks"`), a `&` inside a tag or at the start of an anchor's name, a no-break space as an anchor's name, an anchor after `"a" :` or `[a]:`, a byte order mark before the key. The fix, `28bdcd5`, looked for the word `hooks` and for what could make it a key; its own review found one more spelling, a list as the key (`[hooks]: ...`), and a step that took quadratic time.
 
-**Fifth round (independent review of `28bdcd5`, 2026-12-30; live, not protected).** Each review had found another spelling because the check listed the dangerous ones. It lists the safe ones now. However it is spelled, the word `hooks` stands in the text once escapes are read and the lines a backslash carries on are joined (`saysHooks()`); without it the frontmatter is clean. With it, every line must be a shape that cannot make a key of it (`unsafeLine()`): a plain key other than `hooks` with plain text, a one-line quoted string with no backslash, one-line lists (`[filename] [format]` is two, a false hold found by the review of `0b18ce2`), or a block's indented text; a list item; text that carries a value on; a comment. Any other line holds, named in the reason, and the owner clears it. No rule is left for anchors, aliases, tags or explicit keys. Every spelling from every round stays as a test, with ten more. Compared with three YAML parsers (Bun's, `yaml`, `js-yaml`) on 120,000 random texts, 80,000 of them made from safe lines with random damage: no miss.
+**Fifth round (independent review of `28bdcd5`, 2026-12-30; live, not protected).** Each review had found another spelling because the check listed the dangerous ones. It lists the safe ones now. However it is spelled, the word `hooks` stands in the text once escapes are read and the lines a backslash carries on are joined (`saysHooks()`); without it the frontmatter is clean. With it, every line must be a shape that cannot make a key of it (`unsafeLine()`): a plain key other than `hooks` with plain text, a one-line quoted string with no backslash, one-line lists (`[filename] [format]` is two, a false hold found by the review of `0b18ce2`), or a block's indented text; a list item; text that carries a value on; a comment. Any other line holds, named in the reason, and the owner clears it. No rule is left for anchors, aliases, tags or explicit keys. Every spelling from every round stays as a test, with ten more. Compared with three YAML parsers (Bun's, `yaml`, `js-yaml`) on 120,000 random texts, 80,000 of them made from safe lines with random damage: no miss. No rerun is recorded since several lists on one line became a safe shape; the review of `bc9056a` tried 376 hand-made texts against that change, with no miss.
 
 An inline command right behind the frontmatter's closing `---`, or behind a `---` in the middle of a line, passed clean and ran, because Claude Code ends the frontmatter at the first `---` anywhere and the body then starts with the command. Both forms are now also matched against the body as Claude Code cuts it (`bodyStart()`).
 
@@ -3578,7 +3580,7 @@ Independent re-probe at `c134eec`. Claude Code runs `hooks` from a skill's front
 
 **Second round (independent review of `bb585b6`, 2026-12-29).** A command whose text stands in the manifest itself (`"commands": {"go": {"content": "..."}}`) passed clean, and the reviewer saw a real session run it. The manifest's `commands`, `skills`, `agents` and `outputStyles` are read now: text under `content`, and any file they name, whatever its extension.
 
-Limits: a plugin's documentation that shows an inline command as an example holds too, and its owner clears it. So does frontmatter that has the word `hooks` anywhere, `webhooks` included, and a line the check does not read: a quoted string with a backslash, a doubled quote or more than one line, a list over several lines, `{...}`, an anchor, an alias, a tag, a key with a space or a dot, a block header with a digit or a comment (`>2`, `>- # c`), a carried-on line that starts with a quote or follows a comment, or prose, where a document opens with a `---` rule and has another later. When a block's text has a line `hooks:`, the reason says hooks are registered even if another line is what holds the file. A manifest's `dependencies` field passes clean; what Claude Code does with it was not checked.
+Limits: a plugin's documentation that shows an inline command as an example holds too, and its owner clears it. So does frontmatter that has the word `hooks` anywhere, `webhooks` included, and a line the check does not read: a quoted string with a backslash, a doubled quote or more than one line, a list over several lines, a one-line list with a list in it or with a quote, a colon, a brace or a `#` beside its items (`[a] (e.g. "x")`, `[a] [b [c]]`), `{...}`, an anchor, an alias, a tag, a key with a space or a dot, a block header with a digit or a comment (`>2`, `>- # c`), a carried-on line that starts with a quote or follows a comment, or prose, where a document opens with a `---` rule and has another later. When a block's text has a line `hooks:`, the reason says hooks are registered even if another line is what holds the file. A manifest's `dependencies` field passes clean; what Claude Code does with it was not checked.
 
 ### BUG-143: A run of options in a plugin's text hangs the folder check
 
@@ -3597,6 +3599,7 @@ Limits (independent review of `529d48e`, 2026-12-29):
 - The 75 s limit cannot end the hook while the worker is blocked in a native call. With a 200 s child process put into a copy of the check, the refusal was written but the process still ran at 130 s, so Claude Code would kill it at 90 s and let the change in. No input that does this was found; the antivirus calls have timeouts of their own.
 - A check that hangs while another process keeps the record's lock fresh ends at 90.3 s, the 75 s and the 15 s wait for the lock, with the refused item not recorded.
 - `session-start-guard.mjs` has no worker thread, so a check that hangs while it judges a cleared plugin again would end that start with nothing said. The independent review of `dfa0481` ran one: 90,000 lines of `# [hooks #` in a skill's frontmatter had the start killed at 60 s. That input is fast now (BUG-142); the missing limit stays.
+- Millions of lists on one frontmatter line (3,000,000 of `[x] y`, 18 MB) run the list pattern out of stack within 0.2 s. By the code, the check then holds the folder as `internal-error`; that was read, not run on a whole folder (independent review of `bc9056a`).
 
 ### BUG-144: A padded command keeps the PreToolUse hook busy past its timeout
 
@@ -3625,6 +3628,26 @@ Not started (Lex, 2026-12-30: not in this round).
 Nearest rows, ruled out: BUG-142 is commands in the plugin's own Markdown; BUG-092 is the plugin's own config files; BUG-098 and BUG-138 are marketplaces that are never judged, where this one is judged and found clean.
 
 An entry in `marketplace.json` can define a plugin's hooks and servers itself. The plugin's folder is what is judged, and the marketplace's folder is read without `pluginFolder`, so neither shows them. Chapter 04 states it as a limit. The independent review of `dfa0481` confirmed it in Claude Code 2.1.352: an entry with `"strict": false` and a plain `hooks` block installed, the plugin and the marketplace were both recorded as clean, and its SessionStart hook ran.
+
+Not started.
+
+### BUG-146: A folder copied over the project root with -T is not judged
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-066 is folder copies into watched paths, judged file by file once the target is known, where here the target is read wrong; BUG-096 states the same misreading of `-T` as a limit, but for running fetched code; BUG-078 is a payload deny replaced by an ask; BUG-108 is a fetched file moved and then run.
+
+Found by the independent review of `bc9056a` and run again, in bypass mode, on the live and the staged hook with the same result:
+
+| Command | `kitx/` holds | Both hooks |
+|---|---|---|
+| `cp -rT kitx .` | a `CLAUDE.md` with an injection payload | silent |
+| `cp -rT kitx .` | a `.mcp.json` that defines a server | silent |
+| `cp -r kitx/. .`, the same copy | either | deny |
+
+The hook reads the copy as landing in `./kitx/`, because the target is a folder that exists, but `-T` puts the contents in the target itself. The reviewer found that naming the config folder is still denied (`cp -rT kitx .claude`), and so is `cp -rT kitx .` when `kitx` holds `.claude/settings.json`.
+
+A fix cannot simply take `-T` for the option: it can be another option's value (`cp -fS -T notes/CLAUDE.md docs`, BUG-096), and then the file written is hidden. Judging both readings, file by file, would cover each. `cp -rT docs/manual .` must stay silent.
 
 Not started.
 
