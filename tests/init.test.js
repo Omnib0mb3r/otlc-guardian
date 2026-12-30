@@ -916,7 +916,7 @@ describe("BUG-028 / BUG-034: Guardian's hook commands do not depend on the sessi
       const result = JSON.parse(readFileSync(userPath, "utf8"));
       assert.deepEqual(result.hooks.PreToolUse[0].hooks, [
         { type: "command", command: "node my-existing-hook.js" },
-        { type: "command", command: ANCHORED("injection-guard-hook.mjs"), timeout: 30 },
+        { type: "command", command: ANCHORED("injection-guard-hook.mjs"), timeout: 30, onFailure: "block" },
       ]);
       assert.deepEqual(guardianCommands(result).sort(), [ANCHORED("injection-guard-hook.mjs"), ANCHORED("web-content-guard.mjs")]);
     });
