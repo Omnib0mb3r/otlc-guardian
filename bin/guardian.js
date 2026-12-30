@@ -28,7 +28,7 @@
 
 import { spawnSync } from "child_process";
 import { createInterface } from "readline/promises";
-import { existsSync, mkdirSync, copyFileSync, readdirSync, statSync,
+import { existsSync, mkdirSync, copyFileSync, readdirSync, realpathSync, statSync,
          readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -1912,7 +1912,8 @@ function runInit({ refresh = false } = {}) {
   // ── 3. .gitignore ─────────────────────────────────────────────────────────
   log(`\n${c.bold}── .gitignore${c.reset}`);
   const gitignoreDest = path.join(CWD, ".gitignore");
-  const gitignoreSrc  = path.join(ROOT, ".gitignore");
+  // npm never packs a .gitignore, so the one for projects has another name.
+  const gitignoreSrc  = path.join(ROOT, "templates", "gitignore");
   if (existsSync(gitignoreDest)) {
     mergeGitignore(gitignoreDest, gitignoreSrc);
   } else {
@@ -2075,12 +2076,24 @@ export {
 
 // ---------------------------------------------------------------------------
 // ROUTER - only when invoked as a script (node bin/guardian.js …)
-// Standard ESM "is this the main module?" check.
 // ---------------------------------------------------------------------------
 
-const isMainModule = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
+/**
+ * True when this file is the program Node was started with, false when it
+ * was imported. Real paths are compared: `npm install -g .` installs a link
+ * to the clone, and npm's own command on Unix is a symlink.
+ */
+function isEntryPoint() {
+  const started = process.argv[1];
+  if (!started) return false;
+  try {
+    return realpathSync(started) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false; // argv[1] names no file (node -e, a REPL)
+  }
+}
 
-if (isMainModule) {
+if (isEntryPoint()) {
   switch (command) {
     case "audit":
       runAudit();

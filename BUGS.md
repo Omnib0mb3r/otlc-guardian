@@ -161,6 +161,9 @@ Statuses: `OPEN` (confirmed, not fixed) → `SMOKE-TESTING` (fix applied, verify
 | BUG-147 | IN-PROGRESS | HIGH until the cause is known: the Node process of the staged PreToolUse hook died with an access violation (exit 3221225477, 0xC0000005) in two full suite runs, each on another input (not BUG-144, a hook that runs out of time, here it died long before, though both may let the call through; not BUG-077, the test harness stopping a slow hook, which gives status null; not BUG-063, a scanner that cannot load; not BUG-140 or BUG-143, plugin hooks that loop or hang; not BUG-137, a refusal that is forgotten; not BUG-084, a wrong project root) |
 | BUG-148 | OPEN | HIGH: a settings file that starts with a byte order mark has no settings protection: the PreToolUse hook is silent when a Write takes Guardian's hook out of it (not BUG-137, the ConfigChange hook forgetting a refused plugin; not BUG-099 item 11, where the ConfigChange hook refuses every change to such a file; not BUG-126, a BOM in a plugin's session marker; not BUG-073, a value of the wrong type, for which Claude Code loads nothing, where here it loads the file; not BUG-074, a command added to settings, where here Guardian's own is taken out; not BUG-144, what happens when the hook fails, where here it runs and finds nothing) |
 | BUG-149 | OPEN | HIGH: an edit that takes `type` off Guardian's own PreToolUse entry makes Claude Code load nothing from the settings file, every hook in it included, and the PreToolUse hook is silent, live and staged (not BUG-148, a file Claude Code loads and Guardian cannot read, where here it is the other way round; not BUG-073, a known key with a value of the wrong JSON type, where here the key is missing; not BUG-144, what happens when the hook fails, whose reader change covers `onFailure` only; not BUG-074, a command added to settings, which asks; not BUG-045, Guardian's entry losing coverage by its matcher or command; not BUG-137, a refusal that is forgotten; not BUG-063, a scanner that does not load) |
+| BUG-150 | SMOKE-TESTING | HIGH: after `npm install -g .`, the documented install, every `guardian` command prints nothing, does nothing and exits 0 (not BUG-053, the audit running when it is imported, whose check resolves the link; not BUG-025, an `update` that ran and overwrote nothing; not BUG-062, a `check` that ran and passed; not BUG-051, an audit that ran on a path that is not there; not BUG-061, an `init` that stops with an error; not BUG-094, a Node warning from a `check` that worked; not BUG-001, an audit rule that fires too often, nor the BUG-001 of another tracker, an installer's check for a running program; not BUG-089 or BUG-104, what the hook judges; not BUG-149, a settings file that is dropped; not BUG-144, whose lockout help this breaks) |
+| BUG-151 | SMOKE-TESTING | MEDIUM: `guardian init` stops halfway when Guardian was installed from an npm tarball, because npm leaves `.gitignore` out of a package (not BUG-061, a stop on the project's own invalid settings; not BUG-060, files of Guardian's own that `init` copied and should not; not BUG-025, an `update` that overwrote nothing; not BUG-094, a Node warning; not BUG-001, an audit rule; not BUG-150, where the command does nothing at all; not BUG-063, a package file `init` did copy) |
+| BUG-152 | OPEN | LOW: the PreToolUse hook takes 60 s for Claude Code's default hook timeout, and Claude Code's reference says 600 s (not BUG-045, how matchers and commands are compared; not BUG-073, a timeout of the wrong type; not BUG-094, a Node warning; not BUG-025, an `update` that overwrote nothing; not BUG-001, an audit rule; not BUG-144, what happens when the time runs out; not BUG-077, the test harness's own limit; not BUG-139 or BUG-143, the limits the plugin hooks set themselves) |
 
 <!-- INDEX END -->
 
@@ -3813,5 +3816,44 @@ So one edit switches every hook in the file off without a question. The three as
 Design: `settingsTypeProblems()` reports a missing or unknown `type` under the three events that drop the file (`ON_FAILURE_EVENTS`), and `missingRegistrations()` and `hookCoverage()` stop counting an entry without one there.
 
 Not started.
+
+### BUG-150: The installed guardian command does nothing
+
+**Status:** SMOKE-TESTING · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-053 is the audit running when it is imported, and its check already resolves a link; BUG-025 is an `update` that ran and overwrote nothing; BUG-062 is a `check` that ran and passed; BUG-061 is an `init` that stops with an error; BUG-094 is a Node warning.
+
+`npm install -g .` installs a link to the clone. `bin/guardian.js` compared `import.meta.url`, which is the real path, with `process.argv[1]`, which is the link's, so it took itself for imported: every command printed nothing and exited 0. By the code it has been so since 2026-04-06. It also broke `! guardian update`, the first way out of a lockout (BUG-144).
+
+**Fix (2026-12-30).** `isEntryPoint()` compares real paths, as `security/03-audit.js` does. No other script a user starts makes the comparison. Tests: "the installed guardian command (BUG-150, BUG-151)" in `tests/init.test.js` installs with npm into a throwaway prefix and runs the installed `guardian` and `guardian-audit`.
+
+Tried in a real session (Claude Code 2.1.352 on Windows, bypass mode, a mock API, a throwaway config folder, the prefix on PATH): with the hook file missing a command was refused, `! guardian update` brought the file back, and the next command ran.
+
+Not tried: macOS, and the installed command on Linux outside the test suite.
+
+### BUG-151: guardian init stops halfway from an npm tarball
+
+**Status:** SMOKE-TESTING · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-061 is a stop on the project's own invalid settings; BUG-060 is files of Guardian's own that `init` copied; BUG-150 is a command that does nothing at all.
+
+npm never packs a `.gitignore`, so in a copy installed from `npm pack` the third step of `init` failed with ENOENT, after the four behavior files. The documented install is a link to the clone, which has the file.
+
+**Fix (2026-12-30).** The file for projects is `templates/gitignore`, which npm packs. It holds what `init` wrote before, without the lines for Guardian's own working files (`handovers/` and the like), which no project needs. The test compares the files `init` writes from the tarball with those it writes from the repo: they are the same, so npm leaves out nothing else that `init` needs.
+
+### BUG-152: The hook takes 60 s for Claude Code's default timeout
+
+**Status:** OPEN · **Found:** 2026-12-30
+
+Nearest rows, ruled out: BUG-045 is how matchers and commands are compared; BUG-073 is a timeout of the wrong type; BUG-144 is what happens when the time runs out; BUG-077 is the test harness's own limit.
+
+`DEFAULT_HOOK_TIMEOUT_S` in the PreToolUse hook is 60, and chapter 04 says so too. Claude Code's hooks reference (read 2026-12-30) gives command hooks 600 s, with shorter defaults for a few events. Both effects are read from the code, not run:
+
+- An edit that gives Guardian's entry a timeout between 60 and 600 s shortens it and is taken for no change.
+- With no timeout on the entry, a hook that is kept busy (BUG-144) can hold a call for up to 10 minutes before it is refused.
+
+Against the reference: BUG-139 records a SessionStart hook killed at 60 s, on 2026-12-29. So the real default has to be measured first.
+
+Not started. The hook is a protected file.
 
 <!-- DETAILS END -->

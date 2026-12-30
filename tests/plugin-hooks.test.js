@@ -1854,7 +1854,7 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
       const pkg = path.join(base, "package");
       const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
       mkdirSync(pkg);
-      for (const rel of ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "STANDARDS.md", ".gitignore", ".env.example", "package.json", ".github"]) {
+      for (const rel of ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "STANDARDS.md", "templates", ".env.example", "package.json", ".github"]) {
         cpSync(path.join(repo, rel), path.join(pkg, rel), { recursive: true });
       }
       for (const rel of ["bin", "security", path.join(".claude", "hooks")]) cpSync(path.join(ENFORCEMENT_ROOT, rel), path.join(pkg, rel), { recursive: true });

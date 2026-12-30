@@ -371,6 +371,13 @@ project (each project picks it up when `guardian update` is run there).
 
 ### Fixed
 
+- **The installed `guardian` command works (BUG-150).** After
+  `npm install -g .` every command printed nothing and exited 0, because npm
+  installs a link and the CLI did not resolve it.
+- **`guardian init` works from an npm tarball (BUG-151).** npm leaves
+  `.gitignore` out of a package, so `init` stopped at that step. The file for
+  projects is now `templates/gitignore`, without the entries for Guardian's
+  own working files.
 - **`guardian help` names the right licence.** Its footer said MIT; the
   project is under the Apache License 2.0, as `LICENSE` says.
 - **Audit rules SEC-005 and SEC-006 see a quoted key (BUG-076).** A

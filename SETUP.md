@@ -73,7 +73,9 @@ Verify it worked:
 guardian help
 ```
 
-You should see the list of available commands. If you see a "command not found" error, see the troubleshooting section at the bottom of this guide.
+You should see the list of available commands. If you see a "command not found" error, or nothing at all, see the troubleshooting section at the bottom of this guide.
+
+npm installs a link to this folder, so keep the clone where it is. After moving it, run `npm install -g .` again.
 
 ---
 
@@ -566,11 +568,15 @@ Find your npm global bin path:
 ```powershell
 npm config get prefix
 ```
-Add `<that path>\bin` to your User environment variables PATH.  
+Add that path to your User environment variables PATH. On macOS and Linux the commands are in its `bin` folder.  
 Or run Guardian directly:
 ```powershell
 node C:\path\to\otlc-guardian\bin\guardian.js help
 ```
+
+**`guardian` prints nothing**
+
+A clone from before 2026-12-30 does this for every command after `npm install -g .`. Run `git pull` in the clone; the installed command is a link to it, so it needs no new install.
 
 **`Cannot find module './security/01-injection-guard.js'`**
 

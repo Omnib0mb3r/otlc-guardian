@@ -22,7 +22,7 @@
  */
 
 import { strict as assert } from "assert";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -1306,6 +1306,73 @@ describe("BUG-089: guardian plugin clear without the clearance module", () => {
     assert.equal(r.status, 2, r.stdout + r.stderr);
     assert.match(r.stderr, /Usage: guardian plugin clear/);
   });
+});
+
+// The commands as npm installs them, into a throwaway prefix. A folder is
+// installed as a link to it, a tarball as a copy without any .gitignore.
+describe("the installed guardian command (BUG-150, BUG-151)", () => {
+  const repo = path.join(path.dirname(GUARDIAN_CLI), "..");
+  const run = (command, cwd) => {
+    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", timeout: 180_000, env: { ...HOOK_ENV, NO_COLOR: "1" } });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const npm = (command, cwd) => {
+    const r = run(`npm ${command} --offline --no-audit --no-fund`, cwd);
+    assert.equal(r.status, 0, `npm ${command}: ${r.out.slice(-400)}`);
+  };
+  const withInstall = (how, fn) => withTempDir((base) => {
+    const prefix = path.join(base, "prefix");
+    const project = path.join(base, "project");
+    mkdirSync(prefix);
+    mkdirSync(project);
+    if (how === "folder") {
+      npm(`install -g --prefix "${prefix}" .`, repo);
+    } else {
+      npm(`pack --pack-destination "${base}"`, repo);
+      const tarball = readdirSync(base).find((f) => f.endsWith(".tgz"));
+      npm(`install -g --prefix "${prefix}" "${path.join(base, tarball)}"`, base);
+    }
+    const bin = process.platform === "win32" ? prefix : path.join(prefix, "bin");
+    return fn({ project, command: (name, args) => run(`"${path.join(bin, name)}" ${args}`, project) });
+  });
+  const filesIn = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).replace(/\\/g, "/")).sort();
+
+  for (const how of ["folder", "tarball"]) {
+    test(`installed from a ${how}: help, init, check, update and guardian-audit do their work`, () => withInstall(how, ({ project, command }) => {
+      const help = command("guardian", "help");
+      assert.equal(help.status, 0, help.out);
+      assert.match(help.out, /guardian init/);
+      const init = command("guardian", "init");
+      assert.equal(init.status, 0, init.out.slice(-600));
+      assert.match(init.out, /Guardian initialized successfully/);
+      withTempDir((other) => {
+        runCli(other, "init");
+        assert.deepEqual(filesIn(project), filesIn(other), "the same files as init from the repo");
+      });
+      const check = command("guardian", "check");
+      assert.equal(check.status, 0, check.out.slice(-600));
+      assert.match(check.out, /Guardian is correctly installed/);
+      const hook = path.join(project, ".claude", "hooks", "injection-guard-hook.mjs");
+      rmSync(hook);
+      assert.equal(command("guardian", "update").status, 0);
+      assert.ok(existsSync(hook), "update brought the hook file back");
+      const audit = command("guardian-audit", "--help");
+      assert.equal(audit.status, 0, audit.out);
+      assert.match(audit.out, /--fail-on-error/);
+    }));
+  }
+
+  test("an unknown command exits with an error through the installed command", () => withInstall("folder", ({ command }) => {
+    assert.notEqual(command("guardian", "no-such-command").status, 0);
+  }));
+
+  test("the .gitignore init writes covers secrets and names none of Guardian's own working files", () => withTempDir((dir) => {
+    runCli(dir, "init");
+    const lines = readFileSync(path.join(dir, ".gitignore"), "utf8").split(/\r?\n/);
+    for (const entry of [".env", "*.pem", "node_modules/", "__pycache__/"]) assert.ok(lines.includes(entry), entry);
+    for (const own of ["devneural.jsonc", "handovers/", "investigator-reports/", "tests/private-words.local.txt"]) assert.ok(!lines.includes(own), own);
+  }));
 });
 
 describe("guardian help names the licence the repo is under", () => {
