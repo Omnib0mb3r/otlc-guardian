@@ -1957,6 +1957,18 @@ await describe("a PreToolUse hook that crashes blocks the call (BUG-144)", () =>
     });
   }
 
+  test("check does not advise an update that would put an older hook in place of a newer one", () => inPackage(({ pkg, dir, run, file }) => {
+    assert.equal(run("init").status, 0);
+    makeOlder(pkg);
+    writeJson(file, preSettings());
+    writeJson(path.join(dir, ".claude", "settings.local.json"), preSettings({ onFailure: "block" }));
+    const r = run("check");
+    const notes = (r.stdout + r.stderr).split("\n").filter((l) => l.includes("Hook failure: "));
+    assert.equal(notes.length, 1, notes.join("\n"));
+    assert.match(notes[0], /\.claude\/settings\.json .*by hand/);
+    assert.doesNotMatch(notes[0], /guardian update/);
+  }));
+
   for (const event of ["PermissionRequest", "PreSkillShellCommand"]) {
     test(`check fails on a wrong "onFailure" on a ${event} hook, for which Claude Code drops the file`, () => guardedProject((dir, file) => {
       const s = readJson(file);

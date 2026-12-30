@@ -670,8 +670,10 @@ function hookFailureNotes(root) {
   const hook = GUARDIAN_HOOKS.find((h) => h.blocksOnFailure);
   const passes = repairsPassWithBlock(path.join(root, ".claude", "hooks", hook.file));
   // Beside an older hook file "block" refuses repairs, so setting it is advised
-  // only after an update, and not at all when no newer hook is shipped.
-  const canBlock = passes || repairsPassWithBlock(shippedHook(hook));
+  // only after an update, and not at all when no newer hook is shipped. An
+  // update from a package with an older hook would bring that one in.
+  const shippedPasses = repairsPassWithBlock(shippedHook(hook));
+  const canBlock = passes || shippedPasses;
   const notes = [];
   let blocks = false;
   for (const { name, settings } of settingsLayers(root).files) {
@@ -692,7 +694,7 @@ function hookFailureNotes(root) {
     }
     if (canBlock && values.has(undefined)) {
       notes.push(`${entry} has no "onFailure": "block", ${runsUnread}. ` +
-        (shared ? "Run guardian update" : passes ? "Set it by hand" : "Run guardian update for a newer hook file, then set it by hand"));
+        (shared && shippedPasses ? "Run guardian update" : passes ? "Set it by hand" : "Run guardian update for a newer hook file, then set it by hand"));
     }
     if (canBlock && values.has("continue")) {
       notes.push(`${entry} has "onFailure": "continue", ${runsUnread}. ` +
